@@ -77,6 +77,12 @@ export const RelayDeviceRegistrationRequest = Schema.Struct({
 );
 export type RelayDeviceRegistrationRequest = typeof RelayDeviceRegistrationRequest.Type;
 
+/**
+ * Lecturn: first mobile version whose Android build matches `user_hash`. Every build up to 1.0.4
+ * only matches the raw `user_id`, so no build without the hash reader may carry this version.
+ */
+export const HASHED_RECIPIENT_MIN_APP_VERSION = "1.0.5";
+
 export const RelayClientDeviceRecord = Schema.Struct({
   deviceId: TrimmedNonEmptyString,
   label: TrimmedNonEmptyString,
@@ -399,6 +405,7 @@ export const RelayEnvironmentLinkProofInvalidReason = Schema.Literals([
   "challenge_invalid",
   "origin_not_allowed",
   "endpoint_not_secure",
+  "environment_key_mismatch",
 ]);
 export type RelayEnvironmentLinkProofInvalidReason =
   typeof RelayEnvironmentLinkProofInvalidReason.Type;
@@ -1358,6 +1365,19 @@ const RelayServerGroup = HttpApiGroup.make("server")
         error: RelayAuthAndInternalErrors,
       },
     ).annotate(OpenApi.Summary, "Update an environment's link preferences"),
+    HttpApiEndpoint.post(
+      "updateLiveActivityPreference",
+      "/v1/environments/:environmentId/live-activity-preference",
+      {
+        params: Schema.Struct({ environmentId: EnvironmentId }),
+        payload: Schema.Struct({
+          cloudUserId: Schema.String,
+          liveActivitiesEnabled: Schema.Boolean,
+        }),
+        success: RelayOkResponse,
+        error: RelayAuthAndInternalErrors,
+      },
+    ),
     HttpApiEndpoint.post("wakeHeldHooks", "/v1/environments/:environmentId/hooks/wake", {
       params: Schema.Struct({ environmentId: EnvironmentId }),
       success: RelayWakeHeldHooksResponse,
@@ -1602,6 +1622,11 @@ const RelayMobileTelemetryGroup = HttpApiGroup.make("mobileTelemetry")
   )
   .annotate(OpenApi.Description, "Receive mobile app telemetry from expo-observe.");
 
+// Clerk signs with Svix headers; the handler reads raw bytes to verify the signature.
+const RelayAccountWebhooksGroup = HttpApiGroup.make("accountWebhooks")
+  .add(HttpApiEndpoint.post("clerk", "/v1/webhooks/clerk"))
+  .annotate(OpenApi.Description, "Receive Clerk account lifecycle events.");
+
 export const RelayApi = HttpApi.make("RelayApi")
   .add(
     RelayHealthGroup,
@@ -1615,6 +1640,7 @@ export const RelayApi = HttpApi.make("RelayApi")
     RelayDecisionsGroup,
     RelayHooksGroup,
     RelayMobileTelemetryGroup,
+    RelayAccountWebhooksGroup,
   )
   .annotate(OpenApi.Title, "Lecturn Relay API")
   .annotate(OpenApi.Version, "1.0.0")

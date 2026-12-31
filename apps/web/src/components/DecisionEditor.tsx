@@ -1,3 +1,4 @@
+import { T, useGT } from "gt-react";
 import { useState } from "react";
 import type { ThreadDecision } from "@lecturn/contracts";
 import { Button } from "./ui/button";
@@ -28,6 +29,7 @@ export function DecisionEditor({
   }) => Promise<boolean>;
   onClose: () => void;
 }) {
+  const gt = useGT();
   const [title, setTitle] = useState(note.title),
     [body, setBody] = useState(note.body),
     [rationale, setRationale] = useState(note.rationale ?? ""),
@@ -42,11 +44,13 @@ export function DecisionEditor({
     >
       <DialogPopup>
         <DialogHeader>
-          <DialogTitle>{mode === "edit" ? "Edit decision" : "Personal comment"}</DialogTitle>
+          <DialogTitle>
+            {mode === "edit" ? gt("Edit decision") : gt("Personal comment")}
+          </DialogTitle>
           <DialogDescription>
             {mode === "edit"
-              ? "Editing preserves source evidence and does not confirm the decision."
-              : "Comments stay separate from the generated note."}
+              ? gt("Editing preserves source evidence and does not confirm the decision.")
+              : gt("Comments stay separate from the generated note.")}
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
@@ -67,7 +71,7 @@ export function DecisionEditor({
             {mode === "edit" ? (
               <>
                 <label className="block text-sm">
-                  Title
+                  <T context="noun, field label">Title</T>
                   <input
                     autoFocus
                     className={cls}
@@ -78,7 +82,7 @@ export function DecisionEditor({
                   />
                 </label>
                 <label className="block text-sm">
-                  Decision
+                  <T>Decision</T>
                   <textarea
                     className={cls}
                     rows={5}
@@ -89,7 +93,7 @@ export function DecisionEditor({
                   />
                 </label>
                 <label className="block text-sm">
-                  Rationale
+                  <T>Rationale</T>
                   <textarea
                     className={cls}
                     rows={3}
@@ -101,7 +105,7 @@ export function DecisionEditor({
               </>
             ) : (
               <label className="block text-sm">
-                Comment
+                <T context="noun, field label">Comment</T>
                 <textarea
                   autoFocus
                   className={cls}
@@ -114,10 +118,10 @@ export function DecisionEditor({
             )}
             <div className="flex justify-end gap-2">
               <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>
-                Cancel
+                <T>Cancel</T>
               </Button>
               <Button type="submit" disabled={busy || !title.trim() || !body.trim()}>
-                {busy ? "Saving…" : "Save"}
+                {busy ? gt("Saving…") : gt("Save")}
               </Button>
             </div>
           </form>

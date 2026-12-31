@@ -176,7 +176,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         expect(listedBeforeRevoke).toHaveLength(1);
         expect(listedBeforeRevoke[0]?.sessionId).toBe(issued.sessionId);
         expect("token" in (listedBeforeRevoke[0] ?? {})).toBe(false);
-        expect(revoked).toBe("session");
+        expect(revoked).toBe(true);
         expect(listedAfterRevoke).toHaveLength(0);
       }).pipe(Effect.provide(layerEnvironmentAuth())),
     );

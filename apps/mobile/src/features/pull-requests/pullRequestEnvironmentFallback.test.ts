@@ -38,6 +38,19 @@ describe("pullRequestFallbackEnvironment", () => {
     ).toEqual({ environmentId: "server", projectId: "lecturn-copy" });
   });
 
+  it("passes over a copy the project lists hide", () => {
+    const archived = {
+      ...project("desktop", "archived-copy", "github.com/Nurozen/lecturn"),
+      stave: { state: "archived" },
+    } as unknown as EnvironmentProject;
+    const connected = [environment("desktop"), environment("server")];
+    expect(pullRequestFallbackEnvironment(target, [archived, ...projects], connected)).toEqual({
+      environmentId: "server",
+      projectId: "lecturn-copy",
+    });
+    expect(pullRequestFallbackEnvironment(target, [archived], connected)).toBeNull();
+  });
+
   it("stays put while the original is connected or nothing else holds the repository", () => {
     expect(
       pullRequestFallbackEnvironment(target, projects, [

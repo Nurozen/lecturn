@@ -1,13 +1,16 @@
 import { collectComposerModelMentions } from "@lecturn/client-runtime/composer-model-mentions";
 import type { EnvironmentId, ScopedThreadRef, ServerProviderSkill } from "@lecturn/contracts";
 import { formatProviderSkillDisplayName } from "@lecturn/shared/inlineSkills";
+import { T, useGT } from "gt-react";
 import { Children, cloneElement, isValidElement, type ReactNode } from "react";
 import { matchInlineSkills } from "@lecturn/shared/inlineSkills";
 
+import { useRightPanelAllowed } from "~/lib/rightPanelAllowed";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { SKILL_CHIP_ICON_SVG } from "../composerInlineChip";
 import { ContextChipPopover } from "../contextChipParts";
 import { Button } from "../ui/button";
+import { PopoverClose } from "../ui/popover";
 import { ModelMentionChip } from "./ModelMentionChip";
 
 function SkillInlineText(props: {
@@ -16,6 +19,7 @@ function SkillInlineText(props: {
   threadRef: ScopedThreadRef | undefined;
   environmentId: EnvironmentId | null;
 }) {
+  const panelThreadRef = useRightPanelAllowed() ? props.threadRef : undefined;
   const chips: Array<{ start: number; end: number; node: ReactNode }> = [];
   for (const { start, end, skill, rawText } of matchInlineSkills(props.text, props.skills)) {
     chips.push({
@@ -27,7 +31,7 @@ function SkillInlineText(props: {
           label={formatProviderSkillDisplayName(skill)}
           description={skillPopoverDescription(skill)}
           copyMarkdown={rawText}
-          onViewInstructions={skillInstructionsOpener(props.threadRef, skill)}
+          onViewInstructions={skillInstructionsOpener(panelThreadRef, skill)}
         />
       ),
     });
@@ -123,21 +127,25 @@ export function SkillChipPopover(props: {
   copyMarkdown?: string | undefined;
   onViewInstructions: (() => void) | undefined;
 }) {
+  const gt = useGT();
   return (
     <ContextChipPopover
       kind="skill"
       icon={<SkillChipIcon />}
       label={props.label}
-      accessibleLabel={`Skill ${props.label}`}
+      accessibleLabel={gt("Skill {label}", { label: props.label })}
       copyMarkdown={props.copyMarkdown}
     >
       <div className="space-y-3 p-2 text-sm">
         <p className="font-medium">{props.label}</p>
-        <p>{props.description || "No description is available for this skill."}</p>
+        <p>{props.description || gt("No description is available for this skill.")}</p>
         {props.onViewInstructions ? (
-          <Button variant="outline" size="sm" onClick={props.onViewInstructions}>
-            View instructions
-          </Button>
+          <PopoverClose
+            render={<Button variant="outline" size="sm" />}
+            onClick={props.onViewInstructions}
+          >
+            <T>View instructions</T>
+          </PopoverClose>
         ) : null}
       </div>
     </ContextChipPopover>

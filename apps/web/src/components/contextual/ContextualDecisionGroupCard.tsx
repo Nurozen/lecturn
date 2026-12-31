@@ -1,4 +1,5 @@
 import { DecisionEvidenceId } from "@lecturn/contracts";
+import { T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 import type { DecisionId, EnvironmentId, ProjectId, ThreadDecision } from "@lecturn/contracts";
 import { squashAtomCommandFailure } from "@lecturn/client-runtime/state/runtime";
@@ -10,6 +11,8 @@ import {
 } from "../../state/contextual";
 import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { DECISION_REVIEW_STATE_LABELS } from "../DecisionsPanel.logic";
+import { DECISION_LIFECYCLE_LABELS } from "./contextualLabels";
 import { DecisionAttributionChip } from "../DecisionAttributionChip";
 import { Button } from "../ui/button";
 import { threadDecisionEnvironment } from "../../state/threadDecisions";
@@ -25,6 +28,8 @@ export function ContextualDecisionGroupCard({
   note: ThreadDecision;
   onChange?: () => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const [source, setSource] = useState<{ decisionId: DecisionId; evidenceId: string } | null>(null);
   const [open, setOpen] = useState(false);
   const [cursor, setCursor] = useState<string | undefined>();
@@ -75,7 +80,10 @@ export function ContextualDecisionGroupCard({
           aria-expanded={open}
           onClick={() => setOpen((value) => !value)}
         >
-          Combined matching decisions · {metadata.occurrenceCount} sources
+          {gt(
+            "{count, plural, one {Combined matching decisions · {count} source} other {Combined matching decisions · {count} sources}}",
+            { count: metadata.occurrenceCount },
+          )}
         </Button>
         {metadata.undo && access.operate ? (
           <Button
@@ -85,14 +93,14 @@ export function ContextualDecisionGroupCard({
             disabled={busy}
             onClick={() => void undoMerge()}
           >
-            Undo latest combination
+            <T>Undo latest combination</T>
           </Button>
         ) : null}
       </div>
       {open ? (
         <div className="mt-2 space-y-3">
           <p className="text-muted-foreground">
-            Each occurrence retains its original attribution and review state.
+            <T>Each occurrence retains its original attribution and review state.</T>
           </p>
           {group.data?.occurrences.map((occurrence) => (
             <article
@@ -102,14 +110,20 @@ export function ContextualDecisionGroupCard({
               <div className="flex flex-wrap items-center gap-2">
                 <DecisionAttributionChip attribution={occurrence.attribution} />
                 <span>
-                  {occurrence.reviewState} · {occurrence.lifecycle}
+                  {m(DECISION_REVIEW_STATE_LABELS[occurrence.reviewState])} ·{" "}
+                  {m(DECISION_LIFECYCLE_LABELS[occurrence.lifecycle])}
                 </span>
-                {occurrence.userEdited ? <span>Edited</span> : null}
+                {occurrence.userEdited ? (
+                  <span>{gt("Edited", { $context: "a person changed this decision" })}</span>
+                ) : null}
               </div>
               <p className="font-medium">{occurrence.title}</p>
               <p className="whitespace-pre-wrap">{occurrence.body}</p>
               <p className="text-muted-foreground">
-                Thread {occurrence.threadId} · {new Date(occurrence.createdAt).toLocaleString()}
+                {gt("Thread {thread} · {date}", {
+                  thread: occurrence.threadId,
+                  date: new Date(occurrence.createdAt).toLocaleString(),
+                })}
               </p>
               {occurrence.evidenceIds.map((evidenceId, index) => (
                 <Button
@@ -119,11 +133,13 @@ export function ContextualDecisionGroupCard({
                   variant="outline"
                   onClick={() => setSource({ decisionId: occurrence.decisionId, evidenceId })}
                 >
-                  Inspect supporting exchange {index + 1}
+                  {gt("Inspect supporting exchange {number}", { number: index + 1 })}
                 </Button>
               ))}
               {occurrence.comment ? (
-                <p className="whitespace-pre-wrap">Comment: {occurrence.comment}</p>
+                <p className="whitespace-pre-wrap">
+                  {gt("Comment: {comment}", { comment: occurrence.comment })}
+                </p>
               ) : null}
             </article>
           ))}
@@ -135,7 +151,7 @@ export function ContextualDecisionGroupCard({
               disabled={!cursor}
               onClick={() => setCursor(undefined)}
             >
-              First sources
+              <T>First sources</T>
             </Button>
             <Button
               type="button"
@@ -144,7 +160,7 @@ export function ContextualDecisionGroupCard({
               disabled={!group.data?.nextCursor}
               onClick={() => setCursor(group.data?.nextCursor ?? undefined)}
             >
-              More sources
+              <T>More sources</T>
             </Button>
           </div>
         </div>
@@ -179,6 +195,7 @@ function OccurrenceEvidence({
   evidenceId: string;
   onClose: () => void;
 }) {
+  const gt = useGT();
   const source = useEnvironmentQuery(
     threadDecisionEnvironment.sourceWindow({
       environmentId,
@@ -195,18 +212,20 @@ function OccurrenceEvidence({
     >
       <DialogPopup className="max-w-3xl">
         <DialogHeader>
-          <DialogTitle>Supporting exchange</DialogTitle>
+          <DialogTitle>
+            <T>Supporting exchange</T>
+          </DialogTitle>
         </DialogHeader>
         <DialogPanel>
           <div className="space-y-3">
             <p role="status">
               {result?.outcome === "exact"
-                ? "Exact supporting passage"
+                ? gt("Exact supporting passage")
                 : result?.outcome === "message-only"
-                  ? "Source changed; exact passage is unavailable"
+                  ? gt("Source changed; exact passage is unavailable")
                   : result?.outcome === "unavailable"
-                    ? "Source unavailable"
-                    : "Loading source…"}
+                    ? gt("Source unavailable")
+                    : gt("Loading source…")}
             </p>
             {source.error ? (
               <p role="alert" className="text-destructive">
@@ -216,7 +235,9 @@ function OccurrenceEvidence({
             {result?.messages.map((message) => (
               <article key={message.id} className="lecturn-panel-tile p-3">
                 <p className="text-xs text-muted-foreground">
-                  {message.role === "user" ? "You" : "Assistant"}
+                  {message.role === "user"
+                    ? gt("You", { $context: "author of a chat message" })
+                    : gt("Assistant", { $context: "author of a chat message" })}
                 </p>
                 <p className="whitespace-pre-wrap break-words text-sm">
                   {result.outcome === "exact" &&

@@ -100,6 +100,20 @@ describe("groupSquireUpdates", () => {
     expect(ids(groupSquireUpdates([...quiet, images], null))).toEqual(["ask"]);
   });
 
+  it("keeps the live working row of a turn without a run", () => {
+    const live: ThreadFeedEntry = {
+      type: "run-fold",
+      id: "run-fold:live",
+      createdAt: "2026-11-05T00:00:00.000Z",
+      runId: null,
+      label: "Working",
+      expanded: true,
+      workingSince: "2026-11-05T00:00:00.000Z",
+    } as unknown as ThreadFeedEntry;
+    const waking = [message("ask", "r0", "user", "user"), wake("wake-1", "r1", []), live];
+    expect(ids(groupSquireUpdates(waking, null))).toEqual(["ask", "run-fold:live"]);
+  });
+
   it("keeps a wake still being worked visible", () => {
     expect(ids(groupSquireUpdates(feed.slice(0, 8), run("r2")))).toEqual([
       "ask",

@@ -19,6 +19,25 @@ const AUTH_HEADER = "x-lecturn-gateway-auth";
 const ORIGIN_HEADER = "x-lecturn-gateway-origin";
 const PATH_HEADER = "x-lecturn-gateway-path";
 const INTERNAL_HEADERS = [AUTH_HEADER, ORIGIN_HEADER, PATH_HEADER] as const;
+
+/** The server's raw TCP tunnel to its loopback ports (`apps/server/src/preview/PreviewTunnel.ts`). */
+const PREVIEW_TUNNEL_PATH = "/api/preview/tunnel";
+
+/**
+ * Preview pages never travel through the gateway: it relays each socket message in memory with no
+ * backpressure. Any spelling a server's router could read as the route is refused.
+ */
+const isPreviewTunnel = (pathname: string): boolean => {
+  let path = pathname;
+  try {
+    path = decodeURIComponent(pathname);
+  } catch {
+    // An encoding no server decodes names no route; it is compared as written.
+  }
+  const plain = path.replace(/[/\\]+/g, "/").replace(/\/$/, "");
+  return plain.toLowerCase() === PREVIEW_TUNNEL_PATH;
+};
+
 const hostnamePattern = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 
 const normalize = (input: GatewaySnapshot): GatewaySnapshot => {
@@ -191,6 +210,11 @@ export function createManagedGateway(options: GatewayOptions) {
       return new Response("Connect access expired", { status: 402 });
     if (requested.protocol !== "https:" || requested.port || !mapping)
       return new Response("Unknown managed environment", { status: 404 });
+    if (isPreviewTunnel(requested.pathname))
+      return new Response("Preview pages are not available through Lecturn Connect", {
+        status: 403,
+        headers: { "x-lecturn-tunnel-disabled": "1" },
+      });
     const abort = new AbortController();
     const connection: Connection = {
       hostname: mapping.publicHostname,

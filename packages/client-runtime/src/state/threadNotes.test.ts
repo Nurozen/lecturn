@@ -21,7 +21,7 @@ import { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { createThreadNoteEnvironmentAtoms } from "./threadNotes.ts";
-import { executeAtomQuery } from "./runtime.ts";
+import { executeAtomQuery, runAtomCommand } from "./runtime.ts";
 
 const environmentId = EnvironmentId.make("notes-environment");
 const projectId = ProjectId.make("notes-project");
@@ -124,7 +124,7 @@ it.effect(
         const initial = yield* Effect.promise(() => executeAtomQuery(registry, list));
         expect(AsyncResult.isSuccess(initial)).toBe(true);
         const update = yield* Effect.promise(() =>
-          atoms.update.run(registry, {
+          runAtomCommand(registry, atoms.update, {
             environmentId,
             input: { id: input.id, comment: "changed" },
           }),
@@ -168,13 +168,19 @@ it.effect("serializes different commands on one note while unrelated notes proce
           }),
       } as unknown as WsRpcProtocolClient);
       const create = yield* Effect.promise(() =>
-        atoms.create.run(registry, { environmentId, input }),
+        runAtomCommand(registry, atoms.create, { environmentId, input }),
       ).pipe(Effect.forkChild);
       yield* Deferred.await(entered);
       yield* Effect.yieldNow;
-      const queued = atoms.delete.run(registry, { environmentId, input: { id: input.id } });
+      const queued = runAtomCommand(registry, atoms.delete, {
+        environmentId,
+        input: { id: input.id },
+      });
       const other = yield* Effect.promise(() =>
-        atoms.delete.run(registry, { environmentId, input: { id: ThreadNoteId.make("other") } }),
+        runAtomCommand(registry, atoms.delete, {
+          environmentId,
+          input: { id: ThreadNoteId.make("other") },
+        }),
       );
       expect(AsyncResult.isSuccess(other)).toBe(true);
       expect(calls).toEqual(["create", "delete:other"]);

@@ -1,4 +1,4 @@
-import { findErrorTraceId } from "@lecturn/client-runtime/errors";
+import { findErrorTraceId, thrownErrorMessage } from "@lecturn/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -7,6 +7,7 @@ import type { EnvironmentId } from "@lecturn/contracts";
 import type { RelayClientEnvironmentRecord } from "@lecturn/contracts/relay";
 import { configuredHostedAppUrl } from "../../hostedPairing";
 import { ServerIcon } from "lucide-react";
+import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { useRef, useState } from "react";
 
 import {
@@ -28,20 +29,24 @@ import {
   ClerkUserProfileRefreshButton,
   ClerkUserProfileRow,
 } from "./ClerkUserProfilePage";
+import { m, type MessageResolver } from "../../i18n/messages";
 
 const linkedAtFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 
-function linkedAtLabel(value: string): string {
+function linkedAtLabel(value: string, resolve: MessageResolver): string {
   const linkedAt = new Date(value);
   return Number.isNaN(linkedAt.getTime())
-    ? "Link date unavailable"
-    : `Linked ${linkedAtFormatter.format(linkedAt)}`;
+    ? resolve(msg("Link date unavailable"))
+    : resolve(msg("Linked {date}", { date: linkedAtFormatter.format(linkedAt) }));
 }
 
-function endpointLabel(environment: RelayClientEnvironmentRecord): string {
+function endpointLabel(
+  environment: RelayClientEnvironmentRecord,
+  resolve: MessageResolver,
+): string {
   return environment.endpoint.providerKind === "cloudflare_tunnel"
-    ? "Managed tunnel"
-    : "Activity publishing only";
+    ? resolve(msg("Managed tunnel"))
+    : resolve(msg("Activity publishing only"));
 }
 
 function LecturnConnectEnvironmentRow(props: {
@@ -52,6 +57,8 @@ function LecturnConnectEnvironmentRow(props: {
   readonly onDeregister: (environment: RelayClientEnvironmentRecord) => void;
 }) {
   const { environment } = props;
+  const gt = useGT();
+  const m = useMessages();
   return (
     <ClerkUserProfileRow icon={<ServerIcon className="size-4" />}>
       <Collapsible open={props.confirmationOpen} onOpenChange={props.onConfirmationChange}>
@@ -61,13 +68,13 @@ function LecturnConnectEnvironmentRow(props: {
               {environment.label}
             </h3>
             <p className="mt-1 text-xs leading-4.5 text-muted-foreground">
-              {linkedAtLabel(environment.linkedAt)} · {endpointLabel(environment)}
+              {linkedAtLabel(environment.linkedAt, m)} · {endpointLabel(environment, m)}
             </p>
           </div>
           <CollapsibleTrigger
             render={
               <Button size="sm" variant="destructive-outline" disabled={props.mutationPending}>
-                Deregister
+                <T>Deregister</T>
               </Button>
             }
           />
@@ -78,17 +85,24 @@ function LecturnConnectEnvironmentRow(props: {
             <div
               className="rounded-lg border border-input bg-muted/32 px-5 py-4 shadow-xs/5"
               role="group"
-              aria-label={`Confirm deregistration of ${environment.label}`}
+              aria-label={gt("Confirm deregistration of {environment}", {
+                environment: environment.label,
+              })}
             >
               <h4 className="text-sm leading-4.5 font-semibold text-foreground">
-                Deregister server
+                <T>Deregister server</T>
               </h4>
               <p className="mt-1 text-xs leading-4.5 text-muted-foreground">
-                “{environment.label}” will be removed from this account.
+                <T>
+                  “<Var>{environment.label}</Var>” will be removed from this account.
+                </T>
               </p>
               <p className="mt-4 max-w-xl text-xs leading-4.5 text-muted-foreground">
-                Lecturn Connect access will be revoked, any managed tunnel will be removed, and a
-                host space will become available. Local connections on your devices are not changed.
+                <T>
+                  Lecturn Connect access will be revoked, any managed tunnel will be removed, and a
+                  host space will become available. Local connections on your devices are not
+                  changed.
+                </T>
               </p>
               <div className="mt-4 flex justify-end gap-2">
                 <Button
@@ -97,7 +111,7 @@ function LecturnConnectEnvironmentRow(props: {
                   disabled={props.mutationPending}
                   onClick={() => props.onConfirmationChange(false)}
                 >
-                  Cancel
+                  <T>Cancel</T>
                 </Button>
                 <Button
                   size="sm"
@@ -105,7 +119,7 @@ function LecturnConnectEnvironmentRow(props: {
                   disabled={props.mutationPending}
                   onClick={() => props.onDeregister(environment)}
                 >
-                  {props.mutationPending ? "Deregistering…" : "Deregister"}
+                  {props.mutationPending ? gt("Deregistering…") : gt("Deregister")}
                 </Button>
               </div>
             </div>
@@ -129,6 +143,7 @@ function LecturnConnectTunnelUsage() {
 
 export function LecturnConnectUserProfilePage() {
   const environmentsState = useManagedRelayEnvironments();
+  const gt = useGT();
   const deregisterEnvironment = useAtomCommand(deregisterManagedRelayEnvironmentCommand, {
     reportFailure: false,
   });
@@ -170,8 +185,8 @@ export function LecturnConnectUserProfilePage() {
       void refreshRelayEnvironments();
       toastManager.add({
         type: "success",
-        title: "Server deregistered",
-        description: "Lecturn Connect access was revoked and a host space is now available.",
+        title: gt("Server deregistered"),
+        description: gt("Lecturn Connect access was revoked and a host space is now available."),
       });
       return;
     }
@@ -180,7 +195,7 @@ export function LecturnConnectUserProfilePage() {
     // The relay may have removed it before failing.
     environmentsState.refresh();
     const cause = squashAtomCommandFailure(result);
-    const message = cause instanceof Error ? cause.message : "Could not deregister the server.";
+    const message = thrownErrorMessage(cause, m) ?? gt("Could not deregister the server.");
     const traceId = findErrorTraceId(cause);
     console.error("[lecturn-connect] Could not deregister environment", {
       environmentId: environment.environmentId,
@@ -191,12 +206,12 @@ export function LecturnConnectUserProfilePage() {
     toastManager.add(
       stackedThreadToast({
         type: "error",
-        title: "Could not deregister server",
+        title: gt("Could not deregister server"),
         description: relayFailureReason(cause) ?? message,
         ...(traceId
           ? {
               actionProps: {
-                children: "Copy trace ID",
+                children: gt("Copy trace ID"),
                 onClick: () => void navigator.clipboard?.writeText(traceId),
               },
               actionVariant: "outline",
@@ -223,7 +238,9 @@ export function LecturnConnectUserProfilePage() {
   return (
     <ClerkUserProfilePage
       title="Lecturn Connect"
-      description="Environments registered to your account. Connections on this device are managed in Settings."
+      description={gt(
+        "Environments registered to your account. Connections on this device are managed in Settings.",
+      )}
       action={
         <ClerkUserProfileRefreshButton
           disabled={deregisteringEnvironmentId !== null}
@@ -239,16 +256,16 @@ export function LecturnConnectUserProfilePage() {
           target="_blank"
           rel="noopener noreferrer"
         >
-          View subscription in browser
+          <T>View subscription in browser</T>
         </a>
         <p className="mb-4 text-xs text-muted-foreground">
-          Use the same Lecturn account in your browser.
+          <T>Use the same Lecturn account in your browser.</T>
         </p>
         <LecturnConnectTunnelUsage />
         {environmentsState.error ? (
           <div className="mb-4 border-t border-destructive/35 py-3 text-xs" role="alert">
             <p className="font-medium text-destructive-foreground">
-              Could not load Lecturn Connect environments
+              <T>Could not load Lecturn Connect environments</T>
             </p>
             <p className="mt-1 text-xs text-muted-foreground">{environmentsState.error}</p>
           </div>
@@ -256,7 +273,7 @@ export function LecturnConnectUserProfilePage() {
 
         {isInitialLoad ? (
           <p className="border-t py-4 text-xs text-muted-foreground" role="status">
-            Loading environments…
+            <T>Loading environments…</T>
           </p>
         ) : environments.length > 0 ? (
           <ul className="border-t">
@@ -280,10 +297,14 @@ export function LecturnConnectUserProfilePage() {
                 <ServerIcon />
               </EmptyMedia>
               <EmptyHeader>
-                <EmptyTitle>No Lecturn Connect environments</EmptyTitle>
+                <EmptyTitle>
+                  <T>No Lecturn Connect environments</T>
+                </EmptyTitle>
                 <EmptyDescription>
-                  Link an environment from its local Settings to make it available through Lecturn
-                  Connect.
+                  <T>
+                    Link an environment from its local Settings to make it available through Lecturn
+                    Connect.
+                  </T>
                 </EmptyDescription>
               </EmptyHeader>
             </Empty>

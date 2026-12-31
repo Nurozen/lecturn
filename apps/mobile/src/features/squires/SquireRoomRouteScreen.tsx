@@ -12,6 +12,7 @@ import {
   type SquireRoomRow,
 } from "@lecturn/contracts";
 import { useIsFocused, type StaticScreenProps } from "@react-navigation/native";
+import { T, useGT, useMessages } from "gt-react-native";
 import { useContext, useEffect, useRef, useState } from "react";
 import { AppState, ScrollView, View, type ScrollViewInstance } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
@@ -54,27 +55,44 @@ function SquireRoomScreen(props: {
   readonly environmentId: EnvironmentId;
   readonly roomId: SquireRoomId;
 }) {
+  const gt = useGT();
   const supported = useSquireSupported(props.environmentId);
   const state = useAtomValue(squireEnvironment.state(props.environmentId));
   const screen = squireRoomScreenState(supported, state, props.roomId);
   return (
-    <NativeHeaderPage title={screen.status === "ready" ? screen.row.topic : "Room"}>
-      {squireRoomScreenContent(screen, props.environmentId)}
+    <NativeHeaderPage
+      title={
+        screen.status === "ready"
+          ? screen.row.topic
+          : gt("Room", { $context: "screen title, a chat room of several agents" })
+      }
+    >
+      <SquireRoomScreenContent screen={screen} environmentId={props.environmentId} />
     </NativeHeaderPage>
   );
 }
 
-function squireRoomScreenContent(screen: SquireRoomScreenState, environmentId: EnvironmentId) {
+function SquireRoomScreenContent(props: {
+  readonly screen: SquireRoomScreenState;
+  readonly environmentId: EnvironmentId;
+}) {
+  const gt = useGT();
+  const { screen, environmentId } = props;
   switch (screen.status) {
     case "unsupported":
-      return <Message title="No Squires here" detail="This environment doesn't run Squires." />;
+      return (
+        <Message
+          title={gt("No Squires here")}
+          detail={gt("This environment doesn't run Squires.")}
+        />
+      );
     case "loading":
-      return <Message title="Loading…" detail="" />;
+      return <Message title={gt("Loading…")} detail="" />;
     case "missing":
       return (
         <Message
-          title="Room not found"
-          detail="It may have been removed, or this connection cannot see it."
+          title={gt("Room not found")}
+          detail={gt("It may have been removed, or this connection cannot see it.")}
         />
       );
     case "ready":
@@ -119,6 +137,7 @@ function SquireRoomView(props: {
   readonly squires: ReadonlyArray<SquireSnapshotEntry>;
   readonly lead: SquireSnapshotEntry | null;
 }) {
+  const m = useMessages();
   const { environmentId, row, squires, lead } = props;
   const registry = useContext(RegistryContext);
   const showing = useScreenShowing();
@@ -169,7 +188,7 @@ function SquireRoomView(props: {
     showingNewest,
   ]);
 
-  const nameOf = squireRoomNameOf(squires);
+  const nameOf = squireRoomNameOf(squires, m);
   const members = row.members.map((squireId) => ({ squireId, name: nameOf(squireId) }));
   const followEnd = () => {
     if (pinnedRef.current) scrollRef.current?.scrollToEnd({ animated: false });
@@ -214,7 +233,7 @@ function SquireRoomView(props: {
           {room === null || newest.data === null ? (
             newest.error === null ? null : (
               <Text className="py-8 text-center font-sans text-sm text-foreground-muted">
-                The room could not be loaded.
+                <T>The room could not be loaded.</T>
               </Text>
             )
           ) : (

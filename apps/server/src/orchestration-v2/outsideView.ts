@@ -12,6 +12,7 @@ import type {
   OrchestrationV2ConversationMessage,
   OrchestrationV2DomainEvent,
   OrchestrationV2ProviderSession,
+  OrchestrationV2ProviderTurn,
   OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
@@ -149,10 +150,14 @@ const HOST_PLACE = new RegExp(
 export const withoutHostPlaces = (text: string): string => text.replace(HOST_PLACE, WITHHELD);
 
 /** The record with the text at `field`, if it has one, without the host's folders. */
-const withPlainText = <Value extends object>(record: Value, field: string): Value => {
+const withPlainText = <Value extends object>(
+  record: Value,
+  field: string,
+  plainOf = withoutHostPlaces,
+): Value => {
   const text = (record as Readonly<Record<string, unknown>>)[field];
   if (typeof text !== "string") return record;
-  const plain = withoutHostPlaces(text);
+  const plain = plainOf(text);
   return plain === text ? record : { ...record, [field]: plain };
 };
 
@@ -172,6 +177,9 @@ const withChipIds = (text: string, chipIdFor: (chipId: string) => string): strin
     MENTION_LINK,
     (_link, start: string, chipId: string) => `${start}${chipIdFor(chipId)}`,
   );
+
+/** A notice can quote a message: its chips show as they do in the message. */
+const plainNotice = (text: string): string => withChipIds(withoutHostPlaces(text), withheldChipId);
 
 /**
  * Withholds the ids of mentioned machines and of threads and replies not on `ownEnvironmentId`,
@@ -352,9 +360,12 @@ export function outsideThread<Thread extends object>(thread: Thread & ThreadReco
   };
 }
 
-/** A checkpoint scope can fall back to the folder the server runs in. No client reads it. */
+/**
+ * A checkpoint scope can fall back to the folder the server runs in, and can name another
+ * repository on the host. An outside reader uses neither.
+ */
 export const withoutFolder = <Value extends { readonly cwd: string }>(record: Value): Value => ({
-  ...record,
+  ...withoutFields(record, ["label", "repositoryPath"]),
   cwd: WITHHELD,
 });
 
@@ -370,12 +381,25 @@ export const outsideProviderSession = (
   lastError: null,
 });
 
+/** The session that held a turn is for the provider; the thread's own is on its provider thread. */
+export const outsideProviderTurn = (
+  turn: OrchestrationV2ProviderTurn,
+): OrchestrationV2ProviderTurn => withoutFields(turn, ["nativeThreadRef", "promptDropped"]);
+
 /** Clients read how a run's workspace was prepared, not the checkout it was given. */
 export function outsideRun(whole: OrchestrationV2Run): OrchestrationV2Run {
   const run = decidedFields(whole, RUN_FIELDS);
   const { workspacePreparation } = run;
-  if (workspacePreparation?.type !== "existing_worktree") return run;
-  return { ...run, workspacePreparation: { ...workspacePreparation, worktreePath: WITHHELD } };
+  switch (workspacePreparation?.type) {
+    case "existing_worktree":
+      return { ...run, workspacePreparation: { ...workspacePreparation, worktreePath: WITHHELD } };
+    case "worktree":
+      return workspacePreparation.repositories === undefined
+        ? run
+        : { ...run, workspacePreparation: withoutFields(workspacePreparation, ["repositories"]) };
+    default:
+      return run;
+  }
 }
 
 /** Drops the linked machine a task runs on and the workflow's folders on the host. */
@@ -397,13 +421,78 @@ export function outsideProviderThread<
   return nativeMetadata === thread.nativeMetadata ? thread : { ...thread, nativeMetadata };
 }
 
-/** Why it failed is kept, without the host's folders. */
+/** Without the page where a provider has the owner verify the account, and the host's folders. */
 const withPlainFailure = <Value extends object>(record: Value): Value => {
   const whole = "failure" in record ? record.failure : undefined;
   if (!Predicate.isObject(whole)) return record;
-  const failure = withPlainText(whole, "message");
+  const failure = withPlainText(withoutFields(whole, ["verificationUrl"]), "message");
   return failure === whole ? record : { ...record, failure };
 };
+
+/** Places Codex names in words, or that every host has. */
+const COMMON_PLACES = new Set([
+  "/",
+  "/*",
+  "/**",
+  "/ (entire filesystem)",
+  "/tmp",
+  "/tmp/*",
+  "/tmp/**",
+]);
+const ABSOLUTE = /^(?:~|\/|[a-z]:[\\/]|\\\\)/i;
+/** An entry that is one whole folder, such as OpenCode's `/home/me/docs/*`. */
+const FOLDER_ENTRY = /^(?:~?\/|[a-z]:[\\/]|\\\\)(?:.*[\\/])?\*{0,2}$/i;
+
+const withoutFolderEntry = (entry: string): string =>
+  FOLDER_ENTRY.test(entry) && !COMMON_PLACES.has(entry) ? WITHHELD : entry;
+
+const withoutAskedFolder = (line: string): string => {
+  const [, access, place = ""] = /^(read|write|deny) (.+)$/.exec(line) ?? [];
+  if (access === undefined) return withoutFolderEntry(line);
+  return ABSOLUTE.test(place) && !COMMON_PLACES.has(place) ? `${access} ${WITHHELD}` : line;
+};
+
+/** OpenCode names what a grant for the session covers. */
+const withoutGrantedFolders = (label: string): string =>
+  label.replace(
+    /^(Allow )(.+)( this session)$/,
+    (_label, start: string, entries: string, end: string) =>
+      `${start}${entries.split(", ").map(withoutFolderEntry).join(", ")}${end}`,
+  );
+
+type ApprovalRecord = {
+  readonly requestKind?: unknown;
+  readonly prompt?: unknown;
+  readonly options?: unknown;
+};
+
+/**
+ * An approval lists the folder a command runs in, or the ones it asks to read or write, a line
+ * each. Those are folders of the host. What is asked stays, for the reader who may answer it: the
+ * command, the files, the kind of access and the reason.
+ */
+function withoutApprovalFolders<Item extends object>(item: Item & ApprovalRecord): Item {
+  let shown: Item = item;
+  if (typeof item.prompt === "string") {
+    const lines = item.prompt.split("\n");
+    // The folder follows the command, before the network line; an earlier "cwd " is the command's own.
+    const folderAt = lines.length - (lines.at(-1)?.startsWith("network ") ? 2 : 1);
+    const prompt = (
+      item.requestKind === "command"
+        ? lines.filter((line, index) => index !== folderAt || !line.startsWith("cwd "))
+        : lines.map(withoutAskedFolder)
+    ).join("\n");
+    if (prompt === "") shown = withoutFields(shown, ["prompt"]);
+    else if (prompt !== item.prompt) shown = { ...shown, prompt };
+  }
+  if (!Array.isArray(item.options)) return shown;
+  const whole: ReadonlyArray<{ readonly label: string }> = item.options;
+  const options = whole.map((option) => {
+    const label = withoutGrantedFolders(option.label);
+    return label === option.label ? option : { ...option, label };
+  });
+  return options.some((option, index) => option !== whole[index]) ? { ...shown, options } : shown;
+}
 
 /** Null for an item type that `TURN_ITEM_TYPES` withholds or does not name. */
 export function outsideTurnItem<
@@ -422,10 +511,12 @@ export function outsideTurnItem<
       return String(item.id).startsWith(LINK_ANSWER_ITEM_ID)
         ? { ...withoutFields(item, ["detail"]), summary: linkAnswerText(item.outcome) }
         : withPlainSource(item);
+    case "approval_request":
+      return withoutApprovalFolders(item);
     case "error":
       return withPlainFailure(item);
     case "system_notice":
-      return withPlainText(withPlainText(item, "message"), "title");
+      return withPlainText(withPlainText(item, "message", plainNotice), "title");
     default:
       return item;
   }
@@ -456,6 +547,7 @@ const THREAD_RECORD_EVENTS: Record<ThreadRecordEvent["type"], true> = {
   "thread.marked-unread": true,
   "thread.metadata-updated": true,
   "thread.pull-request-synced": true,
+  "thread.issue-synced": true,
   "thread.runtime-mode-updated": true,
   "thread.interaction-mode-updated": true,
   "thread.model-selection-updated": true,
@@ -513,6 +605,7 @@ export function outsideThreadProjection<Projection extends OrchestrationV2Thread
     checkpointScopes: projection.checkpointScopes.map(withoutFolder),
     subagents: projection.subagents.map(outsideSubagent),
     providerThreads: projection.providerThreads.map(outsideProviderThread),
+    providerTurns: projection.providerTurns.map(outsideProviderTurn),
     turnItems: projection.turnItems.flatMap((item) => share(item) ?? []),
     visibleTurnItems: outsideRows(projection.visibleTurnItems, share),
   };

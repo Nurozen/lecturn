@@ -1,3 +1,4 @@
+import { msg, T, useGT, useMessages } from "gt-react";
 import type {
   ModelSelection,
   ProviderInteractionMode,
@@ -40,17 +41,23 @@ function MetadataItem(props: { label: string; children: ReactNode }) {
 }
 
 const ACCESS = {
-  "approval-required": { label: "Supervised", Icon: LockIcon },
-  "auto-accept-edits": { label: "Auto-accept edits", Icon: PenLineIcon },
-  auto: { label: "Auto", Icon: ShieldCheckIcon },
-  "full-access": { label: "Full access", Icon: LockOpenIcon },
+  "approval-required": {
+    label: msg("Supervised", { $context: "permission mode, agent asks before acting" }),
+    Icon: LockIcon,
+  },
+  "auto-accept-edits": { label: msg("Auto-accept edits"), Icon: PenLineIcon },
+  auto: {
+    label: msg("Auto", { $context: "permission mode, provider approves routine actions" }),
+    Icon: ShieldCheckIcon,
+  },
+  "full-access": { label: msg("Full access"), Icon: LockOpenIcon },
 } satisfies Record<RuntimeMode, { label: string; Icon: typeof LockIcon }>;
 
-const readableOption = (value: string | boolean) =>
+const readableOption = (value: string | boolean, gt: ReturnType<typeof useGT>) =>
   typeof value === "boolean"
     ? value
-      ? "On"
-      : "Off"
+      ? gt("On", { $context: "setting value" })
+      : gt("Off", { $context: "setting value" })
     : value
         .replace(/([a-z])([A-Z])/g, "$1 $2")
         .replace(/[_-]+/g, " ")
@@ -64,6 +71,8 @@ export function SettledThreadMetadata(props: {
   interactionMode: ProviderInteractionMode;
   contextWindowLabel?: string | null;
 }) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
   const provider = props.providerStatuses.find(
     (entry) => entry.instanceId === props.modelSelection.instanceId,
   );
@@ -88,19 +97,24 @@ export function SettledThreadMetadata(props: {
       descriptor.options.some((option) => option.id === saved.value);
     const label = knownValue
       ? getProviderOptionCurrentLabel(descriptor)
-      : readableOption(saved.value);
+      : readableOption(saved.value, gt);
     return label ? [{ id: descriptor.id, label, title: `${descriptor.label}: ${label}` }] : [];
   });
   for (const option of props.modelSelection.options ?? []) {
     if (descriptors.some((descriptor) => descriptor.id === option.id)) continue;
-    const label = readableOption(option.value);
-    optionLabels.push({ id: option.id, label, title: `${readableOption(option.id)}: ${label}` });
+    const label = readableOption(option.value, gt);
+    optionLabels.push({
+      id: option.id,
+      label,
+      title: `${readableOption(option.id, gt)}: ${label}`,
+    });
   }
   const access = ACCESS[props.runtimeMode];
+  const accessLabel = resolveMessage(access.label);
   const AccessIcon = access.Icon;
   return (
     <div
-      aria-label="Thread settings"
+      aria-label={gt("Thread settings")}
       className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 px-3 pb-3 text-xs text-muted-foreground"
     >
       <MetadataItem
@@ -128,19 +142,23 @@ export function SettledThreadMetadata(props: {
         );
       })}
       {props.contextWindowLabel ? (
-        <MetadataItem label={`Context window: ${props.contextWindowLabel}`}>
+        <MetadataItem
+          label={gt("Context window: {contextWindowLabel}", {
+            contextWindowLabel: props.contextWindowLabel,
+          })}
+        >
           <CircleGaugeIcon aria-hidden className="size-3.5" />
           {props.contextWindowLabel}
         </MetadataItem>
       ) : null}
-      <MetadataItem label={`Access mode: ${access.label}`}>
+      <MetadataItem label={gt("Access mode: {label}", { label: accessLabel })}>
         <AccessIcon aria-hidden className="size-3.5" />
-        {access.label}
+        {accessLabel}
       </MetadataItem>
       {props.interactionMode === "plan" ? (
         <span className="inline-flex items-center gap-1.5">
           <ListChecksIcon aria-hidden className="size-3.5" />
-          Plan mode
+          <T>Plan mode</T>
         </span>
       ) : null}
     </div>

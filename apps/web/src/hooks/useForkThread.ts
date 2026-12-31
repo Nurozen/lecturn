@@ -1,3 +1,4 @@
+import { msg } from "gt-react";
 import { scopeThreadRef } from "@lecturn/client-runtime/environment";
 import { staveAdmissionErrorMessage } from "@lecturn/client-runtime/errors";
 import {
@@ -20,6 +21,7 @@ import {
 } from "../components/ChatView.logic";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { useComposerDraftStore } from "../composerDraftStore";
+import { m } from "../i18n/messages";
 import { newThreadId } from "../lib/utils";
 import { readEnvironmentSupportsForking, readThreadShell } from "../state/entities";
 import { threadEnvironment } from "../state/threads";
@@ -80,12 +82,12 @@ export function useForkThread() {
         toastManager.add(
           stackedThreadToast({
             type: "error",
-            title: "Could not fork thread",
+            title: m(msg("Could not fork thread")),
             description:
-              staveAdmissionErrorMessage(error) ??
+              staveAdmissionErrorMessage(error, m) ??
               (error instanceof Error
                 ? error.message
-                : "An error occurred while forking the thread."),
+                : m(msg("An error occurred while forking the thread."))),
           }),
         );
       }
@@ -120,8 +122,8 @@ export function useForkThread() {
       toastManager.add(
         stackedThreadToast({
           type: "warning",
-          title: "Could not fork thread",
-          description: "This thread is no longer available to fork.",
+          title: m(msg("Could not fork thread")),
+          description: m(msg("This thread is no longer available to fork.")),
         }),
       );
       return false;
@@ -129,8 +131,8 @@ export function useForkThread() {
     const { point, blockReason } = readForkAtLatestTurn(threadRef);
     if (blockReason !== null || point === null) {
       const reason = blockReason ?? {
-        title: "Nothing to fork yet",
-        description: "Forking becomes available once the thread has a completed turn.",
+        title: m(msg("Nothing to fork yet")),
+        description: m(msg("Forking becomes available once the thread has a completed turn.")),
       };
       toastManager.add(
         stackedThreadToast({

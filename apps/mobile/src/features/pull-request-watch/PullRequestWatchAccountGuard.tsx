@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { accountOwnerTarget } from "@lecturn/client-runtime/connection";
 import { useNavigation } from "@react-navigation/native";
+import { useGT } from "gt-react-native";
 import { useEffect, type ReactNode } from "react";
 import { View } from "react-native";
 import { EmptyState } from "../../components/ui/EmptyState";
@@ -16,6 +17,7 @@ export function PullRequestWatchAccountGuard(props: {
   readonly accountId?: string;
   readonly children: ReactNode;
 }) {
+  const gt = useGT();
   const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
   const accountsReady = useAtomValue(connectAccountsReadyAtom);
   const accounts = useConnectAccounts();
@@ -37,23 +39,25 @@ export function PullRequestWatchAccountGuard(props: {
     if (owner) expandMobileAccountSection(owner);
   }, [owner]);
   if (decision.kind === "loading")
-    return <LoadingScreen message="Opening pull request watch…" messagePlacement="above-spinner" />;
+    return (
+      <LoadingScreen message={gt("Opening pull request watch…")} messagePlacement="above-spinner" />
+    );
   if (decision.kind === "ready") return props.children;
   return (
     <View className="flex-1 justify-center bg-screen p-5">
       {decision.kind === "sign-in" ? (
         <EmptyState
-          title="Sign in again"
-          detail="Sign in to this pull request watch's Connect account to continue."
-          actionLabel="Sign in again"
+          title={gt("Sign in again")}
+          detail={gt("Sign in to this pull request watch's Connect account to continue.")}
+          actionLabel={gt("Sign in again")}
           onAction={() =>
             navigation.navigate("SettingsAddAccount", { accountId: decision.accountId })
           }
         />
       ) : (
         <EmptyState
-          title="Pull request watch unavailable"
-          detail="This link no longer belongs to an account connected to this environment."
+          title={gt("Pull request watch unavailable")}
+          detail={gt("This link no longer belongs to an account connected to this environment.")}
         />
       )}
     </View>

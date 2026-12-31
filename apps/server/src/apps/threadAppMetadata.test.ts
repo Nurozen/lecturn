@@ -40,6 +40,7 @@ import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as ProjectionReplay from "../orchestration-v2/testkit/ProjectionReplay.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import { layerRuntimeNeeds } from "../orchestration-v2/ProviderTurnStartService.testkit.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
 import * as ThreadMessageIntake from "../orchestration-v2/ThreadMessageIntake.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
@@ -101,6 +102,7 @@ const TestLayer = AppProjectService.layer.pipe(
   Layer.provide(McpProviderSessions.layer),
   Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(Layer.mock(CheckpointStore.CheckpointStore)({})),
+  Layer.provide(layerRuntimeNeeds),
   Layer.provideMerge(layerConfig),
   Layer.provideMerge(ServerSettings.layerTest()),
   Layer.provide(
@@ -579,21 +581,24 @@ it.layer(TestLayer)("thread app metadata through orchestration", (it) => {
       const projectId = ProjectId.make("project:client");
       yield* seedProject(projectId, app);
       const threadId = ThreadId.make("thread:client-create");
-      const error = yield* ThreadMessageIntake.dispatchCommand({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("client:create"),
-        threadId,
-        projectId,
-        title: "Forged",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        appData: "forged",
-      }).pipe(Effect.flip);
+      const error = yield* ThreadMessageIntake.dispatchCommand(
+        {
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("client:create"),
+          threadId,
+          projectId,
+          title: "Forged",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          appData: "forged",
+        },
+        { managesProviders: true },
+      ).pipe(Effect.flip);
       assert.strictEqual(error._tag, "ThreadAppMetadataRefusedError");
       assert.isNull(yield* orchestrator.getThreadShell(threadId));
     }),
@@ -605,21 +610,24 @@ it.layer(TestLayer)("thread app metadata through orchestration", (it) => {
       const projectId = ProjectId.make("project:client-squire");
       yield* seedProject(projectId, null);
       const threadId = ThreadId.make("thread:client-squire");
-      const error = yield* ThreadMessageIntake.dispatchCommand({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("client:create-squire"),
-        threadId,
-        projectId,
-        title: "Forged Squire",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        squire,
-      }).pipe(Effect.flip);
+      const error = yield* ThreadMessageIntake.dispatchCommand(
+        {
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("client:create-squire"),
+          threadId,
+          projectId,
+          title: "Forged Squire",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          squire,
+        },
+        { managesProviders: true },
+      ).pipe(Effect.flip);
       assert.strictEqual(error._tag, "ThreadAppMetadataRefusedError");
       assert.include(error.message, "Squire marker");
       assert.isNull(yield* orchestrator.getThreadShell(threadId));

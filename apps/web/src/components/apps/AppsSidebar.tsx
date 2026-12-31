@@ -1,3 +1,4 @@
+import { T } from "gt-react";
 import type { EnvironmentId, ScopedProjectRef } from "@lecturn/contracts";
 import { useRouter } from "@tanstack/react-router";
 import { LayoutGridIcon } from "lucide-react";
@@ -54,13 +55,15 @@ function AppsEmptyState() {
       className="flex flex-col items-center gap-2 px-3 py-8 text-center text-xs text-sidebar-muted-foreground"
     >
       <LayoutGridIcon aria-hidden className="size-5" />
-      <p>No connected apps yet. An app asks to connect from its own window.</p>
+      <p>
+        <T>No connected apps yet. An app asks to connect from its own window.</T>
+      </p>
       <Button
         size="xs"
         variant="outline"
         onClick={() => void router.navigate({ to: "/settings/apps" })}
       >
-        Connected apps settings
+        <T>Connected apps settings</T>
       </Button>
     </div>
   );

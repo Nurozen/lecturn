@@ -5,6 +5,9 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as Electron from "electron";
+import { msg } from "gt-i18n";
+
+import { m } from "../i18n/messages.ts";
 
 export class ElectronDialogPickFolderError extends Schema.TaggedError<ElectronDialogPickFolderError>()(
   "ElectronDialogPickFolderError",
@@ -123,8 +126,8 @@ export class ElectronDialog extends Context.Service<
 export const make = ElectronDialog.of({
   saveFile: Effect.fn("desktop.electron.dialog.saveFile")(function* (input) {
     const options: Electron.SaveDialogOptions = {
-      title: "Export decisions",
-      buttonLabel: "Save",
+      title: m(msg("Export decisions")),
+      buttonLabel: m(msg("Save")),
       defaultPath: input.defaultPath,
       filters: [...input.filters],
       properties: ["createDirectory", "showOverwriteConfirmation"],

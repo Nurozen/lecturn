@@ -4,6 +4,9 @@ import type {
   EnvironmentThreadShell,
 } from "@lecturn/client-runtime/state/shell";
 import type { PromptLinkRepository } from "@lecturn/shared/promptLinks";
+import { msg } from "gt-react-native";
+
+import { m, type MessageResolver } from "../../i18n/messages";
 
 import { listedProjects } from "../../state/listed-entities";
 
@@ -32,20 +35,32 @@ export function withoutPromptLinkParams(params: object | undefined): Record<stri
   );
 }
 
-export function promptLinkNotice(input: {
-  readonly hiddenCharacters: number;
-  readonly modelUnavailable?: boolean;
-  readonly pullRequestUnavailable?: number | null;
-}): string {
+export function promptLinkNotice(
+  input: {
+    readonly hiddenCharacters: number;
+    readonly modelUnavailable?: boolean;
+    readonly pullRequestUnavailable?: number | null;
+  },
+  resolve: MessageResolver = m,
+): string {
   return [
     input.hiddenCharacters > 0
-      ? "This prompt had hidden characters, it may be malicious. They were removed. Read it before you send."
-      : "This prompt came from a link. Read it before you send.",
+      ? resolve(
+          msg(
+            "This prompt had hidden characters, it may be malicious. They were removed. Read it before you send.",
+          ),
+        )
+      : resolve(msg("This prompt came from a link. Read it before you send.")),
     input.modelUnavailable
-      ? "The requested model is not available, so your default is used."
+      ? resolve(msg("The requested model is not available, so your default is used."))
       : null,
     input.pullRequestUnavailable != null
-      ? `Pull request #${input.pullRequestUnavailable} could not be loaded, so this task starts from your default branch.`
+      ? resolve(
+          msg(
+            "Pull request #{number} could not be loaded, so this task starts from your default branch.",
+            { number: input.pullRequestUnavailable },
+          ),
+        )
       : null,
   ]
     .filter((line) => line !== null)

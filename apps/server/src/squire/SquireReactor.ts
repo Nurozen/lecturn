@@ -163,6 +163,13 @@ const THREAD_CHANGE_EVENTS: ReadonlySet<string> = new Set([
 
 const togglesOf = squireEventTogglesOf;
 
+/** Releases up to 0.0.52 cannot decode these, so the cursor must be past them for a downgrade. */
+const UNREADABLE_TO_OLDER_RELEASES: ReadonlySet<string> = new Set([
+  "thread.visit-recorded",
+  "thread.issue-synced",
+  "run.output-submitted",
+]);
+
 // Ignored events are re-read harmlessly after a restart, so the cursor is
 // written after each event that did work and only every so often otherwise.
 const IGNORED_CURSOR_WRITE_INTERVAL = 256;
@@ -1311,8 +1318,11 @@ const make = Effect.gen(function* () {
       yield* onThreadLeftScope(event.threadId, leftScope);
       return true;
     }
-    // Releases up to 0.0.52 cannot decode a visit, so the cursor must be past it for a downgrade.
-    return candidates.length > 0 || effects.length > 0 || event?.type === "thread.visit-recorded";
+    return (
+      candidates.length > 0 ||
+      effects.length > 0 ||
+      (event !== null && UNREADABLE_TO_OLDER_RELEASES.has(event.type))
+    );
   });
 
   const start: SquireReactor["Service"]["start"] = ({ turnedOn }) => {

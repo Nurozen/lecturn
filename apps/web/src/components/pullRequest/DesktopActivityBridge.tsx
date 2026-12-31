@@ -1,3 +1,5 @@
+import { msg, useGT, useMessages } from "gt-react";
+import { m } from "~/i18n/messages";
 import { accountTintColor } from "@lecturn/shared/accountTint";
 import { accountMarkByEnvironmentIdAtom } from "../../cloud/connectAccounts";
 import {
@@ -98,9 +100,11 @@ const squireRulesAtom = Atom.family((raisers: string) =>
   ),
 );
 
-const SQUIRE_ITEM_GONE = "This item is no longer available. Refresh activity in Lecturn.";
+const SQUIRE_ITEM_GONE = msg("This item is no longer available. Refresh activity in Lecturn.");
 
 function EnabledActivityBridge() {
+  const gt = useGT();
+  const resolveMessage = useMessages();
   const accountMarks = useAtomValue(accountMarkByEnvironmentIdAtom);
   const viewedThread = useParams({ strict: false, select: resolveThreadRouteRef });
   const { environments } = useEnvironments();
@@ -151,8 +155,8 @@ function EnabledActivityBridge() {
   // Bound background detail subscriptions: shell metadata remains available for every row.
   const contextRefs = JSON.stringify(
     [
-      ...threadActivityRows(threads, connectedIds, interactions),
-      ...watchActivityRows(values, threads, [], projects, sagaIndex),
+      ...threadActivityRows(threads, connectedIds, resolveMessage, interactions),
+      ...watchActivityRows(values, resolveMessage, threads, [], projects, sagaIndex),
     ]
       .filter((row) => row.threadId && connectedIds.has(row.environmentId as EnvironmentId))
       .map((row) => [row.environmentId, row.threadId])
@@ -164,8 +168,15 @@ function EnabledActivityBridge() {
   );
   const contextDetails = useAtomValue(contextDetailsAtom(contextRefs));
   const rows = (() => {
-    const watches = watchActivityRows(values, threads, contextDetails, projects, sagaIndex);
-    const active = threadActivityRows(threads, connectedIds, interactions);
+    const watches = watchActivityRows(
+      values,
+      resolveMessage,
+      threads,
+      contextDetails,
+      projects,
+      sagaIndex,
+    );
+    const active = threadActivityRows(threads, connectedIds, resolveMessage, interactions);
     return contextualActivityRows(
       [...active, ...watches].map((row) => ({
         ...row,
@@ -186,6 +197,7 @@ function EnabledActivityBridge() {
                 return thread
                   ? describeThreadActivity(
                       thread,
+                      resolveMessage,
                       threadDetailMessages(contextDetails, thread.environmentId, thread.id),
                     )
                   : row.detail;
@@ -194,13 +206,13 @@ function EnabledActivityBridge() {
           : {}),
         ...(!connectedIds.has(row.environmentId as EnvironmentId)
           ? {
-              ...activityStatus("offline", "Offline · last observed"),
+              ...activityStatus("offline", gt("Offline · last observed")),
               actions: row.actions.map((action) => ({ ...action, disabled: action.id !== "open" })),
             }
           : {}),
         ...(failedEnvironmentIds.includes(row.environmentId as EnvironmentId) && row.watchId
           ? {
-              ...activityStatus("offline", "Monitor unavailable · last observed"),
+              ...activityStatus("offline", gt("Monitor unavailable · last observed")),
               actions: row.actions.map((action) => ({ ...action, disabled: action.id !== "open" })),
             }
           : {}),
@@ -208,12 +220,14 @@ function EnabledActivityBridge() {
           ? {
               detail: [row.detail, failures[row.id]].filter(Boolean).join("\n"),
               mergeStatus: failures[row.id],
-              ...(acknowledged.has(row.id) ? {} : activityStatus("action-failed", "Action failed")),
+              ...(acknowledged.has(row.id)
+                ? {}
+                : activityStatus("action-failed", gt("Action failed"))),
             }
           : {}),
         ...(pending.has(row.id)
           ? {
-              ...activityStatus("pending", pending.get(row.id) ?? "Updating…"),
+              ...activityStatus("pending", pending.get(row.id) ?? gt("Updating…")),
               actions: row.actions.map((action) => ({ ...action, disabled: true })),
             }
           : {}),
@@ -221,6 +235,7 @@ function EnabledActivityBridge() {
       threads,
       projects,
       contextDetails,
+      resolveMessage,
     );
   })();
   const squireSources = squireLeads.flatMap(([environmentId], index): SquireActivitySource[] => {
@@ -257,11 +272,12 @@ function EnabledActivityBridge() {
   });
   const squireRowsAt = (now: number) => {
     const own = squireActivityOverlay(
-      squireActivityRows(squireSources, squireOffers, now),
+      squireActivityRows(squireSources, squireOffers, now, resolveMessage),
       new Set(pending.keys()),
+      resolveMessage,
     );
     // Project labels only: a Squire row's excerpt is its target thread's title, not its output.
-    return contextualActivityRows(own, [], projects, []).map((row, index) => {
+    return contextualActivityRows(own, [], projects, [], resolveMessage).map((row, index) => {
       const { excerpt: _excerpt, ...rest } = row;
       const excerpt = own[index]?.excerpt;
       return excerpt === undefined ? rest : { ...rest, excerpt };
@@ -319,42 +335,49 @@ function EnabledActivityBridge() {
   const onSquireAction = async (action: SquireActivityAction) => {
     const target = resolveSquireActivityAction(action, squireRows, squireOffers, squireSources);
     if (target === null) {
-      settleSquireAction(squireActivityInfo(action.requestId, SQUIRE_ITEM_GONE));
+      settleSquireAction(squireActivityInfo(action.requestId, m(SQUIRE_ITEM_GONE)));
       return;
     }
     const rowId = target.row.id;
     if (inFlight.current.has(rowId)) {
-      settleSquireAction(squireActivityInfo(action.requestId, "This item is already updating."));
+      settleSquireAction(
+        squireActivityInfo(action.requestId, gt("This item is already updating.")),
+      );
       return;
     }
     inFlight.current.add(rowId);
-    setPending((current) => new Map(current).set(rowId, "Updating…"));
-    const outcome = await runSquireActivityAction(action, target, {
-      act: async (environmentId, input) => {
-        const result = await actSquire({
-          environmentId,
-          input: { requestId: randomUUID(), cardIds: [...input.cardIds], action: input.action },
-        });
-        return result._tag === "Failure"
-          ? { ok: false, error: formatEnvironmentQueryError(result.cause) }
-          : { ok: true, value: result.value };
+    setPending((current) => new Map(current).set(rowId, gt("Updating…")));
+    const outcome = await runSquireActivityAction(
+      action,
+      target,
+      {
+        act: async (environmentId, input) => {
+          const result = await actSquire({
+            environmentId,
+            input: { requestId: randomUUID(), cardIds: [...input.cardIds], action: input.action },
+          });
+          return result._tag === "Failure"
+            ? { ok: false, error: formatEnvironmentQueryError(result.cause) }
+            : { ok: true, value: result.value };
+        },
+        createRule: async (environmentId, input) => {
+          const result = await createSquireRule({
+            environmentId,
+            input: { requestId: randomUUID(), ...input },
+          });
+          return result._tag === "Failure"
+            ? { ok: false, error: formatEnvironmentQueryError(result.cause) }
+            : { ok: true, value: result.value };
+        },
+        open: async (environmentId, squireId) => {
+          await navigate({
+            to: "/squires/$environmentId/$squireId",
+            params: { environmentId, squireId },
+          });
+        },
       },
-      createRule: async (environmentId, input) => {
-        const result = await createSquireRule({
-          environmentId,
-          input: { requestId: randomUUID(), ...input },
-        });
-        return result._tag === "Failure"
-          ? { ok: false, error: formatEnvironmentQueryError(result.cause) }
-          : { ok: true, value: result.value };
-      },
-      open: async (environmentId, squireId) => {
-        await navigate({
-          to: "/squires/$environmentId/$squireId",
-          params: { environmentId, squireId },
-        });
-      },
-    });
+      m,
+    );
     inFlight.current.delete(rowId);
     setPending((current) => {
       const next = new Map(current);
@@ -400,8 +423,8 @@ function EnabledActivityBridge() {
       new Map(current).set(
         row.id,
         action.kind === "merge" || action.kind === "steer"
-          ? "Sending instruction…"
-          : "Updating watch…",
+          ? gt("Sending instruction…")
+          : gt("Updating watch…"),
       ),
     );
     setFailures((current) => {
@@ -446,14 +469,14 @@ function EnabledActivityBridge() {
           setAcknowledged((current) => new Set(current).add(row.id));
           setFailures((current) => ({
             ...current,
-            [row.id]: "Steering message accepted. The draft remains available.",
+            [row.id]: gt("Steering message accepted. The draft remains available."),
           }));
         }
       } else if (action.kind === "merge" && row.threadId && row.watchId) {
         const watch = values
           .find(([id]) => id === environmentId)?.[1]
           .watches.find((item) => item.id === row.watchId);
-        if (!watch) throw new Error("This PR is no longer available. Refresh and try again.");
+        if (!watch) throw new Error(gt("This PR is no longer available. Refresh and try again."));
         if (!watch.managerThreadId) {
           const result = await command({
             environmentId,
@@ -471,7 +494,9 @@ function EnabledActivityBridge() {
         setAcknowledged((current) => new Set(current).add(row.id));
         setFailures((current) => ({
           ...current,
-          [row.id]: `Merge instruction queued for ${row.mergeRecipient ?? "the managing thread"}.`,
+          [row.id]: row.mergeRecipient
+            ? gt("Merge instruction queued for {thread}.", { thread: row.mergeRecipient })
+            : gt("Merge instruction queued for the managing thread."),
         }));
       } else if (row.watchId) {
         const watch = values
@@ -501,15 +526,15 @@ function EnabledActivityBridge() {
           [row.id]:
             cause instanceof Error
               ? cause.message
-              : "Action failed. Your steering draft is retained.",
+              : gt("Action failed. Your steering draft is retained."),
         }));
         toastManager.add({
           type: "error",
-          title: "Activity action failed",
+          title: gt("Activity action failed"),
           description:
             cause instanceof Error
               ? cause.message
-              : "The environment could not complete the action.",
+              : gt("The environment could not complete the action."),
         });
       })
       .finally(() => {
@@ -530,8 +555,9 @@ function EnabledActivityBridge() {
     void window.desktopBridge?.activity?.publish(snapshot).catch((cause) => {
       toastManager.add({
         type: "error",
-        title: "Could not update activity panel",
-        description: cause instanceof Error ? cause.message : "Reconnect Lecturn and try again.",
+        title: gt("Could not update activity panel"),
+        description:
+          cause instanceof Error ? cause.message : gt("Reconnect Lecturn and try again."),
       });
     });
   });
@@ -553,19 +579,27 @@ function EnabledActivityBridge() {
               ]),
             ),
           ),
+          resolveMessage,
         ),
         readyEnvironmentIds,
         ...(viewedThread ? { viewedThread } : {}),
       },
       (snapshot) => publish(snapshot),
     );
-  }, [publication, publishedRowsAt, readyEnvironmentIds, viewedThread, accountMarks]);
+  }, [
+    publication,
+    publishedRowsAt,
+    readyEnvironmentIds,
+    viewedThread,
+    accountMarks,
+    resolveMessage,
+  ]);
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- disposes the publisher and tells the desktop activity panel it is disconnected when the bridge unmounts
   useEffect(
     () => () => {
       publication.dispose();
       void window.desktopBridge?.activity?.publish({
-        summary: "Disconnected",
+        summary: m(msg("Disconnected")),
         rows: [],
         readyEnvironmentIds: [],
       });

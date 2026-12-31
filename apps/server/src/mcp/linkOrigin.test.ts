@@ -21,6 +21,7 @@ import { McpSchema, McpServer } from "effect/ai";
 
 import * as ServerConfig from "../config.ts";
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as LecturnOrchestrationHooks from "../orchestration-v2/fork/LecturnOrchestrationHooks.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import type * as ProviderAdapter from "@lecturn/provider-core/server/ProviderAdapter";
@@ -114,6 +115,26 @@ const layerLaunches = Layer.effect(
   }),
 );
 
+const workflowsRefused = "Workflows are unavailable for Stave spaces.";
+/** Keeps workflows out of one folder, as the Stave hook does out of a space. */
+const layerWorkflowHook = Layer.effectDiscard(
+  Effect.flatMap(LecturnOrchestrationHooks.LecturnOrchestrationHooks, (registry) =>
+    registry.register({
+      name: "test-stave",
+      beforeWorkflowUse: (input) =>
+        input.folder?.startsWith("/spaces/one") === true
+          ? Effect.fail(
+              new LecturnOrchestrationHooks.LecturnHookRejectedError({
+                hook: "beforeWorkflowUse",
+                contribution: "test-stave",
+                reason: workflowsRefused,
+              }),
+            )
+          : Effect.void,
+    }),
+  ),
+).pipe(Layer.provideMerge(LecturnOrchestrationHooks.layer));
+
 const layerTools = Layer.mergeAll(
   McpHttpServer.layerOrchestratorToolkit,
   McpHttpServer.layerThreadToolkit,
@@ -121,7 +142,7 @@ const layerTools = Layer.mergeAll(
 ).pipe(
   Layer.provide(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-  Layer.provide(layerLaunches),
+  Layer.provide(Layer.merge(layerLaunches, layerWorkflowHook)),
   Layer.provide(NodeCrypto.layer),
   Layer.provide(
     Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
@@ -423,6 +444,47 @@ it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts
         const changed = yield* call(trusted, name, args);
         assert.equal(changed.isError, false, `${name}: ${JSON.stringify(changed.content)}`);
       }
+    }),
+  );
+
+  it.effect("asks before a link's workflow continues a thread, and only then", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadIn = Effect.fn(function* (name: string, worktreePath: string) {
+        const threadId = ThreadId.make(`thread:${name}`);
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`create:${name}`),
+          threadId,
+          projectId,
+          title: name,
+          modelSelection: { instanceId, model: "gpt-5" },
+          runtimeMode: "auto",
+          interactionMode: "default",
+          branch: null,
+          worktreePath,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        return threadId;
+      });
+      const inSpace = yield* threadIn("in-space", "/spaces/one/repo");
+      const plain = yield* threadIn("plain", "/work/app");
+      const send = (threadId: ThreadId, clientRequestId: string) =>
+        call(trusted, "lecturn_thread_send", {
+          threadId,
+          message: "Go on.",
+          mode: "queue",
+          clientRequestId,
+        });
+      const refused = yield* send(inSpace, "workflow:one");
+      assert.equal(failureCode(refused), "invalid_request");
+      assert.include(JSON.stringify(refused.content), workflowsRefused);
+      const passed = yield* send(plain, "workflow:two");
+      assert.equal(passed.isError, false, JSON.stringify(passed.content));
+      // A person's or an agent's own message is not a workflow's.
+      const own = yield* send(inSpace, "three");
+      assert.equal(own.isError, false, JSON.stringify(own.content));
     }),
   );
 });

@@ -108,6 +108,23 @@ const MUSE_PROVIDER = ProviderDriverKind.make("muse");
 const isOpenSessionError = Schema.is(ProviderAdapter.ProviderAdapterOpenSessionError);
 const isProtocolError = Schema.is(ProviderAdapter.ProviderAdapterProtocolError);
 
+/** Whether Muse itself refused a command, by the kinds its SDK documents as admitting nothing. */
+function isNotAdmitted(cause: unknown): boolean {
+  if (!(cause instanceof MspError)) return false;
+  switch (cause.kind) {
+    case "commandRejected":
+    case "inputTooLarge":
+      return true;
+    // The SDK's own retry trusts these two only together with their code.
+    case "overloaded":
+      return cause.code === -32001;
+    case "backpressured":
+      return cause.code === -32031;
+    default:
+      return false;
+  }
+}
+
 const MuseProviderCapabilitiesV2 = {
   runtimePolicy: { enforcement: "native" },
   sessions: {
@@ -131,6 +148,7 @@ const MuseProviderCapabilitiesV2 = {
     emitsTurnStarted: true,
     emitsTurnCompleted: true,
     supportsInterrupt: true,
+    supportsNativeResume: false,
     supportsActiveSteering: true,
     supportsSteeringByInterruptRestart: false,
     supportsQueuedMessages: true,
@@ -317,6 +335,18 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
       detail,
       ...(payload === undefined ? {} : { payload }),
     });
+  const steerError = (
+    input: ProviderAdapter.ProviderAdapterV2SteerInput,
+    cause: unknown,
+    notDelivered?: boolean,
+  ) =>
+    new ProviderAdapter.ProviderAdapterSteerRunError({
+      driver: MUSE_PROVIDER,
+      providerThreadId: input.providerThread.id,
+      providerTurnId: input.providerTurnId,
+      ...(notDelivered === undefined ? {} : { notDelivered }),
+      cause,
+    });
   return ProviderAdapter.ProviderAdapterV2.of({
     instanceId: options.instanceId,
     driver: MUSE_PROVIDER,
@@ -369,6 +399,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
       let relaunchable = false;
       let nativeSessionId: string | undefined;
       let thread: OrchestrationV2ProviderThread | undefined;
+      let hasLecturnMcp = false;
       let active: ActiveTurn | undefined;
       let lastProviderTurn: OrchestrationV2ProviderTurn | undefined;
       let latestSubscriptionUsage: MuseSubscriptionUsage | undefined;
@@ -441,6 +472,22 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
           // lastError is the thread banner, so it gets the failure item's bounded, redacted text.
           lastError:
             lastError === null ? null : makeProviderFailure({ message: lastError }).message,
+          updatedAt: yield* DateTime.now,
+        };
+        yield* emit({
+          type: "provider_session.updated",
+          driver: MUSE_PROVIDER,
+          providerSession: session,
+        });
+      });
+      const reportStartupPhase = Effect.fn("MuseAdapterV2.reportStartupPhase")(function* (
+        phase: string | undefined,
+      ) {
+        if (session.startupPhase === phase) return;
+        const { startupPhase: _reported, ...current } = session;
+        session = {
+          ...current,
+          ...(phase === undefined ? {} : { startupPhase: phase }),
           updatedAt: yield* DateTime.now,
         };
         yield* emit({
@@ -1964,6 +2011,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
             : undefined;
           const startModel = yield* resolveModel(args.modelSelection);
           const permissionProfile = musePermissionProfile(args.runtimePolicy.runtimeMode);
+          if (requestedId) yield* reportStartupPhase("resume");
           const result = yield* request(
             requestedId ? "session/resume" : "session/start",
             requestedId
@@ -1985,6 +2033,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
               return Effect.fail(error);
             }),
             Effect.flatMap((value) => decode(MuseSessionResult, value)),
+            Effect.ensuring(Effect.suspend(() => reportStartupPhase(undefined))),
           );
           if (result.session.sessionId !== nativeSessionId)
             return yield* protocolError("Muse returned a different session identity");
@@ -2026,6 +2075,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
                 createdAt,
                 updatedAt: createdAt,
               };
+          hasLecturnMcp = mcpSession !== undefined;
           session = {
             ...session,
             model: result.session.modelId ?? args.modelSelection.model,
@@ -2193,6 +2243,10 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
             if (declined !== undefined)
               yield* eventPermit.withPermits(1)(finish(turn, "failed", declined));
           } else {
+            const extraWorkspaceRoots = yield* Effect.forEach(
+              turnInput.runtimePolicy.workspace?.extraRoots ?? [],
+              (root) => museCanonicalPath(root).pipe(Effect.flatMap(museWorkspaceRoot)),
+            );
             const result = yield* request(
               "turn/start",
               {
@@ -2200,16 +2254,18 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
                   {
                     type: "text",
                     text: buildRuntimeInstructions({
+                      agentFeedback: hasLecturnMcp ? (turnInput.agentFeedback ?? "off") : "off",
                       harness: "Muse Code",
                       model: session.model ?? undefined,
                       reasoningEffort: effort,
+                      runtimePolicy: turnInput.runtimePolicy,
                     }),
                   },
                   ...parts,
                 ],
                 displayText: turnInput.message.text || "Image attachment",
-                // Resumed sessions retain old roots; pin edits to the current checkout.
-                workspaceRoots: [workspaceRoot],
+                // Resumed sessions retain old roots; pin edits to the current checkouts.
+                workspaceRoots: [workspaceRoot, ...extraWorkspaceRoots],
                 ifBusy: "queue",
                 ...(effort ? { reasoningEffort: effort } : {}),
               },
@@ -2250,7 +2306,6 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
         const now = yield* DateTime.now;
         return {
           providerThread: current,
-          providerTurns: [],
           messages: items.flatMap((item): OrchestrationV2ConversationMessage[] =>
             item.kind === "agentMessage" || item.kind === "userMessage"
               ? [
@@ -2356,24 +2411,21 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
             )
               return yield* protocolError("This Muse turn cannot be steered");
             const parts = yield* prompt(args.message);
-            const result = yield* request("turn/steer", {
-              expectedTurnId: turn.nativeId,
-              input: parts,
-            }).pipe(Effect.flatMap((value) => decode(MuseTurnStartResult, value)));
-            if (result.turnId !== turn.nativeId)
-              return yield* protocolError("Muse steering targeted a different turn");
+            yield* request("turn/steer", { expectedTurnId: turn.nativeId, input: parts }).pipe(
+              Effect.flatMap((value) => decode(MuseTurnStartResult, value)),
+              Effect.filterOrFail(
+                (result) => result.turnId === turn.nativeId,
+                () => protocolError("Muse steering targeted a different turn"),
+              ),
+              // These are protocol errors too, but Muse may have taken the message.
+              Effect.mapError((cause) => steerError(args, cause, isNotAdmitted(cause.payload))),
+            );
           },
           (effect, args) =>
             effect.pipe(
               commands.withPermits(1),
-              Effect.mapError(
-                (cause) =>
-                  new ProviderAdapter.ProviderAdapterSteerRunError({
-                    driver: MUSE_PROVIDER,
-                    providerThreadId: args.providerThread.id,
-                    providerTurnId: args.providerTurnId,
-                    cause,
-                  }),
+              Effect.mapError((cause) =>
+                cause._tag === "ProviderAdapterSteerRunError" ? cause : steerError(args, cause),
               ),
             ),
         ),

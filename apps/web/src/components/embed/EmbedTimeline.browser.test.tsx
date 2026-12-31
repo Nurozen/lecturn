@@ -167,7 +167,6 @@ async function renderTimeline(options: {
       turnDiffSummaries={[]}
       runs={options.runs ?? runs}
       routeThreadKey={routeThreadKey}
-      onOpenTurnDiff={() => {}}
       onOpenThread={() => {}}
       onForkFromRun={async () => {}}
       supportsConversationRollback={false}
@@ -323,7 +322,8 @@ describe("embed timeline at the pane width", () => {
     ]);
     for (const row of rows) {
       expect(row.dataset.appToolOutcome).toBe("succeeded");
-      expect(row.getAttribute("aria-expanded")).toBe("false");
+      const toggle = row.querySelector("[role='button']")!;
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
     }
     // The earlier turn keeps its calls grouped behind one summary row.
     expect(visibleToolLabels()).not.toContain("rw_design_check");

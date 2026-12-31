@@ -1,3 +1,5 @@
+import { msg } from "gt-react";
+import type { MessageResolver } from "~/i18n/messages";
 import type { EnvironmentId } from "@lecturn/contracts";
 import * as Schema from "effect/Schema";
 import { Atom } from "effect/reactivity";
@@ -19,8 +21,8 @@ export type AccountPickerSurface =
   | "agent-approval"
   | "funding-approval";
 
-export const NEEDS_SIGN_IN_REASON = "Sign in to this account again to use it here.";
-export const UNKNOWN_PICKER_ACCOUNT_NAME = "Lecturn Connect account";
+export const NEEDS_SIGN_IN_REASON = msg("Sign in to this account again to use it here.");
+export const UNKNOWN_PICKER_ACCOUNT_NAME = msg("Lecturn Connect account");
 
 /**
  * The environment of the thread that was open last. Settings replaces the
@@ -78,15 +80,18 @@ export interface AccountPickerRow {
   readonly disabledReason: string | null;
 }
 
-export function buildAccountPickerRows(input: {
-  readonly knownAccountIds: ReadonlyArray<string>;
-  readonly needsSignIn: ReadonlyArray<string>;
-  readonly profiles: ConnectAccountProfiles;
-}): ReadonlyArray<AccountPickerRow> {
+export function buildAccountPickerRows(
+  input: {
+    readonly knownAccountIds: ReadonlyArray<string>;
+    readonly needsSignIn: ReadonlyArray<string>;
+    readonly profiles: ConnectAccountProfiles;
+  },
+  resolve: MessageResolver,
+): ReadonlyArray<AccountPickerRow> {
   return input.knownAccountIds.map((accountId) => ({
     accountId,
-    name: input.profiles.get(accountId)?.email ?? UNKNOWN_PICKER_ACCOUNT_NAME,
-    disabledReason: input.needsSignIn.includes(accountId) ? NEEDS_SIGN_IN_REASON : null,
+    name: input.profiles.get(accountId)?.email ?? resolve(UNKNOWN_PICKER_ACCOUNT_NAME),
+    disabledReason: input.needsSignIn.includes(accountId) ? resolve(NEEDS_SIGN_IN_REASON) : null,
   }));
 }
 

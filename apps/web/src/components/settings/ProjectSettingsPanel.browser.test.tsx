@@ -4,6 +4,7 @@ import type {
   UpdateProjectInput,
 } from "@lecturn/client-runtime/state/projects";
 import {
+  AppId,
   AuthOrchestrationOperateScope,
   AuthSettingsWriteScope,
   DEFAULT_SERVER_SETTINGS,
@@ -564,13 +565,16 @@ describe("project identity reset", () => {
         input: { projectId: state.projects[0]!.id, title: "No project" },
       }),
     );
-    await userEvent.click(resetButton(screen, "project icon")!);
+    const iconReset = resetButton(screen, "project icon")!;
+    const iconRow = iconReset.closest('[data-slot="settings-row"]');
+    await userEvent.click(iconReset);
     await vi.waitFor(() =>
       expect(state.update).toHaveBeenLastCalledWith({
         environmentId: primaryId,
         input: { projectId: state.projects[0]!.id, faviconPath: null, projectIcon: scratchIcon },
       }),
     );
+    expect(document.activeElement).toBe(iconRow);
   });
 
   it("resets each member of a mixed group to its own default icon", async () => {
@@ -684,6 +688,92 @@ describe("project settings scope", () => {
     await userEvent.click(environmentMenu());
     await expect.element(primaryOption()).toBeVisible();
     await expect.element(remoteOption()).toBeVisible();
+  });
+
+  it("lists only the selected environment's projects and keeps it when one is opened", async () => {
+    setup();
+    const [primaryProject, remoteProject] = state.projects;
+    state.projects = [
+      primaryProject!,
+      {
+        ...remoteProject!,
+        title: "Remote only",
+        repositoryIdentity: null,
+      },
+    ];
+    await using screen = await mountSettings({ machine: primaryId });
+
+    await expect.element(page.getByRole("button", { name: /^Shared repo/ })).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: /^Remote only/ }))
+      .not.toBeInTheDocument();
+
+    await userEvent.click(page.getByRole("button", { name: /^Shared repo/ }));
+    await vi.waitFor(() =>
+      expect(screen.router.state.location.search).toEqual({
+        project: projectKey(),
+        machine: primaryId,
+      }),
+    );
+  });
+
+  const setupHiddenProjects = () => {
+    setup();
+    const [project] = state.projects;
+    state.projects = [
+      {
+        ...project!,
+        title: "Rocket",
+        appBinding: { appId: AppId.make("com.example.rocket"), workspaceRoot: "/work/rocket" },
+      },
+      {
+        ...project!,
+        id: ProjectId.make("project-space"),
+        title: "Old space",
+        workspaceRoot: "/work/space",
+        repositoryIdentity: null,
+        stave: { spaceId: "space", isSaga: false, state: "archived", repos: [], memories: [] },
+      },
+    ];
+  };
+
+  it.each([
+    { kind: "an app project", name: /^Rocket/, id: "project-primary", other: /^Old space/ },
+    { kind: "an archived Stave space", name: /^Old space/, id: "project-space", other: /^Rocket/ },
+  ])("removes $kind, which then leaves the list", async ({ name, id, other }) => {
+    setupHiddenProjects();
+    state.delete.mockImplementation(async ({ environmentId, input }) => {
+      state.projects = state.projects.filter(
+        (project) => project.environmentId !== environmentId || project.id !== input.projectId,
+      );
+      return AsyncResult.success(undefined);
+    });
+    await using _screen = await mountSettings({});
+
+    await userEvent.click(page.getByRole("button", { name }));
+    await userEvent.click(page.getByRole("button", { name: "Remove project", exact: true }));
+
+    await expect.element(page.getByRole("button", { name: other })).toBeVisible();
+    await expect.element(page.getByRole("button", { name })).not.toBeInTheDocument();
+    expect(state.confirm).toHaveBeenCalledOnce();
+    expect(state.delete.mock.calls).toEqual([
+      [
+        {
+          environmentId: primaryId,
+          input: { projectId: id, force: true, staveSagaRemoveConfirmed: false },
+        },
+      ],
+    ]);
+  });
+
+  it("lists an app project and an archived Stave space, and opens the app project", async () => {
+    setupHiddenProjects();
+    await using _screen = await mountSettings({});
+
+    await expect.element(page.getByRole("button", { name: /^Old space/ })).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: /^Rocket/ }));
+    await expect.element(page.getByRole("textbox", { name: "Project name" })).toHaveValue("Rocket");
+    await expect.element(page.getByRole("button", { name: /^Remove project/ })).toBeEnabled();
   });
 
   it("offers only the selected project's checkout environments", async () => {
@@ -828,4 +918,24 @@ describe("project name composition", () => {
       "日本語の名前",
     ]);
   });
+});
+
+it("shows the saved project name again after an empty name is rejected", async () => {
+  setup();
+  await using screen = await mountPanel();
+  const input = nameInput(screen);
+
+  await userEvent.fill(input, "   ");
+  await userEvent.keyboard("{Enter}");
+
+  await expect.element(input).toHaveValue("Shared repo");
+  expect(state.toast).toHaveBeenCalledWith({
+    type: "warning",
+    title: "Project title cannot be empty",
+  });
+
+  await userEvent.click(input);
+  await userEvent.keyboard("{Tab}");
+  expect(state.toast).toHaveBeenCalledOnce();
+  expect(state.update).not.toHaveBeenCalled();
 });

@@ -2,7 +2,9 @@ import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, SquireActionLogEntry, SquireId } from "@lecturn/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
+import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
 import { squashAtomCommandFailure } from "@lecturn/client-runtime/state/runtime";
+import { T, useGT, useMessages } from "gt-react";
 import { DownloadIcon, HistoryIcon } from "lucide-react";
 import { memo, useState } from "react";
 
@@ -31,10 +33,12 @@ export const SquireActivity = memo(function SquireActivity(props: {
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger render={<Button size="xs" variant="ghost" />}>
         <HistoryIcon />
-        Activity
+        <T>Activity</T>
       </PopoverTrigger>
       <PopoverPopup width="md" padding="compact" align="end">
-        <PopoverTitle>Activity</PopoverTitle>
+        <PopoverTitle>
+          <T>Activity</T>
+        </PopoverTitle>
         {/* Mounted only while open, so the log is fetched and refreshed only while it is read. */}
         {open ? <SquireActivityList {...props} /> : null}
         <SquireActionLogExportButton {...props} />
@@ -47,6 +51,7 @@ function SquireActivityList(props: {
   readonly environmentId: EnvironmentId;
   readonly squireId: SquireId;
 }) {
+  const m = useMessages();
   const result = useAtomValue(
     squireEnvironment.actionLog({
       environmentId: props.environmentId,
@@ -57,7 +62,9 @@ function SquireActivityList(props: {
   const entries = Option.getOrNull(AsyncResult.value(result))?.entries ?? null;
   if (entries === null) {
     return result._tag === "Failure" ? (
-      <p className="mt-2 text-xs text-muted-foreground">Activity could not be loaded.</p>
+      <p className="mt-2 text-xs text-muted-foreground">
+        <T>Activity could not be loaded.</T>
+      </p>
     ) : (
       <div className="mt-2 flex justify-center">
         <Spinner />
@@ -66,14 +73,16 @@ function SquireActivityList(props: {
   }
   if (entries.length === 0) {
     return (
-      <p className="mt-2 text-xs text-muted-foreground">Nothing has happened outside a turn yet.</p>
+      <p className="mt-2 text-xs text-muted-foreground">
+        <T>Nothing has happened outside a turn yet.</T>
+      </p>
     );
   }
   return (
     <ol className="mt-2 flex max-h-80 flex-col gap-1 overflow-y-auto text-xs">
       {entries.map((entry: SquireActionLogEntry) => (
         <li key={entry.id} className="flex min-w-0 items-baseline justify-between gap-3">
-          <span className="truncate">{squireActivityLabel(entry)}</span>
+          <span className="truncate">{squireActivityLabel(entry, m)}</span>
           <time dateTime={entry.createdAt} className="shrink-0 text-muted-foreground tabular-nums">
             {formatDayAwareTimestamp(entry.createdAt, timestampFormat)}
           </time>
@@ -89,6 +98,8 @@ function SquireActionLogExportButton(props: {
   readonly squireId: SquireId;
   readonly name: string;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const download = useAtomCommand(squireActionLogExport, { reportFailure: false });
   const [busy, setBusy] = useState(false);
   const save = async () => {
@@ -103,8 +114,8 @@ function SquireActionLogExportButton(props: {
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: "Could not export the action log",
-          description: error instanceof Error ? error.message : "An error occurred.",
+          title: gt("Could not export the action log"),
+          description: thrownErrorMessage(error, m) ?? gt("An error occurred."),
         }),
       );
       return;
@@ -120,7 +131,7 @@ function SquireActionLogExportButton(props: {
     <div className="mt-2 flex justify-end border-t border-border/60 pt-2">
       <Button size="xs" variant="ghost" disabled={busy} onClick={() => void save()}>
         {busy ? <Spinner /> : <DownloadIcon />}
-        Export action log
+        <T>Export action log</T>
       </Button>
     </div>
   );

@@ -1,12 +1,14 @@
 import * as ThreadRequests from "@lecturn/client-runtime/state/thread-requests";
 import { AppId, RuntimeRequestId, SquireId } from "@lecturn/contracts";
+import * as Gt from "gt-react-native";
 import * as React from "react";
 import * as ReactCompilerRuntime from "react/compiler-runtime";
 import * as ReactJsxRuntime from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AsyncResult } from "effect/reactivity";
-import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import * as Messages from "../../i18n/messages";
 import * as Layout from "../../lib/layout";
 import { loadCompiledMobileModule } from "../../lib/reactCompilerModule.test-support";
 import {
@@ -15,6 +17,7 @@ import {
   SQUIRE_THREAD_CONTROLS,
   type ThreadRouteControls,
 } from "./threadRouteControls";
+import type { ThreadStatusLineModel } from "./thread-context-divider";
 
 interface ComposerProps {
   readonly placeholder: string;
@@ -24,13 +27,25 @@ interface ComposerProps {
   readonly onFreshSession?: () => void;
 }
 
-/** What the last render handed the composer and the feed, and the labels of what it pressed. */
+interface FeedControls {
+  readonly mcpSignInEnabled?: boolean;
+  readonly feedbackEnabled?: boolean;
+  readonly localPreviewEnabled?: boolean;
+  readonly onCiteAssistantText?: (citation: unknown) => void;
+  readonly statusLines: ReadonlyArray<ThreadStatusLineModel>;
+}
+
+/** What the last render handed the composer, the feed, and the floating row. */
 const rendered = {
   composer: null as ComposerProps | null,
-  turnDiffEnabled: undefined as boolean | undefined,
-  renderFeedItem: null as ((info: { item: unknown; index: number }) => React.ReactNode) | null,
-  labels: [] as string[],
+  feed: null as FeedControls | null,
+  floatingStatus: null as {
+    readonly kind: string;
+    readonly actions: ReadonlyArray<unknown>;
+  } | null,
+  statusLines: [] as ReadonlyArray<ThreadStatusLineModel>,
   usageLimitCard: null as { readonly readOnly?: boolean } | null,
+  questionCard: null as { readonly onDismiss: unknown } | null,
 };
 
 // What the screens read but these tests do not look at: hook results, config, and helpers.
@@ -75,6 +90,8 @@ const modulesWith = (overrides: Record<string, unknown>) =>
       },
       "react/jsx-runtime": ReactJsxRuntime,
       "react/compiler-runtime": ReactCompilerRuntime,
+      "gt-react-native": Gt,
+      "../../i18n/messages": Messages,
       ...overrides,
     } as Record<string, unknown>,
     {
@@ -83,16 +100,27 @@ const modulesWith = (overrides: Record<string, unknown>) =>
     },
   );
 
+/** What the thread's snooze state reads as in the next render. */
+const lifecycle = { snoozed: false, woke: false };
+
 type Screen = (props: Record<string, unknown>) => React.ReactNode;
 let DetailScreen: Screen;
-let FeedView: Screen;
 beforeAll(() => {
   DetailScreen = loadCompiledMobileModule({
     file: "src/features/threads/ThreadDetailScreen.tsx",
     modules: modulesWith({
       "@lecturn/client-runtime/state/thread-requests": ThreadRequests,
       "@lecturn/contracts": stubbed({ isProviderNativeSubagentThread: () => false }),
-      "./threadRouteControls": { allowsThreadRouteControl },
+      "@lecturn/client-runtime/state/thread-settled": stubbed({
+        effectiveSnoozed: () => lifecycle.snoozed,
+        isThreadWokeUnseen: () => lifecycle.woke,
+        snoozeWakeLabel: () => "2h",
+      }),
+      "@lecturn/client-runtime/state/thread-execution": stubbed({
+        isBackgroundWorkStopPending: () => false,
+        limitRecoveryOwnsSnooze: () => false,
+      }),
+      "./threadRouteControls": { allowsThreadRouteControl, threadModeLabels: () => [] },
       "./ThreadComposer": {
         ThreadComposer: (props: ComposerProps) => {
           rendered.composer = props;
@@ -100,8 +128,23 @@ beforeAll(() => {
         },
       },
       "./ThreadFeed": {
-        ThreadFeed: (props: { readonly turnDiffEnabled: boolean }) => {
-          rendered.turnDiffEnabled = props.turnDiffEnabled;
+        ThreadFeed: (props: FeedControls) => {
+          rendered.feed = props;
+          rendered.statusLines = props.statusLines;
+          return null;
+        },
+      },
+      "../../state/entities": stubbed({ useChildThreadInputs: () => [] }),
+      "./floating-working-status": stubbed({ connectionFloatingStatus: () => null }),
+      "./floating-working-control": stubbed({
+        FloatingWorkingControl: (props: { readonly status: typeof rendered.floatingStatus }) => {
+          rendered.floatingStatus = props.status;
+          return null;
+        },
+      }),
+      "./PendingUserInputCard": {
+        PendingUserInputCard: (props: { readonly onDismiss: unknown }) => {
+          rendered.questionCard = props;
           return null;
         },
       },
@@ -114,32 +157,6 @@ beforeAll(() => {
     }),
     expose: ["ThreadDetailBody"],
   }).exports.ThreadDetailBody as never;
-  FeedView = loadCompiledMobileModule({
-    file: "src/features/threads/ThreadFeed.tsx",
-    modules: modulesWith({
-      "@legendapp/list/keyboard": {
-        KeyboardAwareLegendList: (props: {
-          readonly renderItem: NonNullable<typeof rendered.renderFeedItem>;
-        }) => {
-          rendered.renderFeedItem = props.renderItem;
-          return null;
-        },
-      },
-      "react-native": stubbed({
-        Platform: { OS: "ios", select: (options: { ios?: unknown }) => options.ios },
-        StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
-        Pressable: (props: {
-          readonly accessibilityLabel?: string;
-          readonly children?: React.ReactNode;
-        }) => {
-          if (props.accessibilityLabel !== undefined)
-            rendered.labels.push(props.accessibilityLabel);
-          return <>{props.children}</>;
-        },
-      }),
-    }),
-    expose: ["ThreadFeedView"],
-  }).exports.ThreadFeedView as never;
 });
 
 /** Props and records these tests name, with every other field stubbed. */
@@ -286,48 +303,47 @@ describe("sending with approvals pending", () => {
   });
 });
 
-describe("turn diff stat", () => {
+describe("controls the feed and the goal row read", () => {
   const homeControls = resolveThreadRouteControls({
     squire: { squireId: SquireId.make("release"), role: "home" },
     squireSupported: true,
   });
-  const runFold = {
-    type: "run-fold",
-    id: "run-fold",
-    label: "Worked for 2s",
-    expanded: false,
-    runId: "run-1",
-    checkpointSummary: { files: [{ additions: 3, deletions: 1 }] },
-  };
-
-  /** The review shortcut as the feed renders it from the screen's `turnDiffEnabled`. */
-  function feedLabels(turnDiffEnabled: boolean) {
-    rendered.labels = [];
-    renderWith(FeedView, {
-      environmentId: "environment-1",
-      threadId: "thread-1",
-      feed: [],
-      queuedMessages: [],
-      contentPresentation: { kind: "ready" },
-      turnDiffEnabled,
-      workRowSizing: { textSizeKey: "default" },
-    });
-    renderToStaticMarkup(<>{rendered.renderFeedItem!({ item: runFold, index: 0 })}</>);
-    return rendered.labels;
-  }
-
-  it("follows the git control", () => {
-    expect(SQUIRE_THREAD_CONTROLS.has("git")).toBe(false);
-    renderDetailScreen({ controls: homeControls });
-    expect(rendered.turnDiffEnabled).toBe(false);
-    renderDetailScreen({});
-    expect(rendered.turnDiffEnabled).toBe(true);
+  const goalThread = onlyTheFields({
+    id: "thread-1",
+    importedFrom: null,
+    goal: { status: "active", objective: "Ship the release" },
+    pendingBackgroundTasks: [],
   });
 
-  it("offers the review only while the git control is allowed", () => {
-    const review = "Review 1 file changed, 3 additions, 1 deletions";
-    expect(feedLabels(true)).toContain(review);
-    expect(feedLabels(false)).not.toContain(review);
+  it("are off on a Squire's home thread and on for every other thread", () => {
+    for (const [controls, allowed] of [
+      [homeControls, false],
+      [undefined, true],
+    ] as const) {
+      renderDetailScreen({
+        controls,
+        fields: { composerDraftKey: "draft-1", selectedThread: goalThread },
+      });
+      expect(rendered.feed).toMatchObject({
+        mcpSignInEnabled: allowed,
+        feedbackEnabled: allowed,
+        localPreviewEnabled: allowed,
+      });
+      expect(rendered.floatingStatus?.kind).toBe("goal");
+      expect((rendered.floatingStatus?.actions.length ?? 0) > 0).toBe(allowed);
+    }
+  });
+
+  it("offers citing a reply only where the control is allowed", () => {
+    const fields = {
+      composerDraftKey: "draft-1",
+      isSavingQueuedEdit: false,
+      creationState: null,
+    };
+    renderDetailScreen({ controls: homeControls, fields });
+    expect(rendered.feed?.onCiteAssistantText).toBeUndefined();
+    renderDetailScreen({ fields });
+    expect(rendered.feed?.onCiteAssistantText).toBeTypeOf("function");
   });
 });
 
@@ -582,7 +598,99 @@ describe("usage-limit card", () => {
     expect(SQUIRE_THREAD_CONTROLS.has("usage-limits")).toBe(false);
     renderDetailScreen({ controls: homeControls });
     expect(rendered.usageLimitCard?.readOnly).toBe(true);
-    renderDetailScreen({});
+    renderDetailScreen({ fields: { canOperateThread: true } });
     expect(rendered.usageLimitCard?.readOnly).toBe(false);
+  });
+
+  it("shows read-only to a viewer who may not change the thread", () => {
+    renderDetailScreen({ fields: { canOperateThread: false } });
+    expect(rendered.usageLimitCard?.readOnly).toBe(true);
+  });
+
+  it("lets a question be dismissed anywhere but on a Squire's home thread", () => {
+    const fields = {
+      activePendingUserInput: onlyTheFields({ requestId: "request" }),
+      onDismissUserInput: async () => {},
+    };
+    renderDetailScreen({ fields });
+    expect(rendered.questionCard?.onDismiss).toBe(fields.onDismissUserInput);
+    renderDetailScreen({ controls: homeControls, fields });
+    expect(rendered.questionCard?.onDismiss).toBeNull();
+  });
+});
+
+describe("feed status rows", () => {
+  const homeControls = resolveThreadRouteControls({
+    squire: { squireId: SquireId.make("release"), role: "home" },
+    squireSupported: true,
+  });
+  beforeEach(() => {
+    lifecycle.snoozed = false;
+    lifecycle.woke = false;
+  });
+  const rows = (controls?: ThreadRouteControls, fields: Record<string, unknown> = {}) => {
+    renderDetailScreen({
+      controls,
+      fields: {
+        canOperateThread: true,
+        selectedThread: onlyTheFields({
+          id: "thread-1",
+          importedFrom: null,
+          settledOverride: null,
+          ...fields,
+        }),
+      },
+    });
+    return rendered.statusLines.map((line) => [line.key, line.action?.label ?? null]);
+  };
+
+  it("offers Stop and Wake now on an ordinary thread", () => {
+    lifecycle.snoozed = true;
+    expect(rows()).toEqual([
+      ["background", "Stop"],
+      ["lifecycle", "Wake now"],
+    ]);
+    lifecycle.snoozed = false;
+    lifecycle.woke = true;
+    expect(rows()).toEqual([
+      ["background", "Stop"],
+      ["lifecycle", "Dismiss"],
+    ]);
+  });
+
+  it("follows the thread's controls, so a Squire's home thread has no snooze row", () => {
+    expect(SQUIRE_THREAD_CONTROLS.has("thread-actions")).toBe(false);
+    lifecycle.snoozed = true;
+    expect(rows(homeControls)).toEqual([["background", "Stop"]]);
+    expect(rows(new Set(["send"]))).toEqual([["background", null]]);
+  });
+
+  it("leaves a settled thread to the card above the composer", () => {
+    expect(rows(undefined, { settledOverride: "settled" })).toEqual([["background", "Stop"]]);
+  });
+
+  it("draws a row without an action as its label alone", () => {
+    const pressables: Array<string | undefined> = [];
+    const { ThreadStatusLine } = loadCompiledMobileModule({
+      file: "src/features/threads/thread-context-divider.tsx",
+      modules: modulesWith({
+        "react-native": stubbed({
+          Pressable: (props: { readonly accessibilityLabel?: string }) => {
+            pressables.push(props.accessibilityLabel);
+            return null;
+          },
+        }),
+      }),
+    }).exports as { ThreadStatusLine: React.ComponentType<Record<string, unknown>> };
+    const action = { label: "Stop", accessibilityLabel: "Stop background work", disabled: false };
+    const line = { key: "background", icon: "terminal", label: "Dev server" };
+    const withAction = renderToStaticMarkup(<ThreadStatusLine line={{ ...line, action }} />);
+    expect(withAction).toContain("·");
+    expect(pressables).toEqual(["Stop background work"]);
+    const withoutAction = renderToStaticMarkup(
+      <ThreadStatusLine line={{ ...line, action: null }} />,
+    );
+    expect(withoutAction).toBe("Dev server");
+    expect(pressables).toHaveLength(1);
   });
 });

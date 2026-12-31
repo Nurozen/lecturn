@@ -1,3 +1,5 @@
+import { msg } from "gt-react";
+import type { MessageResolver } from "~/i18n/messages";
 import type {
   ExternalSessionImportFailure,
   ExternalSessionOrigin,
@@ -7,6 +9,7 @@ import type {
   ServerProvider,
 } from "@lecturn/contracts";
 
+import { isHiddenInProjectsMode } from "@lecturn/client-runtime/state/app-projects";
 import { normalizeProjectPathForComparison } from "@lecturn/client-runtime/state/projects";
 import { getDefaultProviderInstanceModel } from "../providerInstances";
 
@@ -17,13 +20,21 @@ export const IMPORT_FOLDER_VIEW_VALUE = "import-folder";
 /** Per-instance page size: the contract's maximum, fetched once and filtered client-side. */
 export const IMPORT_SESSION_LIST_LIMIT = 100;
 
-export const IMPORT_SESSION_COST_NOTE =
-  "The first message re-reads the whole session, so large sessions use more of your plan.";
-export const IMPORT_SESSION_TRUNCATED_NOTE = `Showing the ${IMPORT_SESSION_LIST_LIMIT} most recent sessions per provider.`;
-export const IMPORT_FOLDERS_TRUNCATED_NOTE = `Showing folders from the ${IMPORT_SESSION_LIST_LIMIT} most recent sessions per provider.`;
-export const IMPORT_SESSION_UNMATCHED_FOLDER_REASON = "Add this folder as a project to import";
+// The notes and reasons below are marked with `msg()`; resolve them before showing.
+export const IMPORT_SESSION_COST_NOTE = msg(
+  "The first message re-reads the whole session, so large sessions use more of your plan.",
+);
+export const IMPORT_SESSION_TRUNCATED_NOTE = msg(
+  "Showing the {count} most recent sessions per provider.",
+  { count: IMPORT_SESSION_LIST_LIMIT },
+);
+export const IMPORT_FOLDERS_TRUNCATED_NOTE = msg(
+  "Showing folders from the {count} most recent sessions per provider.",
+  { count: IMPORT_SESSION_LIST_LIMIT },
+);
+export const IMPORT_SESSION_UNMATCHED_FOLDER_REASON = msg("Add this folder as a project to import");
 /** A project's list also holds sessions from its git worktrees, which Lecturn may not manage. */
-export const IMPORT_SESSION_OTHER_FOLDER_REASON = "This session ran in a different folder";
+export const IMPORT_SESSION_OTHER_FOLDER_REASON = msg("This session ran in a different folder");
 
 /**
  * Provider instances whose sessions can be imported in an environment. Imports
@@ -128,6 +139,21 @@ export function createImportTargetResolver<TProject extends ImportTargetProject>
   return (sessionCwd) => targetByPath.get(normalizeProjectPathForComparison(sessionCwd)) ?? blocked;
 }
 
+/**
+ * The projects a session can be imported into: none that Projects mode hides, except the
+ * current one, which comes last so that it wins over another project on the same folder.
+ */
+export function importTargetProjects<
+  TProject extends ImportTargetProject & Parameters<typeof isHiddenInProjectsMode>[0],
+>(projects: ReadonlyArray<TProject>, currentProjectId: string): ReadonlyArray<TProject> {
+  return [
+    ...projects.filter(
+      (project) => project.id !== currentProjectId && !isHiddenInProjectsMode(project),
+    ),
+    ...projects.filter((project) => project.id === currentProjectId),
+  ];
+}
+
 /** Whether a row should name its folder: the session ran somewhere other than the scoped project's root. */
 export function sessionRanOutsideFolder(sessionCwd: string, folder: string): boolean {
   return (
@@ -148,8 +174,9 @@ export function collectImportedSessionIds(
 
 export function externalSessionTitle(
   session: Pick<ExternalSessionSummary, "title" | "firstPrompt">,
+  resolve: MessageResolver,
 ): string {
-  return session.title || session.firstPrompt || "Untitled session";
+  return session.title || session.firstPrompt || resolve(msg("Untitled session"));
 }
 
 export function externalSessionSearchTerms(
@@ -158,12 +185,15 @@ export function externalSessionSearchTerms(
   return [session.title, session.firstPrompt ?? "", session.gitBranch ?? ""];
 }
 
-function externalSessionOriginLabel(origin: ExternalSessionOrigin | undefined): string | null {
+function externalSessionOriginLabel(
+  origin: ExternalSessionOrigin | undefined,
+  resolve: MessageResolver,
+): string | null {
   switch (origin) {
     case "cli":
       return "CLI";
     case "desktop":
-      return "Desktop app";
+      return resolve(msg("Desktop app"));
     case "ide":
       return "IDE";
     default:
@@ -179,35 +209,41 @@ export function formatSessionSize(sizeBytes: number): string {
 }
 
 /** Text parts of a row's metadata line, after the provider and before the branch. */
-export function externalSessionMetadataParts(input: {
-  readonly origin: ExternalSessionOrigin | undefined;
-  readonly updatedLabel: string | null;
-  readonly sizeBytes: number | undefined;
-  readonly imported: boolean;
-}): ReadonlyArray<string> {
-  const originLabel = externalSessionOriginLabel(input.origin);
+export function externalSessionMetadataParts(
+  input: {
+    readonly origin: ExternalSessionOrigin | undefined;
+    readonly updatedLabel: string | null;
+    readonly sizeBytes: number | undefined;
+    readonly imported: boolean;
+  },
+  resolve: MessageResolver,
+): ReadonlyArray<string> {
+  const originLabel = externalSessionOriginLabel(input.origin, resolve);
   return [
     ...(originLabel ? [originLabel] : []),
     ...(input.updatedLabel ? [input.updatedLabel] : []),
     ...(input.sizeBytes === undefined ? [] : [formatSessionSize(input.sizeBytes)]),
-    ...(input.imported ? ["Imported"] : []),
+    ...(input.imported ? [resolve(msg("Imported"))] : []),
   ];
 }
 
-export function threadImportFailureMessage(reason: ExternalSessionImportFailure): string {
+export function threadImportFailureMessage(
+  reason: ExternalSessionImportFailure,
+  resolve: MessageResolver,
+): string {
   switch (reason) {
     case "forking-disabled":
-      return "Update the Lecturn server on this environment to import sessions.";
+      return resolve(msg("Update the Lecturn server on this environment to import sessions."));
     case "provider-unsupported":
-      return "This provider cannot import sessions created outside Lecturn.";
+      return resolve(msg("This provider cannot import sessions created outside Lecturn."));
     case "provider-unavailable":
-      return "That provider is disabled or no longer configured.";
+      return resolve(msg("That provider is disabled or no longer configured."));
     case "session-not-found":
-      return "That session no longer exists.";
+      return resolve(msg("That session no longer exists."));
     case "unreadable":
-      return "That session could not be read.";
+      return resolve(msg("That session could not be read."));
     case "empty-session":
-      return "That session has no messages to import.";
+      return resolve(msg("That session has no messages to import."));
   }
 }
 

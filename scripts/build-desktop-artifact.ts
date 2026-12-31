@@ -410,7 +410,7 @@ export class LinuxDesktopBuildPrerequisitesMissingError extends Schema.TaggedErr
         ? ["Add the requested Rust target with:", `  rustup target add ${this.rustTarget}`]
         : []),
       "",
-      "For other distributions, see docs/operations/development.md#linux-appimage-prerequisites.",
+      "For other distributions, see docs/operations/00_development.md#linux-appimage-prerequisites.",
       "Then rerun `vp run dist:desktop:linux`.",
     ].join("\n");
   }
@@ -482,7 +482,7 @@ export class WindowsDesktopBuildPrerequisitesMissingError extends Schema.TaggedE
       "Install Rust from https://rustup.rs and add the requested target:",
       `  rustup target add ${this.rustTarget}`,
       "Install Python 3 and the Visual Studio Build Tools components listed in",
-      "docs/operations/development.md#windows-installer-prerequisites.",
+      "docs/operations/00_development.md#windows-installer-prerequisites.",
       "",
       "Then rerun the desktop artifact command.",
     ].join("\n");
@@ -1061,6 +1061,8 @@ export const DESKTOP_FILE_EXCLUSIONS = [
   "!apps/desktop/resources/browser-secret/**/*",
   "!apps/desktop/prod-resources/browser-secret",
   "!apps/desktop/prod-resources/browser-secret/**/*",
+  "!apps/desktop/prod-resources/apple-speech",
+  "!apps/desktop/prod-resources/apple-speech/**/*",
   "!apps/desktop/prod-resources/windows-server",
   "!apps/desktop/prod-resources/windows-server/**/*",
   "!apps/desktop/prod-resources/wsl-runtime.tar.gz",
@@ -1145,8 +1147,8 @@ export function resolveWindowsServerAsarIgnoreGlobs(arch: typeof BuildArch.Type)
 // validateWindowsPackagedPayload warns when a real build ships more.
 export const WINDOWS_PAYLOAD_FILES_OUTSIDE_SERVER = 44;
 // Loose files slow NSIS installs. An x64 build ships 86: the 44 above, 21 server natives (13 for
-// speech, nine of them CPU variants), and 21 compile-cache files (one per startup chunk and a
-// manifest). 8 are headroom.
+// speech, nine of them CPU variants), and 21 compile-cache files (one per startup chunk of 32 KB
+// or more and a manifest). 8 are headroom.
 export const WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT = 94;
 export const WINDOWS_SERVER_RESOURCE_SOURCE_DIR = "apps/desktop/prod-resources/windows-server";
 export const WINDOWS_SERVER_EXTRA_RESOURCES = [
@@ -1210,6 +1212,9 @@ export const LINUX_CAPTURE_EXTRA_RESOURCES = [
 ] as const;
 export const LINUX_BROWSER_SECRET_EXTRA_RESOURCES = [
   { from: "apps/desktop/prod-resources/browser-secret", to: "browser-secret" },
+] as const;
+export const MAC_APPLE_SPEECH_EXTRA_RESOURCES = [
+  { from: "apps/desktop/prod-resources/apple-speech", to: "apple-speech" },
 ] as const;
 
 export interface MacPasskeySigningConfiguration {
@@ -1496,6 +1501,8 @@ ${associatedDomains}
     <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
     <true/>
     <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+    <key>com.apple.security.automation.apple-events</key>
     <true/>
     <!-- The hardened runtime denies camera and microphone to the app and every
          child process, with no prompt, unless the app claims these. Terminals
@@ -2712,6 +2719,49 @@ export const stageBrowserSecret = Effect.fn("stageBrowserSecret")(function* (inp
   );
 });
 
+const APPLE_SPEECH_MIN_SDK_MAJOR = 26;
+
+export const stageAppleSpeech = Effect.fn("stageAppleSpeech")(function* (input: {
+  readonly repoRoot: string;
+  readonly stageResourcesDir: string;
+  readonly platform: typeof BuildPlatform.Type;
+  readonly arch: typeof BuildArch.Type;
+  readonly verbose: boolean;
+}) {
+  if (input.platform !== "mac") return { staged: false } as const;
+  // The helper needs the macOS 26 SDK (Xcode 26). An older or missing one only costs the app its
+  // Apple Speech option; with the SDK there, a failing build still fails the artifact.
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const sdkVersion = yield* spawner
+    .string(ChildProcess.make("xcrun", ["--sdk", "macosx", "--show-sdk-version"]))
+    .pipe(
+      Effect.map((version) => version.trim()),
+      Effect.orElseSucceed(() => ""),
+    );
+  if (!(Number.parseInt(sdkVersion, 10) >= APPLE_SPEECH_MIN_SDK_MAJOR)) {
+    yield* Effect.logWarning(
+      `[desktop-artifact] Skipping the Apple Speech helper: it needs Xcode ${String(APPLE_SPEECH_MIN_SDK_MAJOR)} or later, found macOS SDK ${sdkVersion || "none"}. The packaged app will not offer Apple Speech.`,
+    );
+    return { staged: false } as const;
+  }
+  const path = yield* Path.Path;
+  yield* runCommand(
+    ChildProcess.make(
+      "node",
+      [
+        path.join(input.repoRoot, "apps/desktop/scripts/build-apple-speech.mjs"),
+        "--arch",
+        input.arch,
+        "--output",
+        path.join(input.stageResourcesDir, "apple-speech", "lecturn-apple-speech"),
+      ],
+      { cwd: input.repoRoot },
+    ),
+    { label: "build macOS Apple Speech helper", verbose: input.verbose },
+  );
+  return { staged: true } as const;
+});
+
 const generateMacIconSet = Effect.fn("build-desktop-artifact.generateMacIconSet")(function* (
   sourcePng: string,
   targetIcns: string,
@@ -3035,6 +3085,8 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   // resources/stave directory.
   staveBundled = true,
   extensionsBundled = false,
+  // False when the build host's Xcode cannot compile the helper (see stageAppleSpeech).
+  appleSpeechBundled = true,
 ) {
   const buildConfig: Record<string, unknown> = {
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
@@ -3066,6 +3118,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       ),
       ...(platform === "linux" ? LINUX_CAPTURE_EXTRA_RESOURCES : []),
       ...(platform === "linux" ? LINUX_BROWSER_SECRET_EXTRA_RESOURCES : []),
+      ...(platform === "mac" && appleSpeechBundled ? MAC_APPLE_SPEECH_EXTRA_RESOURCES : []),
       ...(platform === "win" ? WINDOWS_SERVER_EXTRA_RESOURCES : []),
       ...(platform === "win" && wslRuntimeBundled ? WSL_RUNTIME_EXTRA_RESOURCES : []),
     ],
@@ -3111,6 +3164,10 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
           "Lecturn lets commands run by terminals and coding agents use the camera.",
         NSMicrophoneUsageDescription:
           "Lecturn lets commands run by terminals and coding agents use the microphone.",
+        NSAppleEventsUsageDescription:
+          "Lecturn lets commands run by terminals and coding agents control other apps.",
+        NSSpeechRecognitionUsageDescription:
+          "Lecturn transcribes your dictation on this Mac when you choose Apple Speech.",
         // macOS lists an app under Default web browser only when it opens web
         // pages as documents as well as http and https links (see protocols).
         CFBundleDocumentTypes: [
@@ -4270,6 +4327,13 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     arch: options.arch,
     verbose: options.verbose,
   });
+  const appleSpeech = yield* stageAppleSpeech({
+    repoRoot,
+    stageResourcesDir,
+    platform: options.platform,
+    arch: options.arch,
+    verbose: options.verbose,
+  });
 
   yield* assertPlatformBuildResources(
     options.platform,
@@ -4380,6 +4444,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       options.arch,
       stave.staged,
       options.extensionsResources !== undefined,
+      appleSpeech.staged,
     ),
     dependencies: stageDependencies,
     devDependencies: {

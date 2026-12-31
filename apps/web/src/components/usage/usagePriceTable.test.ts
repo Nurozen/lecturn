@@ -1,11 +1,13 @@
 import { EnvironmentId } from "@lecturn/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  usageAliasCell,
   usagePriceCell,
   usagePriceTableChanges,
   usagePriceTableErrors,
   type UsagePriceDraft,
 } from "./usagePriceTable";
+import type { MessageResolver } from "../../i18n/messages";
 import type { UsagePriceTarget } from "./usagePriceTargets";
 
 const price = { inputCostPerMillionTokens: 2, outputCostPerMillionTokens: 8 };
@@ -49,6 +51,18 @@ describe("price table edits", () => {
       ).toBe("2");
     },
   );
+
+  it("marks cells without one saved value, in every app language", () => {
+    const resolve = (() => "x") as MessageResolver;
+    const field = "inputCostPerMillionTokens";
+    const priced = target("a", { example: price }, { example: "other" });
+    for (const targets of [[priced, target("b", {})], [target("b", null, null)]]) {
+      expect(usagePriceCell(targets, "example", field, resolve).noSharedValue).toBe(true);
+      expect(usageAliasCell(targets, "example", resolve).noSharedValue).toBe(true);
+    }
+    expect(usagePriceCell([priced], "example", field, resolve).noSharedValue).toBeUndefined();
+    expect(usageAliasCell([priced], "example", resolve).noSharedValue).toBeUndefined();
+  });
 
   it("changes only edited columns while preserving each environment's other prices and models", () => {
     const edits = [draft({ inputCostPerMillionTokens: "3" })];

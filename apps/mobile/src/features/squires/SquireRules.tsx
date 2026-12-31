@@ -7,6 +7,7 @@ import {
   type Squire,
   type SquireRule,
 } from "@lecturn/contracts";
+import { T, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";
 
@@ -24,6 +25,7 @@ export function SquireRules(props: {
   readonly environmentId: EnvironmentId;
   readonly squire: Pick<Squire, "id" | "name">;
 }) {
+  const gt = useGT();
   const { environmentId, squire } = props;
   const rules = useEnvironmentQuery(
     squireEnvironment.rules({ environmentId, input: { squireId: squire.id } }),
@@ -31,16 +33,16 @@ export function SquireRules(props: {
   // Nothing to remove until the first rule is saved; the offer itself explains rules.
   if (rules.data === null ? rules.error === null : rules.data.rules.length === 0) return null;
   return (
-    <View className="gap-2" accessibilityLabel="Rules">
+    <View className="gap-2" accessibilityLabel={gt("Rules")}>
       <Text
         accessibilityRole="header"
         className="px-1 font-lecturn-bold text-2xs uppercase tracking-[1.1px] text-foreground-muted"
       >
-        Rules
+        <T>Rules</T>
       </Text>
       {rules.data === null ? (
         <Text className="px-1 font-sans text-sm text-foreground-muted">
-          Rules could not be loaded.
+          <T>Rules could not be loaded.</T>
         </Text>
       ) : (
         rules.data.rules.map((rule) => (
@@ -61,6 +63,8 @@ function SquireRuleRow(props: {
   readonly squireName: string;
   readonly rule: SquireRule;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId, rule } = props;
   const shell = useQuietThreadShell(
     rule.targetKind === "thread" ? { environmentId, threadId: ThreadId.make(rule.targetId) } : null,
@@ -74,7 +78,7 @@ function SquireRuleRow(props: {
   const removeRule = useAtomCommand(squireEnvironment.ruleRemove);
   const [removing, setRemoving] = useState(false);
   const targetName = shell?.title ?? project?.title ?? rule.targetId;
-  const text = squireRuleText(rule, { squireName: props.squireName, targetName });
+  const text = squireRuleText(rule, { squireName: props.squireName, targetName }, m);
   const remove = async () => {
     setRemoving(true);
     await removeRule({ environmentId, input: { requestId: uuidv4(), ruleId: rule.id } });
@@ -92,13 +96,17 @@ function SquireRuleRow(props: {
         {text}
       </Text>
       <Text className="font-sans text-xs text-foreground-muted">
-        {rule.effect === "allow" ? "Always allow" : "Ask first"}
-        {rule.status === "disabled" ? " · Disabled: target left this Squire's scope" : ""}
+        {[
+          rule.effect === "allow" ? gt("Always allow") : gt("Ask first"),
+          rule.status === "disabled" ? gt("Disabled: target left this Squire's scope") : null,
+        ]
+          .filter((part) => part !== null)
+          .join(" · ")}
       </Text>
       {canRemove ? (
         <View className="flex-row">
           <RequestActionButton
-            label="Remove"
+            label={gt("Remove")}
             tone="secondary"
             disabled={removing}
             onPress={() => void remove()}

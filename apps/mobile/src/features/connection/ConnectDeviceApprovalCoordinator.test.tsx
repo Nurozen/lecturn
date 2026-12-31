@@ -23,6 +23,10 @@ vi.mock("../../connection/catalog", () => ({
   },
 }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: mocks.alert }));
+vi.mock("../../persistence/imperative", () => ({
+  loadPreferences: async () => ({}),
+  updatePreferences: async () => {},
+}));
 vi.mock("../../state/auth", () => ({ authEnvironment: { accessChanges: () => null } }));
 vi.mock("../../state/entities", () => ({ useListedThreadShells: () => [] }));
 vi.mock("../../state/environments", () => ({

@@ -1,4 +1,5 @@
 import { availableScratchWorkspaceRoot } from "@lecturn/client-runtime/operations/projects";
+import { isAppProject, isHiddenInProjectsMode } from "@lecturn/client-runtime/state/app-projects";
 import { isScratchProject } from "@lecturn/client-runtime/state/projects";
 import type { EnvironmentProject } from "@lecturn/client-runtime/state/shell";
 import {
@@ -10,11 +11,35 @@ import {
 import type { EnvironmentOption } from "../components/BranchToolbar.logic";
 import {
   deriveLogicalProjectKeyFromSettings,
+  type ProjectGroupingSettings,
   selectProjectGroupingSettings,
 } from "@lecturn/client-runtime/state/project-grouping";
 import { useProjects } from "../state/entities";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
 import { useClientSettings } from "./useSettings";
+
+/**
+ * One project per environment in the active project's group. An app project or archived Stave space
+ * on the same repository is not a copy to switch to, and an app project has no copies at all.
+ */
+export function logicalProjectCopies<Project extends EnvironmentProject>(
+  activeProject: Project,
+  projects: ReadonlyArray<Project>,
+  settings: ProjectGroupingSettings,
+): ReadonlyArray<Project> {
+  const isActive = (project: Project) =>
+    project.environmentId === activeProject.environmentId && project.id === activeProject.id;
+  const logicalKey = deriveLogicalProjectKeyFromSettings(activeProject, settings);
+  const copies = new Map<EnvironmentId, Project>();
+  for (const project of projects) {
+    if (copies.has(project.environmentId)) continue;
+    if (!isActive(project) && (isAppProject(activeProject) || isHiddenInProjectsMode(project)))
+      continue;
+    if (deriveLogicalProjectKeyFromSettings(project, settings) !== logicalKey) continue;
+    copies.set(project.environmentId, project);
+  }
+  return [...copies.values()];
+}
 
 export function useLogicalProjectEnvironments(
   activeProject: EnvironmentProject | null,
@@ -58,13 +83,8 @@ export function useLogicalProjectEnvironments(
       pushEnvironment(environment.environmentId, scratchProject?.id ?? null);
     }
   } else {
-    const logicalKey = deriveLogicalProjectKeyFromSettings(activeProject, projectGroupingSettings);
-    const seen = new Set<string>();
-    for (const p of allProjects) {
-      if (seen.has(p.environmentId)) continue;
-      if (deriveLogicalProjectKeyFromSettings(p, projectGroupingSettings) !== logicalKey) continue;
-      seen.add(p.environmentId);
-      pushEnvironment(p.environmentId, p.id);
+    for (const copy of logicalProjectCopies(activeProject, allProjects, projectGroupingSettings)) {
+      pushEnvironment(copy.environmentId, copy.id);
     }
   }
   envs.sort((a, b) => {

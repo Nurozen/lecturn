@@ -1,4 +1,5 @@
 import type { EnvironmentId } from "@lecturn/contracts";
+import { useGT, useMessages } from "gt-react";
 
 import { cn } from "../../../lib/utils";
 import { useProjects } from "../../../state/entities";
@@ -20,21 +21,31 @@ export function SquireProposalSummary(props: {
   readonly environmentId: EnvironmentId;
   readonly proposal: SquireProposalPayload;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId, proposal } = props;
   const projects = useProjects();
-  const text = squireProposalCardText(proposal, {
-    project: (projectId) =>
-      projects.find(
-        (project) => project.environmentId === environmentId && project.id === projectId,
-      )?.title ?? null,
-    thread: () => null,
-  });
+  const text = squireProposalCardText(
+    proposal,
+    {
+      project: (projectId) =>
+        projects.find(
+          (project) => project.environmentId === environmentId && project.id === projectId,
+        )?.title ?? null,
+      thread: () => null,
+    },
+    m,
+  );
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <div className="flex min-w-0 items-start gap-3">
         <SquireProposalBust
           companion={proposal.companion}
-          label={`${text.name}'s ${proposal.companion.presence === "emblem" ? "emblem" : "figure"}`}
+          label={
+            proposal.companion.presence === "emblem"
+              ? gt("{name}'s emblem", { name: text.name })
+              : gt("{name}'s figure", { name: text.name })
+          }
         />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="break-words text-sm font-medium text-foreground">{text.name}</span>
@@ -46,7 +57,7 @@ export function SquireProposalSummary(props: {
             )}
           >
             <span aria-hidden className="size-2 shrink-0 rounded-full bg-(--squire-ring)" />
-            {squireProposalPaletteLabel(proposal.companion.palette)}
+            {squireProposalPaletteLabel(proposal.companion.palette, m)}
           </span>
           <div className="pt-1">
             <Badge size="sm" variant="outline">

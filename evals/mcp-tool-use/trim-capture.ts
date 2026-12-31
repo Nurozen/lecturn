@@ -8,6 +8,8 @@
 import * as NodeFS from "node:fs";
 import * as NodeZlib from "node:zlib";
 
+import { CODEX_RUNTIME_SLOT, isLecturnCodexContext } from "./codex-context.ts";
+
 type Block = { readonly text?: string; readonly [key: string]: unknown };
 type Message = { readonly role?: string; content?: string | ReadonlyArray<Block> };
 type Item = Message & { readonly [key: string]: unknown };
@@ -128,7 +130,7 @@ const trimCodex = (native: Native) => {
     if (item.role === "assistant") return [];
     const text = textOf(item);
     // Lecturn's own text comes from source, and the prompt from each case.
-    if (text.includes("<lecturn_code_")) return [];
+    if (isLecturnCodexContext(text)) return [];
     if (item.role === "user") {
       const env = /<environment_context>[\s\S]*?<\/environment_context>/.exec(text)?.[0];
       return env ? [{ ...item, content: [{ type: "input_text", text: env }] }] : [];
@@ -152,7 +154,7 @@ const trimCodex = (native: Native) => {
   input.push({
     type: "message",
     role: "developer",
-    content: [{ type: "input_text", text: "<lecturn_code_runtime></lecturn_code_runtime>" }],
+    content: [{ type: "input_text", text: CODEX_RUNTIME_SLOT }],
   });
   const { reasoning, instructions, text, tool_choice } = native;
   return { reasoning, instructions, text, tool_choice, input };

@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, StaveProjectInfo } from "@lecturn/contracts";
+import { T, useGT } from "gt-react";
 import { useState } from "react";
 
 import { squireEnvironment, useSquireEnvironmentState } from "../../../state/squires";
@@ -21,6 +22,7 @@ export function SquireProjectWatchersRow(props: {
     readonly stave?: Pick<StaveProjectInfo, "spaceId" | "isSaga"> | null | undefined;
   };
 }) {
+  const gt = useGT();
   const { environmentId } = props;
   const state = useSquireEnvironmentState(environmentId);
   const canTrack = useAtomValue(squireEnvironment.track.permissionAtom(environmentId));
@@ -37,8 +39,12 @@ export function SquireProjectWatchersRow(props: {
   }));
   const watching = rows.filter((row) => row.tracked).map((row) => row.tracker.name);
   const offered = rows.filter((row) => (row.tracked ? canUntrack : canTrack));
-  const noun =
-    target.kind === "project" ? "project" : target.kind === "staveSaga" ? "saga" : "space";
+  const unwatched =
+    target.kind === "project"
+      ? gt("No Squire watches this project.")
+      : target.kind === "staveSaga"
+        ? gt("No Squire watches this saga.")
+        : gt("No Squire watches this space.");
 
   const choose = async (row: (typeof rows)[number]) => {
     setPending(true);
@@ -52,15 +58,15 @@ export function SquireProjectWatchersRow(props: {
 
   return (
     <SettingsRow
-      title="Squires watching this project"
-      description={watching.length > 0 ? watching.join(", ") : `No Squire watches this ${noun}.`}
+      title={gt("Squires watching this project")}
+      description={watching.length > 0 ? watching.join(", ") : unwatched}
       control={
         offered.length > 0 ? (
           <Menu>
             <MenuTrigger
               render={
                 <Button size="sm" variant="outline" disabled={pending}>
-                  Change
+                  <T context="verb, button">Change</T>
                 </Button>
               }
             />
@@ -68,8 +74,8 @@ export function SquireProjectWatchersRow(props: {
               {offered.map((row) => (
                 <MenuItem key={row.tracker.id} onClick={() => void choose(row)}>
                   {row.tracked
-                    ? `Stop tracking (${row.tracker.name})`
-                    : `Track with ${row.tracker.name}`}
+                    ? gt("Stop tracking ({name})", { name: row.tracker.name })
+                    : gt("Track with {name}", { name: row.tracker.name })}
                 </MenuItem>
               ))}
             </MenuPopup>

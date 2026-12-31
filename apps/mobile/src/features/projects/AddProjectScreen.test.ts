@@ -11,6 +11,8 @@ import {
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
 } from "@lecturn/contracts";
+import { importFolderSourceLabel } from "@lecturn/client-runtime/external-session-import";
+import { addProjectStaveSourceLabel } from "@lecturn/client-runtime/operations/projects";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { act, createElement, isValidElement, type ReactNode } from "react";
@@ -34,6 +36,8 @@ const state = vi.hoisted(() => ({
   startCloneResult: null as Promise<unknown> | null,
   connectionStates: {} as Record<string, EnvironmentConnectionPhase>,
   newProjectsRoot: null as string | null,
+  staveSources: [] as string[],
+  importAvailable: false,
   waitForProject: vi.fn(),
   dispatch: vi.fn(),
   alert: vi.fn(),
@@ -65,9 +69,10 @@ vi.mock("../../native/StackHeader", () => ({
 // Fork-only dependencies of the add-project screens (glass chrome, Stave
 // sources, thread import) are outside these permission cases.
 vi.mock("../../components/GlassCard", () => ({ GlassCard: "GlassCard" }));
-vi.mock("../../state/stave", () => ({ useStaveCreateSources: () => [] }));
+vi.mock("../../state/stave", () => ({ useStaveCreateSources: () => state.staveSources }));
 vi.mock("../threads/use-import-thread", () => ({
-  useThreadImportAvailability: () => ({ available: false }),
+  useThreadImportAvailability: () =>
+    state.importAvailable ? { available: true, providers: [] } : { available: false },
 }));
 vi.mock("../../components/ui/NavigationRow", () => ({ NavigationRow: "NavigationRow" }));
 vi.mock("../../components/ui/Button", () => ({ Button: "Button" }));
@@ -199,6 +204,7 @@ import {
   AddProjectLocalFolderScreen,
   AddProjectSourceScreen,
 } from "./AddProjectScreen";
+import { m } from "../../i18n/messages";
 import { AddProjectSourceRoute } from "./AddProjectSourceRoute";
 
 function findAction(
@@ -262,6 +268,34 @@ function cloneAction() {
   if (!action) throw new Error("Clone action missing");
   return action;
 }
+
+describe("add project sources", () => {
+  afterEach(() => {
+    state.newProjectsRoot = null;
+    state.staveSources = [];
+    state.importAvailable = false;
+  });
+
+  it.each([
+    ["none to a viewer", [], false],
+    ["all to a member who may add projects", [AuthOrchestrationOperateScope], true],
+  ])("offers %s", (_name, scopes, offered) => {
+    state.scopes = new Set<string>(scopes);
+    state.newProjectsRoot = "/work";
+    state.staveSources = ["stave-space"];
+    state.importAvailable = true;
+    const screen = renderScreen(() => AddProjectSourceScreen({ environmentId: "environment" }));
+    for (const title of [
+      "New project",
+      "Local folder",
+      importFolderSourceLabel([], m),
+      addProjectStaveSourceLabel("stave-space", m),
+    ]) {
+      expect(findAction(screen, title, true), title).not.toBeNull();
+      expect(findAction(screen, title) !== null, title).toBe(offered);
+    }
+  });
+});
 
 describe("clone project permissions", () => {
   beforeEach(async () => {

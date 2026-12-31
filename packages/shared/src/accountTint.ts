@@ -1,13 +1,14 @@
+import { msg } from "gt-i18n";
 import { type ThemeColorRole, type ThemeColors } from "./themePalettes.js";
 
 /** Account colors avoid the red and amber reserved for errors and attention. */
 export const ACCOUNT_TINT_PRESETS = [
-  { id: "jade", label: "Jade", hue: 145 },
-  { id: "teal", label: "Teal", hue: 180 },
-  { id: "cyan", label: "Cyan", hue: 215 },
-  { id: "blue", label: "Blue", hue: 250 },
-  { id: "violet", label: "Violet", hue: 285 },
-  { id: "orchid", label: "Orchid", hue: 320 },
+  { id: "jade", label: msg("Jade", { $context: "account color" }), hue: 145 },
+  { id: "teal", label: msg("Teal", { $context: "account color" }), hue: 180 },
+  { id: "cyan", label: msg("Cyan", { $context: "account color" }), hue: 215 },
+  { id: "blue", label: msg("Blue", { $context: "account color" }), hue: 250 },
+  { id: "violet", label: msg("Violet", { $context: "account color" }), hue: 285 },
+  { id: "orchid", label: msg("Orchid", { $context: "account color" }), hue: 320 },
 ] as const;
 export type AccountTintPresetId = (typeof ACCOUNT_TINT_PRESETS)[number]["id"];
 export type AccountAppearance = { readonly label: string; readonly preset: AccountTintPresetId };

@@ -2,24 +2,36 @@ import {
   ConnectionCatalogDocument,
   type ConnectionCatalogDocument as ConnectionCatalogDocumentType,
   EMPTY_CONNECTION_CATALOG_DOCUMENT,
+  salvageConnectionCatalog,
 } from "@lecturn/client-runtime/platform";
 import { ConnectionTransientError } from "@lecturn/client-runtime/connection";
 import * as Effect from "effect/Effect";
+import { msg } from "gt-react-native";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
+import { m } from "../i18n/messages";
 import * as MobileSecureStorage from "../persistence/mobile-secure-storage";
 import { migrateLegacyConnectionCatalog } from "./migration";
 
 export const CONNECTION_CATALOG_KEY = "lecturn.connection-catalog.v1";
 export const LEGACY_CONNECTIONS_KEY = "lecturn.connections";
 
-function catalogError(operation: string, cause: unknown) {
+const CATALOG_ERROR_MESSAGES = {
+  decode: msg("Could not decode the local connection catalog: {cause}"),
+  encode: msg("Could not encode the local connection catalog: {cause}"),
+  load: msg("Could not load the local connection catalog: {cause}"),
+  save: msg("Could not save the local connection catalog: {cause}"),
+  delete: msg("Could not delete the local connection catalog: {cause}"),
+  migrate: msg("Could not migrate the local connection catalog: {cause}"),
+};
+
+function catalogError(operation: keyof typeof CATALOG_ERROR_MESSAGES, cause: unknown) {
   return new ConnectionTransientError({
     reason: "remote-unavailable",
-    detail: `Could not ${operation} the local connection catalog: ${String(cause)}`,
+    detail: m(CATALOG_ERROR_MESSAGES[operation], { cause: String(cause) }),
   });
 }
 
@@ -90,10 +102,16 @@ export const make = Effect.fn("mobile.connectionStorage.makeCatalogStore")(funct
     if (raw !== null && raw.trim() !== "") {
       catalog = yield* decodeCatalog(raw).pipe(
         Effect.catch((error) =>
-          Effect.logWarning("Discarding corrupt mobile connection catalog", error).pipe(
-            Effect.andThen(deleteItem(CONNECTION_CATALOG_KEY)),
-            Effect.andThen(loadLegacyCatalog()),
-          ),
+          Effect.gen(function* () {
+            const salvaged = yield* salvageConnectionCatalog(raw);
+            if (Option.isSome(salvaged)) {
+              yield* Effect.logWarning("Skipping unreadable mobile connection entries", error);
+              return salvaged.value;
+            }
+            yield* Effect.logWarning("Discarding corrupt mobile connection catalog", error);
+            yield* deleteItem(CONNECTION_CATALOG_KEY);
+            return yield* loadLegacyCatalog();
+          }),
         ),
       );
     } else {

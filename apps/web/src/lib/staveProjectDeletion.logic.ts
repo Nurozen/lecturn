@@ -1,3 +1,5 @@
+import { msg } from "gt-react";
+import type { MessageResolver } from "~/i18n/messages";
 import type {
   StaveSpaceStatus,
   StaveSagaReview,
@@ -6,25 +8,35 @@ import type {
 
 export function staveMembershipDeletionWarning(
   status: Pick<StaveSpaceStatus, "sagaMembership" | "membershipUnknown">,
+  resolve: MessageResolver,
 ) {
   if (status.membershipUnknown || status.sagaMembership === undefined) {
     return {
       confirmed: false,
-      message:
-        "Saga membership could not be verified. Automatic cleanup will be refused if membership is uncertain; review pending cleanups in Stave settings.",
+      message: resolve(
+        msg(
+          "Saga membership could not be verified. Automatic cleanup will be refused if membership is uncertain; review pending cleanups in Stave settings.",
+        ),
+      ),
     };
   }
   if (status.sagaMembership === null) return { confirmed: false, message: null };
   const { sagaId, dependentEdges } = status.sagaMembership;
   return {
     confirmed: true,
-    message: `This space is a member of saga ${sagaId}. Deleting it also removes it from the saga and drops ${dependentEdges.length} dependent ordering edge${dependentEdges.length === 1 ? "" : "s"}. If cleanup fails, repair the membership manually using the reported edges.`,
+    message: resolve(
+      msg(
+        "This space is a member of saga {sagaId}. {count, plural, one {Deleting it also removes it from the saga and drops {count} dependent ordering edge.} other {Deleting it also removes it from the saga and drops {count} dependent ordering edges.}} If cleanup fails, repair the membership manually using the reported edges.",
+        { sagaId, count: dependentEdges.length },
+      ),
+    ),
   };
 }
 
 /** This scope is rendered in both project deletion and explicit saga confirmation. */
 export function staveSagaReviewLines(
   review: StaveSagaReview,
+  resolve: MessageResolver,
   coordinatorProjectConfirmed = false,
 ): string[] {
   const projects = review.participants.filter(
@@ -34,17 +46,46 @@ export function staveSagaReviewLines(
   );
   const threads = projects.reduce((count, participant) => count + participant.threadIds.length, 0);
   return [
-    `Stave will ${review.target} the saga and the following spaces:`,
-    ...review.participants.map(
-      (participant) =>
-        `• ${participant.spaceId}: ${participant.workspaceRoot}${participant.projectId ? ` (project "${participant.projectTitle ?? participant.projectId}", ${participant.threadIds.length} threads)` : ""}`,
+    review.target === "archive"
+      ? resolve(msg("Stave will archive the saga and the following spaces:"))
+      : resolve(msg("Stave will destroy the saga and the following spaces:")),
+    ...review.participants.map((participant) =>
+      participant.projectId
+        ? resolve(
+            msg(
+              '• {spaceId}: {path} (project "{project}", {count, plural, one {{count} thread} other {{count} threads}})',
+              {
+                spaceId: participant.spaceId,
+                path: participant.workspaceRoot,
+                project: participant.projectTitle ?? participant.projectId,
+                count: participant.threadIds.length,
+              },
+            ),
+          )
+        : `• ${participant.spaceId}: ${participant.workspaceRoot}`,
     ),
     ...(review.target === "destroy" && projects.length > 0
       ? [
-          `This also deletes ${projects.length} ${coordinatorProjectConfirmed ? "member" : "imported"} project${projects.length === 1 ? "" : "s"} and permanently clears their ${threads} thread${threads === 1 ? "" : "s"}, including archived conversation history.`,
+          coordinatorProjectConfirmed
+            ? resolve(
+                msg(
+                  "This also deletes {projects, plural, one {{projects} member project} other {{projects} member projects}} and permanently clears their {threads, plural, one {{threads} thread} other {{threads} threads}}, including archived conversation history.",
+                  { projects: projects.length, threads },
+                ),
+              )
+            : resolve(
+                msg(
+                  "This also deletes {projects, plural, one {{projects} imported project} other {{projects} imported projects}} and permanently clears their {threads, plural, one {{threads} thread} other {{threads} threads}}, including archived conversation history.",
+                  { projects: projects.length, threads },
+                ),
+              ),
         ]
       : []),
-    "If saga membership or the affected projects change, cleanup will wait for another review.",
+    resolve(
+      msg(
+        "If saga membership or the affected projects change, cleanup will wait for another review.",
+      ),
+    ),
   ];
 }
 

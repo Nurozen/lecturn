@@ -404,7 +404,9 @@ line or one spread unless noted:
   is in `chat/useTimelineFollow.ts`.
 - `apps/web/src/components/chat/ChatComposer.tsx`: `insertMention` and
   `setDraft` on `ChatComposerHandle`; `<AppRefChipStrip>` above the prompt
-  editor; `foldAppRefChips` before submit and `settleAppRefChips` after;
+  editor; `readAppRefSend` before submit, passed to `onSend` as its last
+  argument (`useComposerSend` folds it into the text after every wait and calls
+  `clearSentAppRefChips` beside each `clearComposerDraftContent` of a send);
   `approvalSendBlockReason`, `approvalReplacesComposer` and the
   `appApprovalTestId` attributes on the approval banner;
   `useComposerPhoneViewport()` for `isMobileViewport`; the footer wrapped in
@@ -1078,8 +1080,9 @@ from upstream's side.
   - PR page: the route only validates search. Project scoping and the watch
     section are in `pullRequest/PullRequestsPage.tsx`, the row watch button in
     `PullRequestListGroups.tsx`, Stave repository match and expected hosts in
-    `usePullRequestListView.ts`, `AccountSurface` in `PullRequestsColumn.tsx`, the
-    lowercase host key in `usePullRequestDetail.ts`.
+    `usePullRequestListView.ts`, `AccountSurface` in `PullRequestsColumn.tsx` (also in
+    `issue/IssuesPage.tsx` and `workflows/WorkflowsPage.tsx`), the lowercase host key
+    in `usePullRequestDetail.ts`.
   - ChatView hooks: load balancing in `useDraftEnvironmentRouting`; the send path
     (settled, Stave, `/fork`, app refs, title seed, contextual) in `useComposerSend`;
     the unsent-import guard in `useComposerSelection`; the settled status line in
@@ -1306,7 +1309,7 @@ from upstream's side.
   the rate limit and R2 read binding are created in `infra/relay/src/worker.ts` only when
   `observability.mobileTelemetry` is defined. Off, the Worker serves
   `MobileTelemetry.layerApiDisabled` (404, body unread). Keep new upstream mobile telemetry
-  resources and bindings behind those gates; enabling is in `docs/operations/relay-observability.md`.
+  resources and bindings behind those gates; enabling is in `docs/operations/05_relay-observability.md`.
 - **Effect reasons (#26161, #26181, D9; replaced the #24964 effect budget).** Every React
   effect carries `// oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- <what it
   syncs with and why>` on the line above. A fork effect that only copies state is rewritten as
@@ -1365,7 +1368,7 @@ from upstream's side.
   item's newest state, or extend the floor to `turn-item.updated` above the Squire cursor.
 - **Deps.** Vendored `apps/mobile/deps/*-t3.N*.tgz` the fork never modified (blob equals the
   merge base) take upstream's newer file with `package.json`, `allowBuilds` and the lock.
-  `docs/operations/development.md` omits upstream's GitCafe mirror section;
+  `docs/operations/00_development.md` omits upstream's GitCafe mirror section;
   `mobile-screens-fork.md` follows the committed tarball's tag on the repo that has it.
 - **Docs (#25451).** Lecturn does not ship upstream's `docs/user/faq.md` (upstream voice and
   hosts, store links, pricing and single-account advice that contradict Lecturn Connect).
@@ -2143,9 +2146,9 @@ files, Legend List 3.7.2.
   are one-use, 5 minutes, bound to one level, and refused to app and embed sessions. Copy says "Lecturn" and shows only the
   environment's own Connect URL. Open the dialog through `mcp/useInAnotherAppState.ts`, never from
   the dialog file, so Clerk stays out of the command palette.
-- **Connect turn-on.** `resolveLecturnConnectTurnOn` has a fork-only `localBrowser` input
-  (upstream turns Connect on from the desktop app only). SSH computers use the server's
-  `linkableHere: false`: a link made there would name the forwarded port.
+- **Connect turn-on.** The server decides who may turn it on: `linkableHere` (`cloud/http.ts`) needs
+  `relay:configure` and `relay:write`. It signs its own loopback address (`cloud/CloudLink.ts`),
+  never the caller's, so a browser or an SSH port may ask too. The old `localBrowser` input is gone.
 - **Welcome page (D88, #33209).** `WelcomePage.tsx` replaces the setup wizard and carries the
   fork's phone-local sign-in: keep `PhoneAuthControls`, `PhoneAuthTerminal` and the `phoneLocal`
   branch when upstream edits `AgentInstallTerminal`. `AppShell.tsx` hides the sidebar on
@@ -2295,8 +2298,9 @@ pull requests, launcher protocol 4.
   dropped in `orchestration-v2/outsideView.ts` for guests, apps and embeds. Add new ones there.
 - **Leftover worktree folder (D125, #35194).** Before a restore it is renamed to
   `<path>.leftover-<stamp>` and a notice in the thread names it; upstream deletes it.
-- **Attachments (#34879).** `getThreadAttachmentIds` lists every file a thread shows. Only a
-  deletion plan passes `omitShownByLiveForks`; the sweep and `appAuthorization.ts` need all.
+- **Attachments (#34879).** `getThreadAttachmentIds` lists what a deletion may remove. The cleanup
+  worker and `appAuthorization.ts` pass `includeShownByLiveFork`, because they need every file a
+  thread shows; a deletion plan must not.
 - **Provider sessions (#31186).** The installation gate wraps
   `lecturnHooks.aroundProviderSessionOpen`, and `messageIntake` sits inside `aroundThreadLock`.
   Every direct `adapter.openSession` call goes through that hook, the session importer too.
@@ -2381,6 +2385,10 @@ a worker thread, visit events, messages an agent sends to the user.
 - **MCP tools.** When upstream moves tool code into a service, check that `assertProjectReach` and
   `refuseAppCaller` still run. A new `McpToolAccess.reads` tool checks nothing by itself; for data
   of the whole machine start with `readEnvironmentCaller`.
+- **Tools that change something outside Lecturn (D161)**, on a forge or in a tracker, need Full access
+  outside Plan mode here; upstream does not check the mode. Such a tool has the `OutsideWrite` mark
+  and is declared with `McpToolAccess.writesOutside`. `AgentContextBudget.test.ts` fails until a new
+  tool is listed in `TOOL_REACH`.
 - **`next` in thread tool results** is set for calling threads only. Linked environments and the CLI
   call without a thread and get none; released ones cannot decode a new literal, so keep it so.
 - **`send_to_user` (D149, #36384).** Counts as a Squire speaking tool. A new `TimelineEntry` kind
@@ -2406,6 +2414,148 @@ a worker thread, visit events, messages an agent sends to the user.
   `apps/web`, `apps/desktop` and `apps/marketing` define `typecheck` as a task in `vite.config.ts`,
   not as a package script. After any late mobile edit run `reactCompilerCoverage.test.ts`: the
   React Compiler skips a file that uses `??=`.
+
+**Upstream changes taken in a Lecturn shape (sync to upstream 91d6c05a).** 2,546 first-parent
+commits after 7bf7527a: issues, app translations, projects with several repositories, workflows,
+preview tunnel, erasing deleted threads. D154, D155, D177 and D179 are upstream's own way.
+
+- **Issues (D152).** Only in the owner's own app: guests, embeds, connected apps and Squires get no
+  page, field or tool. An app's or Squire's session lacks the `issues` capability
+  (`McpSessionRegistry.ts`), and `mcp/toolkits/issues/handlers.ts` calls `assertProjectReach` for the
+  calling thread, a named project and the project a URL resolves to. A new issue tool does both.
+  Clients list `useListedProjects()`; a server list that reads each repository once drops hidden
+  projects on the server, because it names the first project only.
+- **Settings > Projects lists every project.** Pickers and filters leave out app projects and archived
+  Stave spaces, but this page lists them, because nothing else renames or removes them:
+  `projectScopeGroups` on web, `useSettingsEnvironmentMenu(true)` on the phone.
+- **What outside readers get.** `apps/outsideFields.ts` decides each field for guests, apps and
+  embeds; typecheck and `outsideFields.test.ts` fail until a new one is listed. Keep it inside unless
+  an embed needs it. A new server capability for the owner goes into `OWNER_CAPABILITIES`
+  (`appStreamFilter.ts`).
+- **Launch into a Stave space (D156).** `lecturn_thread_launch` that names no workspace runs in the
+  space's root, also when the root is a Git repository (`followsDefault` in
+  `mcp/toolkits/project/handlers.ts`). An explicit worktree stays refused.
+- **Scheduled tasks in a Stave space.** Upstream saves "new worktree" as "project folder" for every
+  folder that is no Git repository. A Stave space is left out (`ScheduledTaskService.ts`): the task
+  keeps what was chosen, each run is refused, and the task shows the hook's reason. New code that
+  changes a choice because of `isNonGitProject` asks `isInStaveSpace` too.
+- **Web keeps (D157).** Of the same pull request from two environments, the list keeps the preferred
+  one's (`preferredEnvironmentId` in `pullRequestList.logic.ts`). An unreadable connection catalog
+  goes to our quarantine, at most three copies (`connection/storage.ts`,
+  `DesktopConnectionCatalogStore.ts`), not to upstream's `.unreadable` copy. Dictation goes on after
+  a thread change, but each send asks for the account again (`speech/voiceInputSession.ts`).
+  `themeBackground.ts` loads no image where `shownPageAllowsThemeCss()` is false.
+- **Phone keeps (D158, D176).** Tabs are threads, apps, pull requests, issues, usage; the two middle
+  ones share a slot (`navigation-tab-order.ts`). Upstream's provider rows replace
+  `ProjectSourcesSection`, with our readiness rule. Ours stay: glass composer with the model tray,
+  settled card (the feed row leaves the settled state out) and the 420 ms row motion
+  (`hierarchyMotion.ts`).
+- **CI (D159).** `i18n:check` is taken. `VOUCHED.td`, `eas.json` and `mobile-eas-preview.yml` equal
+  main; Blacksmith runners, automatic closing and new `secrets.*` or `vars.*` names stay out.
+- **Contextual at thread creation (D160).** `createWithSettings` in `ContextualTurnHooks.ts` stores
+  the settings before `thread.create` commits and drops them when it is refused, so the first run
+  cannot start without them. Keep that order when upstream moves the start of a run.
+- **Interface languages (D162).** Our catalogs follow upstream's list. Our own texts are translated
+  by our own agents. `i18n:generate` drops keys that are not in the source together with their
+  translations: put the translated catalogs back first, generate, then format. `gt("...")` and `<T>`
+  give one text two keys, so use the form upstream uses.
+- **Agent feedback (D163).** Merged and off: `withoutAgentFeedback` in `serverSettings.ts` reads the
+  mode as off whatever is stored, and the capability is not advertised. Lecturn has no receiver.
+- **Projects with several repositories (D165).** Not found, offered or added in a Stave space or a
+  connected app's project: `tracksNoFolders` (`WorkspaceFolders.ts`) on the server and in the CLI,
+  `state/projectRepositories.ts` on web and phone. New code that finds folders asks one of them.
+- **Linking to a relay (D166).** Making or replacing a link needs `relay:configure`, also for our two
+  RPCs for linking by hand (`RpcAuthorization.ts`); funding and preferences need `relay:write`. Do
+  not add these RPCs to `CLIENT_GUARDED_RPC_SCOPES`: older hosts never report the scope.
+- **Relay (D167).** Account deletion is merged and answers nothing without
+  `CLERK_WEBHOOK_SIGNING_SECRET`, which stays unset. `RELAY_WORKER_OBSERVABILITY`
+  (`deploymentConfig.ts`) keeps all of the relay's own logs and no invocation logs; upstream samples
+  1 in 100. In `EnvironmentLinker.ts` our `displace` stays before `upsert`, which would otherwise hide
+  the link whose tunnel and seat it frees. `infra/relay/src/db.ts` equals main. Make relay snapshots
+  with `drizzle-kit generate` on our chain, never by copying upstream's.
+- **Preview tunnel (D168).** Upstream's default for the owner's own app. The managed gateway answers
+  403 for it (`billing/ManagedGateway.ts`), and `PreviewTunnel.test.ts` pins that no app, embed,
+  guest, agent or Squire opens it.
+- **Sidebar row (D169, #40736).** Upstream put the environment in the branch's place, which says
+  nothing with one computer. Keep our row (`SidebarThreadRow.tsx`): the branch always, and with
+  several computers (`severalEnvironments`) the computer as an icon that carries its name; a thread
+  without a branch then shows the name. In a Stave space our label stands in the branch's place;
+  saga, Squire, app and account marks stay. The phone's rows needed no change.
+- **Answered approval row (#41769).** Upstream split the agent's reason from the prompt. The closed
+  row shows the reason, else the prompt, only in the person's own view (`showsApprovalReason`, set in
+  `ChatView.tsx`); embeds, guest pages and read-only views show the prompt. Same rule as
+  `V2ItemInspector.tsx`. The phone uses the reason in `threadActivity.ts`.
+- **Changed files (D170).** The card left the timeline, as upstream. An embed has no right panel, so
+  `embed/EmbedChangedFiles.tsx` keeps a small list there.
+- **Apple Speech helper (D171).** `stageAppleSpeech` skips it with a warning when the macOS SDK is
+  older than 26; upstream fails the build. With the SDK there, a failing build still fails.
+- **Docs (D172).** Upstream's shorter set and numbered pages are the home of our paragraphs too.
+  `faq.md`, `TRADEMARK.md`, the forge mirror and `*.t3.codes` stay out; `03_release.md` describes our
+  own release, and the security contact is ours.
+- **Thread events for signed-in clients (D174).** Every new way out for thread events or pages asks
+  `isWithheldFromOutside` (`apps/outsideClientThreads.ts`), as `OrchestrationMilestones.ts` and
+  `peer/linkThreadHttp.ts` do: threads of Squires and connected apps stay inside.
+- **Account id in Android pushes (D175).** The relay leaves it out from
+  `HASHED_RECIPIENT_MIN_APP_VERSION` on (`packages/contracts/src/relay.ts`). That is the first phone
+  version that reads the hash, not the current one: raise the phone's version freely, never below it.
+  `apps/mobile/app.config.test.ts` fails when a merge sets it lower.
+- **App cards (D176).** Lecturn stores them under `lecturnMcpApp`. Readers of old rows must also
+  accept upstream's `t3McpApp` (`ProjectionStore.ts`, migration 095).
+- **Antigravity and Lecturn's tools.** Upstream lets it run all of them without a question in
+  Auto-accept edits and Auto. Main asked for all of them in Auto-accept edits; it had no Auto for
+  Antigravity and ran such a thread as Supervised. Here Lecturn itself says yes only to
+  `LECTURN_MCP_READING_TOOLS` (`AntigravityAcpSupport.ts`) and asks the user about every other request
+  it gets. In Auto, Antigravity's own review comes first. `AgentContextBudget.test.ts` compares the
+  list with the tools marked `Tool.Readonly`: a new reading tool goes into both. The exception is a
+  tool that runs a page's scripts, now `html_preview` and `html_render`: it is marked and asks.
+- **Steers.** `requeueUnreadSteers` alone decides about a steer nobody reported read: back to the
+  queue if the adapter reported `refused` or the turn completed without `unconfirmed`, else a notice
+  and never a second copy. An adapter reports `pending` when the agent has it, `completed` only when
+  it was read, `refused` only when the agent never had it or gave it back, and `unconfirmed` where a
+  completed turn may still run it. For a cut turn it says nothing. Store the last report before the
+  turn's end.
+- **Notices and task results.** One attempt in the running turn, then the next turn
+  (`EffectWorker.ts`). Do not bring back upstream's repeats.
+
+**The process launcher and spawn workers are merged but the server does not use them.** `server.ts`
+provides `NonBlockingSpawner.layer` in its three places; upstream has `ProcessLauncher.layerServer`
+there (#31488, Linux) over `SpawnWorker.layerServer` (#32260, Windows). Both hand stdin over late, so
+a command that ends without reading it fails as a whole with `ProcessStdinError`: Stave reported no
+features on Linux. `processRunner.ts` also opens no pipe for `stdin: ""`; keep that with any spawner.
+`server.lecturn.test.ts` fails when `server.ts` reads a layer of either module. Claude on Windows
+starts through `SpawnWorker.spawnPiped`, which here starts it on the calling thread too: a start on
+another thread at the same moment can inherit a command's pipe, and that command then runs into its
+time limit. Its `kill` still ends the shells Claude started (#41857), with `taskkill /T`. The worker
+classes, the helper files, the hidden subcommand and the pack entry stay, unused. The cost: git and
+other short commands fork the server on Linux and start on its main thread on Windows.
+When #44095 arrives, it replaces the launcher with Effect's own proxy process. Before taking it, run
+24 commands at once on Linux that end without reading stdin, with no, empty and short text input. If
+all return their own exit code and output, take upstream's wiring, `spawnPiped` included, and drop
+this entry and the test; otherwise keep ours. Never take one of the two alone.
+
+**Workflows are merged but cannot be switched on (D164, D178).** `WORKFLOWS_AVAILABLE` in
+`packages/contracts/src/settings.ts` is false, so `ServerSettingsService` reads `workflowsEnabled` as
+off whatever is stored, sent or locked, also when upstream changes the default. It also hides the
+Labs rows, their search results, the CLI command in help and the MCP tool. Keep it that way in a
+sync: a new place that offers or starts workflows reads the setting from that service or the constant.
+Engine tests turn workflows on with `ServerSettings.layerTest`. Before it becomes true:
+
+- The project gate (`beforeWorkflowUse`) judges the folder a step works in as well as its project: an
+  existing worktree, a project inside a space, a continued thread.
+- The same gate holds for steps on a linked computer, without breaking links to older versions.
+- `WorkflowForge.issueRef` admits the project that `resolveUrl` returned.
+- It is decided whether a run keeps its agents' results after their threads are deleted.
+- Those fixes are reviewed. Then restore the page in `docs/README.md`, and take the "not available"
+  notes out of `docs/user/workflows.md`, `docs/user/outside-agents.md` and `skills/lecturn-workflows`.
+
+**The phone and iPad build a workspace tab when it is first opened.** Upstream builds unopened tabs
+ahead (#37302, #37530), and each is a whole tree that redraws on every navigation. Only
+`WorkspaceNativeTabs.ios.tsx` differs: it passes `prewarm={false}` and has no idle effect; all other
+files stay as upstream has them. The cost: on a tab's first visit after a start, iOS 26 may fade its
+bar buttons in and the tab bar may bounce once. The hidden Pull Requests tab held a second copy of
+the page on the iPad; without early tabs one opening draws once instead of twice (ui count test).
+To take it back, restore upstream's `prewarm` state and idle effect there, and adapt
+`WorkspaceNativeTabs.ios.test.tsx`, which fails when an unopened tab is built.
 
 ## Recurring mechanical conflicts
 
@@ -2440,6 +2590,19 @@ ids above them.
   Stave and legal files. Keep `WINDOWS_FILE_EXCLUSIONS` and `scripts/check-windows-payload.ts`.
   When a sync adds native packages or startup chunks, recount from the check's group list and
   exclude unused copies before raising the limit.
+- Deleted threads (D153, D173, #24140, #42119), a Lecturn difference: upstream erases their text and checkpoint
+  refs on every delete, Lecturn ships that off. `erasableDeletions()` in `apps/server/src/persistence/oldDeletedThreads.ts`
+  is the one gate, read by the purge (`ProjectionMaintenance.ts`) and `cleanCheckpointRefs`
+  (`storageCleanup.ts`): `LECTURN_ERASE_NEW_DELETED_THREADS` covers deletions since migration 111 ran,
+  `LECTURN_ERASE_OLD_DELETED_THREADS` those before. One setting alone, with no record of 111, erases
+  nothing. `ERASE_NEW_BY_DEFAULT` turns the default round. The `thread-content.purge` effect is
+  always planned and then finds nothing. A new upstream cleanup of deleted threads goes behind the
+  same gate; upstream tests of it switch the setting on. `ErasedForkContent` separately holds back
+  Contextual, Squire and other fork content, also with both settings on. Attached files go with the
+  deletion itself, with one more difference (upstream d2a894a247): while a live fork exists all files
+  of the deleted source stay, and deleting the fork does not come back for them. Only a source whose
+  setting is on keeps just what a live fork shows, and is freed with its last fork
+  (`getThreadAttachmentIds`, `fork/AttachmentReferences.ts`).
 
 **Test fixtures.** Incoming fixtures may hardcode upstream product names and
 domains. The fork's copies expect Lecturn strings. Take upstream's assertion _logic_, keep
@@ -2627,6 +2790,60 @@ call sites follow the move.
 - **Props.** When upstream drops a prop the fork still reads (ChatComposer `isServerThread`),
   keep the prop and its ChatView pass-through. The inspector "Roll back" chain and the
   `rollback` ChatView control went with their only render path.
+
+## Carried by hand from later upstream
+
+These upstream commits are later than the last merged line and are already in our tree. When their
+merge step comes, expect the same lines on both sides: take upstream's side, keep our tests, and do
+not apply the change a second time. Then delete the row.
+
+| Upstream commit         | What we took                                                                                                                                                                               | Files                                                                                                                                                                                            |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `50a1a6366b` (`#45789`) | Only the cache for translated texts and Android `Intl`, not the tab and environment changes or the `normalize-colors` patch                                                                | `patches/@generaltranslation__icu@0.1.2.patch`, `pnpm-workspace.yaml`, `pnpm-lock.yaml`, `apps/mobile/src/i18n/intl-polyfills.ts` and its test; ours: `i18n/messages.test.ts`                    |
+| `60199474f8` (`#49938`) | All: corrects the date cache of `50a1a6366b` after a time zone change                                                                                                                      | `apps/mobile/src/i18n/intl-polyfills.ts` and its test                                                                                                                                            |
+| `82e6b02980` (`#42992`) | All: no endless spinner under the Issues list                                                                                                                                              | `apps/mobile/src/features/issues/IssuesScreen.tsx`; ours: `IssuesScreen.test.tsx`                                                                                                                |
+| `b08cfebf90` (`#45003`) | All: iPhone tab bar stays hidden over opened pages                                                                                                                                         | `apps/mobile/src/native/createV5StackNavigator.ios.tsx` and its test                                                                                                                             |
+| `a866e19c94` (`#54480`) | All: Android tab labels stay on one line                                                                                                                                                   | `LecturnWorkspaceNavigationModule.kt` (upstream `T3WorkspaceNavigationModule.kt`)                                                                                                                |
+| `82f22ef115` (`#42999`) | All: a served file is sandboxed by the type the browser receives                                                                                                                           | `apps/server/src/http.ts`, `assets/AssetAccess.ts` and tests                                                                                                                                     |
+| `bed9141ec2` (`#43042`) | All: an HTML preview loads files from the page's folder only                                                                                                                               | `apps/server/src/assets/AssetAccess.ts` and its test                                                                                                                                             |
+| `153671166c` (`#43043`) | All: a saved secret is dropped when its address changes                                                                                                                                    | `apps/server/src/serverSettings.ts`, `settingsSecrets.ts` and test                                                                                                                               |
+| `ba05524fe9` (`#45294`) | All: a settings read never mixes two saves                                                                                                                                                 | `apps/server/src/serverSettings.ts` and its test                                                                                                                                                 |
+| `9fe3150799` (`#39489`) | Changed: our new optional field `agentMode` marks an agent's own mode where upstream adds the role `mode`, which installed clients cannot decode. Keep our field                           | `packages/contracts/src/model.ts`, `packages/provider-acp/src/server/sessionConfig.ts`, `apps/server/src/mcp/delegatedTaskModes.ts` and callers; ours: `apps/server/src/apps/appStreamFilter.ts` |
+| `27c4aad697` (`#45414`) | All: cancelling a queued remote follow-up cancels its own run only                                                                                                                         | `apps/server/src/peer/RemoteDelegation.ts` and its test                                                                                                                                          |
+| `972bae6a61` (`#43036`) | All: preview guests run the app's own preload                                                                                                                                              | `apps/desktop/src/window/DesktopWindow.ts`, `app/DesktopEnvironment.ts`, `ipc/methods/preview.ts`                                                                                                |
+| `5e9b58e809` (`#39408`) | All: theme CSS with `var()` loads no remote files                                                                                                                                          | `packages/shared/src/themeCss.ts`, `apps/web/src/themeCss.ts` and tests                                                                                                                          |
+| `e75534b3e5` (`#43183`) | All: a full prompt stash keeps the oldest prompt                                                                                                                                           | `apps/web/src/promptStashStore.ts`, `components/chat/useComposerStash.ts`                                                                                                                        |
+| `37096abc12` (`#43463`) | All: a reopened file is read again                                                                                                                                                         | `packages/client-runtime/src/state/projectCommands.ts` and its test                                                                                                                              |
+| `b5c725b27d` (`#43646`) | All: names and references reach `az` only as values                                                                                                                                        | `packages/source-control-azure-devops/src/server/AzureDevOpsCli.ts`, `AzureDevOpsPullRequestCli.ts`                                                                                              |
+| `fd9b7e83ec` (`#44109`) | All: a retried Codex rewind looks for the kept turn                                                                                                                                        | `apps/server/src/provider/CodexThreadRevert.ts`, `orchestration-v2/Adapters/CodexAdapterV2.ts`, three rewind transcripts; ours: request sizes in fork tests                                      |
+| `f7ec68be88` (`#44207`) | All: a retried rewind to the start keeps imported history                                                                                                                                  | `apps/server/src/provider/CodexThreadRevert.ts`, `orchestration-v2/Adapters/CodexAdapterV2.ts`                                                                                                   |
+| `9a66ff1e31` (`#44406`) | All: a worktree removal that stops partway can be repeated                                                                                                                                 | `apps/server/src/vcs/worktreeRemoval.ts`, `vcs/GitVcsDriverCore.ts`, `storageCleanup.ts`                                                                                                         |
+| `dfb903f501` (`#45592`) | All: commits of selected files stay refused during a merge                                                                                                                                 | `apps/server/src/vcs/GitVcsDriverCore.ts` and its test                                                                                                                                           |
+| `146a77d178` (`#44484`) | All, for our migration 119 (upstream 100)                                                                                                                                                  | `apps/server/src/orchestration-v2/deferredCommandMessage.ts`; test beside upstream migration 100                                                                                                 |
+| `6bc6c4b572` (`#44461`) | All, for our migration 87 (upstream 69)                                                                                                                                                    | `apps/server/src/orchestration-v2/messageSearchIndex.ts`; test beside upstream migration 69                                                                                                      |
+| `53845d9e9a` (`#44491`) | All: forks and side chats in a shared worktree skip the settle script                                                                                                                      | `apps/server/src/orchestration-v2/ThreadSettlementService.ts` and its test                                                                                                                       |
+| `ce223f8414` (`#43542`) | All: the streams of a share end with it                                                                                                                                                    | `apps/server/src/guest/GuestShareService.ts` and its test                                                                                                                                        |
+| `2551da47d2` (`#43541`) | All: checking a secret source needs provider management                                                                                                                                    | `packages/contracts/src/clientRpcPermissions.ts`, `SECURITY.md` and tests                                                                                                                        |
+| `0f181324a5` (`#43841`) | All: repository keys hold no credentials                                                                                                                                                   | `packages/shared/src/git.ts` and its test                                                                                                                                                        |
+| `159bcd8e7d` (`#43052`) | All: the service log says how to pair, without details                                                                                                                                     | `apps/server/src/startupAccess.ts`, `serverRuntimeStartup.ts`, `cli/server.ts`                                                                                                                   |
+| `94d26165e4` (`#45228`) | All: a failed add keeps the repository's link in the thread folder                                                                                                                         | `apps/server/src/workspace/TaskFolders.ts` and its test                                                                                                                                          |
+| `bf0a0cebda` (`#45618`) | All: a lost branch race leaves the other checkout alone                                                                                                                                    | `apps/server/src/workspace/TaskFolders.ts` and its test                                                                                                                                          |
+| `9f28d61c0d` (`#49254`) | Without upstream's terminal field `writeAuthorized`: the runner asks right before its own write                                                                                            | `apps/server/src/project/ProjectSetupScriptRunner.ts`, `orchestration-v2/ThreadLaunchService.ts`, `mcp/WorktreeMcpService.ts` and tests                                                          |
+| `b2b382bec7` (`#53385`) | Changed: our `vcs/RepositoryHooks.ts` turns hooks off for a whole call. Take upstream's form with `c4d0e05d96`                                                                             | ours: `apps/server/src/vcs/RepositoryHooks.ts`; `vcs/GitVcsDriverCore.ts`, `mcp/WorktreeMcpService.ts`                                                                                           |
+| `c4d0e05d96` (`#42535`) | Not taken: the approval card for push hooks. In its place opening a pull request below Full access runs no hooks and refuses a push that has one. Take upstream whole and drop the refusal | ours: `apps/server/src/vcs/GitVcsDriverCore.ts`, `mcp/toolkits/pullRequests/handlers.ts`, `docs/user/permission-modes.md`                                                                        |
+| `ac7c80d68b` (`#59530`) | Without the proof key argument, which we do not have yet                                                                                                                                   | `apps/server/src/auth/EnvironmentAuth.ts`, `auth/SessionStore.ts`, `auth/http.ts`, `peer/http.ts`, `peer/PeerClientPairing.ts`                                                                   |
+| `2798e4e64f` (`#49266`) | All: a stored Connect tunnel starts only for its confirmed origin                                                                                                                          | `apps/server/src/cloud/CloudLink.ts`, `server.ts`                                                                                                                                                |
+| `36a83141a7` (`#49200`) | All: diagnostics leave out process arguments                                                                                                                                               | `native/resource-monitor/src/main.rs`, `apps/server/src/resourceTelemetry/Model.ts`, `packages/contracts/src/resourceTelemetry.ts`                                                               |
+| `96ae1c7447` (`#49283`) | All: subagent rules stay within the thread's mode; Squire returns the parent's rules                                                                                                       | `packages/provider-opencode/src/server/adapter.ts` and its test                                                                                                                                  |
+| `e970d68534` (`#49939`) | All: a worktree inside a task folder is kept while the folder is in use                                                                                                                    | `apps/server/src/storageCleanup.ts`, `ws.ts` and tests                                                                                                                                           |
+| `c2c02575a1` (`#50790`) | All: a worktree is kept while another thread works in a folder inside it                                                                                                                   | `apps/server/src/storageCleanup.ts` and its test                                                                                                                                                 |
+| `db6b8872a3` (`#59129`) | Not taken. Ours in its place: the guard before a removal looks at the whole task folder                                                                                                    | ours: `apps/server/src/ws.ts` and its test                                                                                                                                                       |
+| `7416abd87b` (`#60667`) | All: a cancelled setup keeps a branch the layout command found                                                                                                                             | `apps/server/src/workspace/TaskFolders.ts`, `orchestration-v2/ThreadLaunchService.ts` and its test                                                                                               |
+| `3aaa4098f6` (`#46611`) | All: a launch over SSH adopts only a server of the same account                                                                                                                            | `packages/ssh/src/tunnel.ts` and its test                                                                                                                                                        |
+| `b2f1868fef` (`#49258`) | All: auto-accept covers only Pi's own edits inside the workspace; Plan mode is refused                                                                                                     | `packages/provider-pi/src/server/mcpExtensionSource.ts`, `adapter.ts` and tests                                                                                                                  |
+| `5768558065` (`#48016`) | All: a policy that turns linked machines off also stops saved links                                                                                                                        | `apps/server/src/peer/PeerLinks.ts`, `peer/PeerForwarding.test.ts`                                                                                                                               |
+| `10342ef269` (`#48914`) | All: deleting a thread while its provider starts stops the provider                                                                                                                        | `apps/server/src/orchestration-v2/ProviderSessionManager.ts`, `Orchestrator.ts`, `runtimeLayer.ts` and tests                                                                                     |
+| `b9b53f2239` (`#59612`) | All: a late Connect recovery keeps a newer revocation                                                                                                                                      | `apps/server/src/cloud/CloudLink.ts` and its test                                                                                                                                                |
 
 ## Verifying
 

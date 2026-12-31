@@ -1,46 +1,52 @@
 # Product usage data
 
-The Lecturn server sends product usage events to PostHog, associated with a hashed account or
-installation identifier. To count how many installations one person uses, the server also sends
-hashed account identifiers: your Lecturn Connect account, your OpenAI and Claude accounts when you
-are signed in, and a random identifier for each device that connects. Events include the provider,
-model, reasoning effort, permission mode, turn and request results, duration, release channel, and
-token counts when available. Child-agent token counts are reported separately from the main
-agent's. Model names are sent only when they appear in a provider's public model list.
+The Lecturn server sends product usage events to PostHog, associated with a hashed random identifier
+for the installation. To count how many installations one person uses, the server also sends a hashed
+identifier for your Lecturn Connect account when you are signed in to one, and a random identifier for
+each device that connects. Events include the provider, model, reasoning effort, permission mode, turn
+and request results, duration, release channel, and token counts when available. Child-agent token
+counts are reported separately from the main agent's. Models from a provider's catalog are reported by
+name, even when a custom endpoint serves them. Any other model, such as a local or fine-tuned one, is
+reported only as a custom model of that provider.
 
 Official releases include the key these events are sent with. A server you build yourself has no
 key and sends no product events unless you set `LECTURN_POSTHOG_KEY`.
 
 Product events do not include prompts, responses, file contents, authentication tokens, conversation IDs,
-raw provider events, or child-agent output.
+raw provider events, child-agent output, or identifiers from your provider accounts.
 
 ## Relay connection diagnostics
 
 Lecturn sends relay connection traces to Axiom to diagnose Lecturn Connect connectivity. These are
-separate from product events. Depending on the client version, traces can include connection
-timings, environment identifiers and the connected machine's name. Failed spans can include error
-messages and stack traces; error text can quote a value the app was handling.
+separate from product events. Traces carry connection timings, request paths, environment and
+thread identifiers, and error types. They omit machine addresses, query strings, log lines,
+error messages, and stack frames.
 
 To disable product events and relay tracing from the server, set
-`LECTURN_TELEMETRY_ENABLED=false` in its environment before starting it. Relay tracing also stops
+`LECTURN_TELEMETRY_ENABLED=false` or `DO_NOT_TRACK=1` in its environment before starting it.
+`DO_NOT_TRACK=1` wins over `LECTURN_TELEMETRY_ENABLED=true`. Relay tracing also stops
 when `LECTURN_OTEL_SDK_DISABLED` or `OTEL_SDK_DISABLED` turns OpenTelemetry export off.
+
+On a CI runner, the server sends no product events or relay traces by default. It treats a run as
+CI when a common CI variable is set, such as `CI`, `GITHUB_ACTIONS`, `GITLAB_CI`, or `JENKINS_URL`.
+`CI=false` and `CI=0` do not count. To send them from CI anyway, set
+`LECTURN_TELEMETRY_ENABLED=true`.
 
 An administrator can turn product events and relay tracing off in the server and desktop app with
 a [managed policy](./managed-policy.md#other-capabilities). This does not control traces sent by
-separate browser or mobile clients.
+the hosted web app or mobile clients.
 
-The desktop app reads `LECTURN_TELEMETRY_ENABLED` from your shell profile (for example `~/.zshrc`) on macOS and
-Linux, so export it there and restart the app. On Windows, set it as a user environment variable.
+The desktop app reads `LECTURN_TELEMETRY_ENABLED` and `DO_NOT_TRACK` from your shell profile (for example `~/.zshrc`) on macOS and
+Linux, so export them there and restart the app. On Windows, set them as user environment variables.
 
-The web app in a browser, including one the `lecturn` CLI opens, does not read these environment
-variables. When its build has relay tracing configured, it sends its own connection traces even
-if the server has opted out. The browser app has no relay tracing toggle.
+A browser opened from a Lecturn server sends relay traces only while connected and allowed by that
+server's policy. The hosted web app sends relay traces when configured and has no tracing toggle.
 
 ## Mobile app diagnostics
 
 Crash reporting is not switched on yet. Until maintainers enable it on the relay
 (`MOBILE_TELEMETRY_ENABLED`, see
-[Enabling mobile telemetry](../operations/relay-observability.md#enabling-mobile-telemetry)), the
+[Enabling mobile telemetry](../operations/05_relay-observability.md#enabling-mobile-telemetry)), the
 relay turns reports away unread and the app discards them, so nothing is stored.
 
 Once it is on, when the iOS or Android app crashes or hits an error, it sends a report to Lecturn:
@@ -52,9 +58,10 @@ connection details, but an error message can quote a value the app was handling.
 To stop sending them, turn off **Send crash reports** in **Settings > About Lecturn > Diagnostics**.
 
 The mobile app also sends relay connection traces when its build has tracing configured. These
-carry an identifier for the current app session. **Send crash reports** does not control these
-traces, and the mobile app has no separate relay tracing toggle. Server environment variables and
-managed policy do not disable mobile tracing.
+carry an identifier for the current app session. To stop them, turn off **Send connection traces**
+in **Settings > About Lecturn > Diagnostics**, or on the Lecturn Connect setup sheet shown after you
+sign in. This is separate from crash reports. Server environment variables and managed policy do
+not disable mobile tracing.
 
 ## Agent activity for mobile notifications
 

@@ -14,16 +14,20 @@ import {
   ThreadId,
 } from "@lecturn/contracts";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as ServerConfig from "../config.ts";
 import {
   LecturnHookRejectedError,
   type LecturnCommandAdmissionInput,
   LecturnOrchestrationHooks,
+  type LecturnWorkflowUseInput,
 } from "../orchestration-v2/fork/LecturnOrchestrationHooks.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as OrchestrationCommandReceipts from "../persistence/OrchestrationCommandReceipts.ts";
@@ -34,6 +38,7 @@ import {
 } from "./squireActionIntent.ts";
 import { SquireDispatchOrigin } from "./SquireDispatchOrigin.ts";
 import * as SquireRepository from "./SquireRepository.ts";
+import { isSquireWorkspacePath } from "./SquireWorkspace.ts";
 
 const CONTRIBUTION = "squire";
 
@@ -69,6 +74,8 @@ export const SQUIRE_COMMAND_RULES = {
   "thread.pull-request.link": "squire",
   "thread.pull-request.unlink": "squire",
   "thread.pull-request-link.sync": "squire",
+  "thread.issue.link": "squire",
+  "thread.issue.unlink": "squire",
   "thread.pull-request.watch": "squire",
   "thread.pull-request.sync": "squire",
   "thread.pull-request-watch.sync": "squire",
@@ -116,6 +123,8 @@ export const SQUIRE_COMMAND_RULES = {
   "delegated_task.remote.complete": "squire",
   "delegated_task.remote.stop": "squire",
   "link_request.record": "squire",
+  "feedback_request.record": "squire",
+  "run.output.submit": "squire",
   // Guest links never reach Squire threads: `GuestShareService` refuses to create one there.
   "thread.guest-share.open": "squire",
   "thread.guest-share.redeem": "squire",
@@ -124,8 +133,9 @@ export const SQUIRE_COMMAND_RULES = {
   "thread.guest-message.dismiss": "squire",
   // EffectWorker dispatches it outside `SquireDispatchOrigin` when a request cannot be delivered.
   "runtime-request.delivery.fail": "plumbing",
-  // EffectWorker records an unconfirmed Stop, outside `SquireDispatchOrigin`.
+  // EffectWorker records an unconfirmed Stop or steer, outside `SquireDispatchOrigin`.
   "thread.interrupt.unresponsive": "plumbing",
+  "thread.steer.unconfirmed": "plumbing",
 } as const satisfies Record<OrchestrationV2ServerCommand["type"], SquireCommandRule>;
 
 // A type the table does not know (a newer peer, a decode gap) is Squire-only.
@@ -243,6 +253,8 @@ const make = Effect.gen(function* () {
   const receipts = yield* Effect.serviceOption(
     OrchestrationCommandReceipts.OrchestrationCommandReceiptRepository,
   );
+  const config = yield* ServerConfig.ServerConfig;
+  const files = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
   const loading = yield* Semaphore.make(1);
   // Loaded on the first command, not at layer build, so the read never runs
   // before the projection is ready. Afterwards an unmarked command costs one
@@ -371,7 +383,25 @@ const make = Effect.gen(function* () {
     return yield* reject(yield* managedBy(marker));
   });
 
-  return { name: CONTRIBUTION, aroundCommand };
+  const refuseWorkflows = Effect.fn("SquireCommandHook.refuseWorkflows")(function* (
+    input: LecturnWorkflowUseInput,
+  ) {
+    const isOwnFolder = (folder: string) =>
+      isSquireWorkspacePath(config.stateDir, folder).pipe(Effect.provideContext(files));
+    const owned =
+      (input.threadId !== undefined && (yield* markedThreads).has(input.threadId)) ||
+      (yield* isOwnFolder(input.workspaceRoot)) ||
+      (input.folder !== undefined && (yield* isOwnFolder(input.folder)));
+    if (owned) {
+      return yield* new LecturnHookRejectedError({
+        hook: "beforeWorkflowUse",
+        contribution: CONTRIBUTION,
+        reason: "Workflows are unavailable for Squires.",
+      });
+    }
+  });
+
+  return { name: CONTRIBUTION, aroundCommand, beforeWorkflowUse: refuseWorkflows };
 });
 
 /** Registers the allowlist on the registry the orchestrator resolves. */

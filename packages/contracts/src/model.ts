@@ -19,6 +19,11 @@ const ProviderOptionDescriptorBase = {
   id: TrimmedNonEmptyString,
   label: TrimmedNonEmptyString,
   description: Schema.optional(TrimmedNonEmptyString),
+  /**
+   * The agent's own session mode, which can skip approvals. Not a \`role\`: an older client drops a
+   * whole provider over a role it does not know.
+   */
+  agentMode: Schema.optional(Schema.Literal(true)),
 } as const;
 
 export const SelectProviderOptionDescriptor = Schema.Struct({

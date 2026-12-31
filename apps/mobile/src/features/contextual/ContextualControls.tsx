@@ -6,6 +6,7 @@ import {
   type ThreadId,
 } from "@lecturn/contracts";
 import { contextualStateLabel } from "@lecturn/client-runtime/state/contextual";
+import { T, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -49,6 +50,8 @@ export function ContextualThreadControl({
   threadId: ThreadId;
   compact?: boolean;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const navigation =
     useNavigation<NavigationProp<{ Contextual: { environmentId: string; threadId: string } }>>();
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
@@ -66,7 +69,7 @@ export function ContextualThreadControl({
   return (
     <View className={compact ? "flex-row items-center gap-2" : "gap-2 p-4"}>
       <ThemedSwitch
-        accessibilityLabel="Contextual"
+        accessibilityLabel={gt("Contextual")}
         value={state?.thread.enabled ?? false}
         disabled={busy || !state || !canOperate}
         onValueChange={async (enabled) => {
@@ -84,7 +87,7 @@ export function ContextualThreadControl({
               },
             });
             if (result._tag !== "Success") {
-              setError("Could not change Contextual. Refresh and try again.");
+              setError(gt("Could not change Contextual. Refresh and try again."));
               status.refresh();
             }
           })().finally(() => {
@@ -94,19 +97,28 @@ export function ContextualThreadControl({
       />
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel="Contextual settings and evidence"
+        accessibilityLabel={gt("Contextual settings and evidence")}
         className="min-h-11 justify-center"
         onPress={() => navigation.navigate("Contextual", { environmentId, threadId })}
       >
         <Text className="text-foreground">
-          Contextual
-          {compact ? "" : ` · ${state ? contextualStateLabel(state.effective) : "Loading"}`}
+          {compact
+            ? gt("Contextual")
+            : gt("Contextual · {state}", {
+                state: state
+                  ? contextualStateLabel(state.effective, m)
+                  : gt("Loading", { $context: "status is being loaded" }),
+              })}
         </Text>
         {compact && state?.preparation?.state === "awaiting-conflict-review" ? (
-          <Text className="text-danger-foreground">Review conflict</Text>
+          <Text className="text-danger-foreground">
+            <T>Review conflict</T>
+          </Text>
         ) : null}
         {!compact && state ? (
-          <Text className="text-foreground-muted">Sources on {state.hostName}</Text>
+          <Text className="text-foreground-muted">
+            {gt("Sources on {host}", { host: state.hostName })}
+          </Text>
         ) : null}
       </Pressable>
       {error ? (
@@ -116,8 +128,10 @@ export function ContextualThreadControl({
       ) : null}
       {!compact && !canOperate ? (
         <Text className="text-foreground-muted">
-          This connection has read-only access. Ask the host administrator to enable thread
-          controls.
+          <T>
+            This connection has read-only access. Ask the host administrator to enable thread
+            controls.
+          </T>
         </Text>
       ) : null}
     </View>
@@ -132,6 +146,7 @@ export function ContextualPreparationNotice({
   environmentId: EnvironmentId;
   threadId: ThreadId;
 }) {
+  const gt = useGT();
   const navigation =
     useNavigation<NavigationProp<{ Contextual: { environmentId: string; threadId: string } }>>();
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
@@ -157,21 +172,21 @@ export function ContextualPreparationNotice({
       accessibilityLiveRegion="polite"
       accessibilityLabel={
         preparation.state === "awaiting-conflict-review"
-          ? "Turn waiting for your conflict review"
-          : "Contextual is preparing this turn. Inspect, skip context or cancel."
+          ? gt("Turn waiting for your conflict review")
+          : gt("Contextual is preparing this turn. Inspect, skip context or cancel.")
       }
       onPress={() => navigation.navigate("Contextual", { environmentId, threadId })}
       className="mx-3 mb-2 rounded-xl border border-border bg-screen p-3"
     >
       <Text className="font-lecturn-medium text-foreground">
         {preparation.state === "awaiting-conflict-review"
-          ? "Turn waiting for your conflict review"
-          : "Preparing Contextual evidence"}
+          ? gt("Turn waiting for your conflict review")
+          : gt("Preparing Contextual evidence")}
       </Text>
       <Text className="text-sm text-foreground-muted">
         {preparation.state === "awaiting-conflict-review"
-          ? "Choose which guidance applies, skip context, or cancel the turn."
-          : "Inspect progress, send without context, or cancel the turn."}
+          ? gt("Choose which guidance applies, skip context, or cancel the turn.")
+          : gt("Inspect progress, send without context, or cancel the turn.")}
       </Text>
     </Pressable>
   );

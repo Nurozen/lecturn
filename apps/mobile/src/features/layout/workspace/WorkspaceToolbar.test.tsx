@@ -21,7 +21,11 @@ vi.mock("@react-navigation/native", () => ({
 }));
 vi.mock("../../../state/preferences", async () => {
   const { AsyncResult, Atom } = await import("effect/reactivity");
-  return { mobilePreferencesAtom: Atom.make(AsyncResult.success({})) };
+  const Effect = await import("effect/Effect");
+  return {
+    mobilePreferencesAtom: Atom.make(AsyncResult.success({})),
+    saveMobilePreferences: { label: "save", run: () => Effect.void },
+  };
 });
 vi.mock("../../../state/active-new-task", () => ({ useActiveNewTask: () => null }));
 vi.mock("../../../components/ui/Toolbar", () => ({
@@ -60,6 +64,9 @@ vi.mock("../AdaptiveWorkspaceLayout", () => ({
     togglePrimarySidebar: () => {},
   }),
   useWorkspacePaneState: () => ({ panes: { primarySidebarVisible: true } }),
+}));
+vi.mock("../adaptive-workspace-context", () => ({
+  useAdaptiveWorkspaceLayout: () => ({ startNewTask: () => {} }),
 }));
 vi.mock("./useSystemWorkspaceTabBar", () => ({
   useFloatingWorkspaceTabs: () => false,
@@ -131,7 +138,12 @@ async function mountToolbar(deviceType = "phone") {
               <NativePrimaryColumnContext
                 value={
                   hasColumn
-                    ? { presented, selectedThreadKey: null, selectedPullRequestKey: null }
+                    ? {
+                        presented,
+                        selectedThreadKey: null,
+                        selectedPullRequestKey: null,
+                        selectedIssueKey: null,
+                      }
                     : null
                 }
               >
@@ -231,6 +243,31 @@ it("keeps a letter typed before the frame that follows focusing the field", asyn
   expect(toolbar.settle()).toEqual(["setActive true", "focus"]);
   await a.reported();
   toolbar.settle();
+  expect(toolbar.native.text).toBe("a");
+});
+
+it.each([{ reported: false }, { reported: true }])(
+  "keeps letters typed before the folded Duo's opened search settles (first reported: $reported)",
+  async ({ reported }) => {
+    using toolbar = await mountToolbar("duo-folded");
+    await toolbar.dispatch({ type: "search", tab: "threads" });
+    if (reported) await toolbar.key("a").reported();
+    const next = toolbar.key("p");
+    expect(toolbar.settle()).not.toContainEqual(expect.stringContaining("setText"));
+    await next.reported();
+    toolbar.settle();
+    expect(toolbar.native.text).toBe(reported ? "ap" : "p");
+    expect(toolbar.query()).toBe(reported ? "ap" : "p");
+  },
+);
+
+it("keeps a first letter typed as a transition ends", async () => {
+  using toolbar = await mountToolbar();
+  await toolbar.focusField();
+  toolbar.settle();
+  const a = toolbar.key("a");
+  toolbar.transitionEnd();
+  await a.reported();
   expect(toolbar.native.text).toBe("a");
 });
 

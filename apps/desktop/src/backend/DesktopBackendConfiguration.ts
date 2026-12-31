@@ -4,6 +4,11 @@ import * as NodeOS from "node:os";
 
 import { parsePersistedServerObservabilitySettings } from "@lecturn/shared/serverSettings";
 import { currentDesktopBootstrapToken } from "@lecturn/shared/desktopBootstrapToken";
+import {
+  DESKTOP_READINESS_CHALLENGE_PARAM,
+  DESKTOP_READINESS_PROOF_PATH,
+  isValidDesktopReadinessProof,
+} from "@lecturn/shared/desktopReadinessProof";
 import * as HostProcess from "@lecturn/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -93,7 +98,8 @@ const WSL_FORWARDED_ENV_NAMES = [
   "ANTHROPIC_API_KEY",
   "LECTURN_STAVE",
   "LECTURN_TELEMETRY_ENABLED",
-  "LECTURN_GITHUB_APP_CLIENT_ID",
+  "DO_NOT_TRACK",
+  "LECTURN_FEATURE_FLAGS",
   // Otherwise the WSL server keeps exporting to endpoints from the bootstrap.
   "LECTURN_OTEL_SDK_DISABLED",
   "OTEL_SDK_DISABLED",
@@ -329,6 +335,7 @@ interface WslPreflightSuccess {
   readonly windowsEntryPath: string;
   readonly runtime: WslPreflightRuntime;
   readonly resolvedPath: string;
+  readonly lecturnHome: string | null;
   readonly runtimeId?: string;
   // Linux path of the bundled Stave CLI inside the chosen runtime root, or null
   // when the mounted server tree does not carry a binary for this arch.
@@ -472,7 +479,7 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
         } as const);
   });
 
-  let stagedFailure: { readonly runtimeId?: string; readonly reason: string } | undefined;
+  let stagedFailure: { readonly reason: string } | undefined;
   const failedStaged = (failure: { readonly reason: string }) =>
     ({
       _tag: "Failed",
@@ -481,11 +488,16 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
     }) as const;
 
   if (input.runtimeArchive !== null) {
-    const runtime = yield* wslEnv.prepareRuntime(runningDistro, input.runtimeArchive);
-    if (runtime.ok) {
-      // Staged runtimes bundle Node and node-pty; provider PATH discovery must not require them.
-      const stagedProbe = yield* wslEnv.probeRuntime(runningDistro, runtime.linuxAppRoot);
-      if (stagedProbe.ok) {
+    // Staged runtimes bundle Node and node-pty; provider PATH discovery must not require them.
+    // Probe first: the runtime cache lives under the login shell's LECTURN_HOME.
+    const stagedProbe = yield* wslEnv.probeRuntime(runningDistro);
+    if (stagedProbe.ok) {
+      const runtime = yield* wslEnv.prepareRuntime(
+        runningDistro,
+        input.runtimeArchive,
+        stagedProbe.lecturnHome,
+      );
+      if (runtime.ok) {
         yield* wslServerTree.cleanupLegacy;
         return {
           _tag: "Ready",
@@ -493,21 +505,22 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
           windowsEntryPath: environment.backendEntryPath,
           runtime: { kind: "executable", entryPath: `${runtime.linuxAppRoot}/lecturn` },
           resolvedPath: stagedProbe.resolvedPath,
+          lecturnHome: stagedProbe.lecturnHome,
           runtimeId: input.runtimeArchive.runtimeId,
           linuxStavePath: stagedStavePath(runtime.linuxAppRoot),
         } as const;
       }
-      yield* Effect.logWarning(
-        "The staged WSL runtime did not start; retrying from the mounted server tree.",
-        { reason: stagedProbe.reason },
-      );
-      stagedFailure = { runtimeId: input.runtimeArchive.runtimeId, reason: stagedProbe.reason };
-    } else {
       stagedFailure = { reason: runtime.reason };
       yield* Effect.logWarning(
         "Could not stage the WSL runtime; launching from the mounted server tree instead.",
         { reason: runtime.reason },
       );
+    } else {
+      yield* Effect.logWarning(
+        "The staged WSL runtime probe failed; retrying from the mounted server tree.",
+        { reason: stagedProbe.reason },
+      );
+      stagedFailure = { reason: stagedProbe.reason };
     }
   }
 
@@ -530,10 +543,6 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
       : failedNodePty(nodePtyResult);
   }
 
-  if (stagedFailure?.runtimeId) {
-    yield* wslEnv.invalidateRuntime(runningDistro, stagedFailure.runtimeId);
-  }
-
   return {
     _tag: "Ready",
     runningDistro,
@@ -545,6 +554,7 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
     },
     resolvedPath: nodePtyResult.resolvedPath,
     linuxStavePath: yield* resolveLinuxStavePath(mounted.windowsTreeRoot, mounted.linuxAppRoot),
+    lecturnHome: nodePtyResult.lecturnHome,
   } as const;
 });
 
@@ -656,10 +666,16 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
   },
 );
 
+interface LaunchReadiness {
+  readonly secret: string;
+  readonly probe: Effect.Effect<DesktopBackendManager.BackendReadinessProbe>;
+}
+
 const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl")(function* (
   input: SharedBootstrapInput & {
     readonly port: number;
     readonly distro: string | null;
+    readonly readiness: LaunchReadiness;
   },
 ): Effect.fn.Return<
   DesktopBackendManager.DesktopBackendStartConfig,
@@ -722,6 +738,7 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
     host: wslBindHost,
     desktopBootstrapToken: input.bootstrapToken,
     desktopBootstrapSecret: input.bootstrapSecret,
+    desktopReadinessSecret: input.readiness.secret,
     // PortSchema rejects 0, so when tailscale serve is disabled we still need a
     // valid number in this slot.
     tailscaleServeEnabled: false,
@@ -782,6 +799,8 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
     bootstrap,
     bootstrapDelivery: "stdin" as const,
     httpBaseUrl,
+    // wsl.exe carries no control channel, so the backend proves over HTTP that it is this launch.
+    readinessProbe: input.readiness.probe,
     captureOutput: true,
     ...(runningDistro !== null ? { runningDistro } : {}),
   };
@@ -827,13 +846,16 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
       "--exec",
       "env",
       `PATH=${launchPath}`,
+      ...(preflight.lecturnHome === null ? [] : [`LECTURN_HOME=${preflight.lecturnHome}`]),
       ...command,
       "--bootstrap-fd",
       "0",
       ...devUrlArgs,
     ],
     preflightFailure: Option.none(),
-    ...(preflight.runtimeId === undefined ? {} : { wslRuntimeId: preflight.runtimeId }),
+    ...(preflight.runtimeId === undefined
+      ? {}
+      : { wslRuntimeId: preflight.runtimeId, wslLecturnHome: preflight.lecturnHome }),
   } satisfies DesktopBackendManager.DesktopBackendStartConfig;
 });
 
@@ -871,6 +893,22 @@ export const make = Effect.gen(function* () {
     }),
   );
 
+  // A secret per launch: only the backend started with it can pass that launch's probe.
+  const makeLaunchReadiness = Effect.gen(function* () {
+    const secret = Hex.encode(yield* random.randomBytes(32));
+    const probe = Effect.gen(function* () {
+      const challenge = Hex.encode(yield* random.randomBytes(16).pipe(Effect.orDie));
+      return {
+        path: `${DESKTOP_READINESS_PROOF_PATH}?${DESKTOP_READINESS_CHALLENGE_PARAM}=${challenge}`,
+        accept: (body: string) =>
+          isValidDesktopReadinessProof(secret, challenge, body).pipe(
+            Effect.provideService(Mac.Mac, mac),
+          ),
+      };
+    });
+    return { secret, probe } satisfies LaunchReadiness;
+  });
+
   const sharedInputs = Effect.gen(function* () {
     const bootstrapSecret = yield* getOrCreateBootstrapSecret;
     const bootstrapToken = yield* currentDesktopBootstrapToken(
@@ -898,6 +936,7 @@ export const make = Effect.gen(function* () {
       ...shared,
       port: backendExposure.port,
       distro: persistedSettings.wslDistro,
+      readiness: yield* makeLaunchReadiness,
     }).pipe(
       Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
       Effect.provideService(DesktopWslEnvironment.DesktopWslEnvironment, wslEnvironment),
@@ -983,7 +1022,8 @@ export const make = Effect.gen(function* () {
     resolveWsl: Effect.fnUntraced(
       function* (input) {
         const shared = yield* sharedInputs;
-        return yield* resolveWslStartConfig({ ...shared, ...input }).pipe(
+        const readiness = yield* makeLaunchReadiness;
+        return yield* resolveWslStartConfig({ ...shared, ...input, readiness }).pipe(
           Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
           Effect.provideService(DesktopWslEnvironment.DesktopWslEnvironment, wslEnvironment),
           Effect.provideService(DesktopWslServerTree.DesktopWslServerTree, wslServerTree),

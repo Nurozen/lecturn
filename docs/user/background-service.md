@@ -21,6 +21,9 @@ then run these commands on the machine that will host Lecturn:
 Without an installed `lecturn`, run the same commands through
 `npx lecturn@latest`, for example `npx lecturn@latest service install`.
 
+The service never writes a pairing code to its log. To connect a device, run
+`lecturn pair` on the host, or `lecturn up` to set up access from your other devices.
+
 Uninstalling the service leaves your projects, threads, and settings intact.
 Running `lecturn service install` again repairs a service that `lecturn service status`
 reports as broken.
@@ -233,4 +236,6 @@ once next to the database for its write-ahead log.
 If you upgraded from Lecturn V1, its database (`state.sqlite`) is still kept
 next to the current one so you can roll back. `lecturn doctor` offers to delete
 it, but never selects that repair for you and `--fix` skips it: once it is
-gone, Lecturn V1 starts with no threads or settings.
+gone, Lecturn V1 starts with no threads or settings. It does not offer to
+delete it while any project or thread you have not deleted is missing from the
+current database, so the old file stays available for recovery.

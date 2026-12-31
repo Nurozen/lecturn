@@ -2,6 +2,7 @@ import { AccountSurface } from "../components/AccountSurface";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { Outlet, createFileRoute, redirect, useLocation } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import { ArrowLeftIcon, RotateCcwIcon } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { useSettingsRestore } from "../components/settings/SettingsPanels";
@@ -41,8 +42,10 @@ function RestoreDeviceDefaultsButton({ onRestored }: { onRestored: () => void })
       disabled={changedSettingLabels.length === 0}
       onClick={() => void restoreDefaults()}
     >
-      <RotateCcwIcon className="mx-1 size-3.5" />
-      <span className="max-sm:sr-only">Restore device defaults</span>
+      <RotateCcwIcon className="size-3.5" />
+      <span className="max-sm:sr-only">
+        <T>Restore device defaults</T>
+      </span>
     </Button>
   );
 }
@@ -50,26 +53,52 @@ function RestoreDeviceDefaultsButton({ onRestored }: { onRestored: () => void })
 function SettingsScopeBoundary({ pathname, children }: { pathname: string; children: ReactNode }) {
   const { scope, connectedEnvironments } = useSettingsScope();
   const { environments } = useEnvironments();
+  const gt = useGT();
+  const m = useMessages();
   const hash = useLocation({ select: (location) => location.hash });
   const searchTarget = getSettingsSearchTargetScope(hash);
-  const autoSettlementAvailability = searchTarget?.requiresThreadAutoSettlement
-    ? getThreadAutoSettlementSearchAvailability(environments, scope)
+  const agentFeedbackAvailability = searchTarget?.agentFeedbackOnly
+    ? {
+        eligibleEnvironmentIds: environments
+          .filter(
+            (environment) =>
+              environment.connection.phase === "connected" &&
+              environment.serverConfig?.environment.capabilities.agentFeedback === true,
+          )
+          .map((environment) => environment.environmentId),
+        isTargetAvailable:
+          connectedEnvironments.length > 0 &&
+          connectedEnvironments.every(
+            (environment) =>
+              environment.serverConfig?.environment.capabilities.agentFeedback === true,
+          ),
+      }
     : null;
+  const targetAvailability =
+    agentFeedbackAvailability ??
+    (searchTarget?.requiresThreadAutoSettlement
+      ? getThreadAutoSettlementSearchAvailability(environments, scope)
+      : null);
   if (
     scope.kind !== "unavailable" &&
     searchTarget &&
-    autoSettlementAvailability &&
-    !autoSettlementAvailability.isTargetAvailable
+    targetAvailability &&
+    !targetAvailability.isTargetAvailable
   ) {
     return (
       <SettingsScopeNotice
         target="environment"
         targetId={hash}
-        eligibleEnvironmentIds={autoSettlementAvailability.eligibleEnvironmentIds}
+        eligibleEnvironmentIds={targetAvailability.eligibleEnvironmentIds}
       >
-        {autoSettlementAvailability.eligibleEnvironmentIds.length > 0
-          ? `${searchTarget.title} requires a supporting environment. Choose one to continue.`
-          : `${searchTarget.title} requires a supporting environment. Connect or update an environment to continue.`}
+        {targetAvailability.eligibleEnvironmentIds.length > 0
+          ? gt("{title} requires a supporting environment. Choose one to continue.", {
+              title: m(searchTarget.title),
+            })
+          : gt(
+              "{title} requires a supporting environment. Connect or update an environment to continue.",
+              { title: m(searchTarget.title) },
+            )}
       </SettingsScopeNotice>
     );
   }
@@ -86,7 +115,10 @@ function SettingsScopeBoundary({ pathname, children }: { pathname: string; child
         : "all";
     return (
       <SettingsScopeNotice target={target} targetId={hash}>
-        {`${searchTarget.title} is not available for the selected target. Choose its owning scope to continue.`}
+        {gt(
+          "{title} is not available for the selected target. Choose its owning scope to continue.",
+          { title: m(searchTarget.title) },
+        )}
       </SettingsScopeNotice>
     );
   }
@@ -103,7 +135,9 @@ function SettingsScopeBoundary({ pathname, children }: { pathname: string; child
     return (
       <SettingsPageContainer>
         <p className="text-sm text-muted-foreground">
-          Reconnect {scope.label} to change its settings.
+          <T>
+            Reconnect <Var>{scope.label}</Var> to change its settings.
+          </T>
         </p>
       </SettingsPageContainer>
     );
@@ -112,7 +146,8 @@ function SettingsScopeBoundary({ pathname, children }: { pathname: string; child
 }
 
 function SettingsContentLayout() {
-  const contentArea = workspaceAreaProps("settings", 1, "Settings content");
+  const gt = useGT();
+  const contentArea = workspaceAreaProps("settings", 1, gt("Settings content"));
   const location = useLocation();
   const backToChat = useBackToChat();
   const { search, environment } = useSettingsScope();
@@ -127,7 +162,7 @@ function SettingsContentLayout() {
 
   // Phones keep Back to chat, which unwinds the visited sections like the native back.
   return (
-    <AppRouteModal label="Settings">
+    <AppRouteModal label={gt("Settings")}>
       <div ref={viewportRef} className="flex min-h-0 min-w-0 flex-1 flex-col">
         <AccountSurface className="phone-settings-viewport lecturn-settings-surface lecturn-project-settings flex min-h-0 min-w-0 flex-1 text-foreground">
           <SettingsSidebarNav pathname={location.pathname} />
@@ -136,13 +171,15 @@ function SettingsContentLayout() {
               <Button
                 variant="outline"
                 size="sm"
-                aria-label="Back to chat"
+                aria-label={gt("Back to chat")}
                 className="min-h-11 shrink-0 md:hidden"
                 onClick={backToChat}
               >
                 <ArrowLeftIcon className="size-4" />
-                <span className="hidden sm:inline">Back to chat</span>
-                <span className="sm:hidden">Chat</span>
+                <span className="hidden sm:inline">
+                  <T>Back to chat</T>
+                </span>
+                <span className="sm:hidden">{gt("Chat")}</span>
               </Button>
               <div className="min-w-0 flex-1 md:hidden">
                 <PhoneSettingsCategorySelect />

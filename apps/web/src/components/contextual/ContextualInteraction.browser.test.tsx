@@ -2,6 +2,7 @@ import type { ReactNode, ReactElement } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { act, render as renderUi, type Screen } from "../../../test/render";
+import { I18nProvider } from "../../i18n/I18nProvider";
 import {
   EnvironmentId,
   ProjectId,
@@ -148,7 +149,7 @@ const conflict = {
 type View = Screen;
 let renderer: View | undefined;
 async function render(node: ReactElement) {
-  const view = await renderUi(node, { router: false });
+  const view = await renderUi(<I18nProvider>{node}</I18nProvider>, { router: false });
   renderer = view;
   return view;
 }

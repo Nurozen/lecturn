@@ -9,13 +9,18 @@ import type {
   ProviderInstanceId,
 } from "@lecturn/contracts";
 
+import { msg } from "gt-i18n";
+import type { MFunctionType } from "gt-i18n/types";
+
+import { thrownErrorMessage } from "./errors/translatable.ts";
 import { inferProjectTitleFromPath, normalizeProjectPathForComparison } from "./state/projects.ts";
 
 /** Sessions updated within this window start selected in the multi-select import. */
 const RECENT_SESSION_SELECTION_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 
-export const IMPORT_FOLDER_SOURCE_DESCRIPTION =
-  "Add a folder you've used with an agent and import its sessions";
+export const IMPORT_FOLDER_SOURCE_DESCRIPTION = msg(
+  "Add a folder you've used with an agent and import its sessions",
+);
 
 const SOURCE_NAME_BY_DRIVER_KIND: Readonly<Record<string, string>> = {
   claudeAgent: "Claude Code",
@@ -30,22 +35,28 @@ function importSourceNames(driverKinds: ReadonlyArray<ProviderDriverKind>): Read
   );
 }
 
-function joinSourceNames(names: ReadonlyArray<string>): string | null {
-  if (names.length === 0) return null;
-  if (names.length === 1) return names[0] ?? null;
-  return `${names.slice(0, -1).join(", ")} or ${names.at(-1)}`;
-}
-
 /** The start-screen link, named after the import-capable drivers ("Continue a Codex session"). */
-export function continueSessionLinkLabel(driverKinds: ReadonlyArray<ProviderDriverKind>): string {
-  const names = joinSourceNames(importSourceNames(driverKinds));
-  return names === null ? "Continue an agent session" : `Continue a ${names} session`;
+export function continueSessionLinkLabel(
+  driverKinds: ReadonlyArray<ProviderDriverKind>,
+  resolve: MFunctionType,
+): string {
+  const [first, second] = importSourceNames(driverKinds);
+  if (first === undefined) return resolve(msg("Continue an agent session"));
+  return second === undefined
+    ? resolve(msg("Continue a {name} session", { name: first }))
+    : resolve(msg("Continue a {first} or {second} session", { first, second }));
 }
 
 /** The add-project source title ("From Claude Code or Codex"). */
-export function importFolderSourceLabel(driverKinds: ReadonlyArray<ProviderDriverKind>): string {
-  const names = joinSourceNames(importSourceNames(driverKinds));
-  return names === null ? "From agent sessions" : `From ${names}`;
+export function importFolderSourceLabel(
+  driverKinds: ReadonlyArray<ProviderDriverKind>,
+  resolve: MFunctionType,
+): string {
+  const [first, second] = importSourceNames(driverKinds);
+  if (first === undefined) return resolve(msg("From agent sessions"));
+  return second === undefined
+    ? resolve(msg("From {name}", { name: first, $context: "where imported sessions come from" }))
+    : resolve(msg("From {first} or {second}", { first, second }));
 }
 
 /** Identifies a session across instances: two instances may reuse a native id. */
@@ -191,11 +202,14 @@ export interface BulkImportResult<TSession, TResult> {
  * so one unreadable session never strands the rest. `onProgress` fires before
  * each import with its 1-based position.
  */
-export async function importSessionsSequentially<TSession, TResult>(input: {
-  readonly sessions: ReadonlyArray<TSession>;
-  readonly importSession: (session: TSession) => Promise<ExternalSessionImportAttempt<TResult>>;
-  readonly onProgress?: (progress: { readonly position: number; readonly total: number }) => void;
-}): Promise<BulkImportResult<TSession, TResult>> {
+export async function importSessionsSequentially<TSession, TResult>(
+  input: {
+    readonly sessions: ReadonlyArray<TSession>;
+    readonly importSession: (session: TSession) => Promise<ExternalSessionImportAttempt<TResult>>;
+    readonly onProgress?: (progress: { readonly position: number; readonly total: number }) => void;
+  },
+  resolve: MFunctionType,
+): Promise<BulkImportResult<TSession, TResult>> {
   const imported: Array<{ session: TSession; value: TResult }> = [];
   const failed: Array<{ session: TSession; message: string }> = [];
   const total = input.sessions.length;
@@ -206,47 +220,72 @@ export async function importSessionsSequentially<TSession, TResult>(input: {
       if (attempt.ok) imported.push({ session, value: attempt.value });
       else failed.push({ session, message: attempt.message });
     } catch (error) {
+      const message = thrownErrorMessage(error, resolve) ?? "";
       failed.push({
         session,
         message:
-          error instanceof Error && error.message.trim().length > 0
-            ? error.message
-            : "The session could not be imported.",
+          message.trim() === "" ? resolve(msg("The session could not be imported.")) : message,
       });
     }
   }
   return { imported, failed };
 }
 
-export function bulkImportProgressLabel(progress: {
-  readonly position: number;
-  readonly total: number;
-}): string {
-  return `Importing ${progress.position} of ${progress.total}…`;
+export function bulkImportProgressLabel(
+  progress: { readonly position: number; readonly total: number },
+  resolve: MFunctionType,
+): string {
+  return resolve(
+    msg("Importing {position} of {total}…", {
+      position: progress.position,
+      total: progress.total,
+    }),
+  );
 }
 
-export function importSessionsActionLabel(count: number): string {
-  return count === 1 ? "Import 1 session" : `Import ${count} sessions`;
+export function importSessionsActionLabel(count: number, resolve: MFunctionType): string {
+  return resolve(
+    msg("{count, plural, one {Import {count} session} other {Import {count} sessions}}", { count }),
+  );
 }
 
 /** One-line outcome of a bulk import; failures are listed separately by the caller. */
-export function bulkImportSummary(result: {
-  readonly imported: ReadonlyArray<unknown>;
-  readonly failed: ReadonlyArray<unknown>;
-}): { readonly title: string; readonly description: string | null } {
+export function bulkImportSummary(
+  result: {
+    readonly imported: ReadonlyArray<unknown>;
+    readonly failed: ReadonlyArray<unknown>;
+  },
+  resolve: MFunctionType,
+): { readonly title: string; readonly description: string | null } {
   const importedCount = result.imported.length;
   const failedCount = result.failed.length;
   const total = importedCount + failedCount;
-  const sessions = (count: number) => (count === 1 ? "session" : "sessions");
   if (failedCount === 0) {
-    return { title: `Imported ${importedCount} ${sessions(importedCount)}`, description: null };
+    return {
+      title: resolve(
+        msg("{count, plural, one {Imported {count} session} other {Imported {count} sessions}}", {
+          count: importedCount,
+        }),
+      ),
+      description: null,
+    };
   }
-  const couldNot = `${failedCount} ${sessions(failedCount)} could not be imported.`;
+  const couldNot = resolve(
+    msg(
+      "{count, plural, one {{count} session could not be imported.} other {{count} sessions could not be imported.}}",
+      { count: failedCount },
+    ),
+  );
   if (importedCount === 0) {
-    return { title: "Could not import sessions", description: couldNot };
+    return { title: resolve(msg("Could not import sessions")), description: couldNot };
   }
   return {
-    title: `Imported ${importedCount} of ${total} ${sessions(total)}`,
+    title: resolve(
+      msg(
+        "{total, plural, one {Imported {imported} of {total} session} other {Imported {imported} of {total} sessions}}",
+        { imported: importedCount, total },
+      ),
+    ),
     description: couldNot,
   };
 }

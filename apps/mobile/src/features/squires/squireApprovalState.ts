@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { errorDisplayMessage } from "@lecturn/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -15,6 +16,7 @@ import type {
   SquireId,
   SquireItemAction,
 } from "@lecturn/contracts";
+import { useMessages } from "gt-react-native";
 import { Atom } from "effect/reactivity";
 import { useEffect } from "react";
 
@@ -46,6 +48,7 @@ export function useSquireChatApprovals(
   squireId: SquireId | null,
   chatFirst: boolean,
 ): ReadonlyArray<SquireApprovalEntry<SquireCardRow>> {
+  const m = useMessages();
   const entry = useSquireEntry(environmentId, squireId);
   const open = useEnvironmentQuery(
     squireId === null
@@ -86,11 +89,15 @@ export function useSquireChatApprovals(
   for (const row of recent.data?.items ?? NO_ITEMS) byId.set(row.id, row);
   for (const row of open.data?.items ?? NO_ITEMS) byId.set(row.id, row);
   for (const row of fyis.data?.items ?? NO_ITEMS) byId.set(row.id, row);
-  return squireApprovalEntries([...byId.values()], {
-    squireId,
-    isLead: entry?.squire.role === "lead",
-    chatFirst,
-  });
+  return squireApprovalEntries(
+    [...byId.values()],
+    {
+      squireId,
+      isLead: entry?.squire.role === "lead",
+      chatFirst,
+    },
+    m,
+  );
 }
 
 const EMPTY_APPROVALS: ReadonlyArray<SquireApprovalEntry<SquireCardRow>> = [];
@@ -102,6 +109,7 @@ export const squireSavedRuleCardsAtom = Atom.make(
 
 /** `squire.items.act` with a fresh request id; failures come back as the card's inline error. */
 export function useSquireItemsAct(environmentId: EnvironmentId) {
+  const m = useMessages();
   const act = useAtomCommand(squireEnvironment.itemsAct, { reportFailure: false });
   const canAct = useAtomValue(squireEnvironment.itemsAct.permissionAtom(environmentId));
   const run = async (
@@ -115,8 +123,8 @@ export function useSquireItemsAct(environmentId: EnvironmentId) {
     });
     if (result._tag === "Failure" && isAtomCommandInterrupted(result)) return null;
     const error = result._tag === "Failure" ? squashAtomCommandFailure(result) : null;
-    const message = error instanceof Error && error.message.trim() !== "" ? error.message : null;
-    return squireActOutcome(result, cardIds[0]!, message);
+    const message = errorDisplayMessage(error, m);
+    return squireActOutcome(result, cardIds[0]!, message, m);
   };
   return { canAct, run };
 }

@@ -1,5 +1,8 @@
 import type { StaveProjectInfo, StaveRepoEntry } from "@lecturn/contracts";
+import { msg } from "gt-react";
 import { isWindowsAbsolutePath, normalizeProjectPathForComparison } from "@lecturn/shared/path";
+
+import type { MessageResolver } from "../../i18n/messages";
 
 /** Compare manifest-relative repo paths with the absolute primary Git target. */
 function repoPathForComparison(path: string, workspaceRoot: string): string {
@@ -23,6 +26,7 @@ export function describeStaveWorkspace(
     | { readonly workspaceRoot: string; readonly stave?: StaveProjectInfo | null | undefined }
     | null
     | undefined,
+  resolve: MessageResolver,
 ): {
   label: string;
   title: string;
@@ -37,11 +41,24 @@ export function describeStaveWorkspace(
 
   const editableRepos = stave.repos.filter((repo) => repo.mode === "edit");
   const referenceRepos = stave.repos.filter((repo) => repo.mode === "reference");
-  const kind = stave.isSaga || stave.kind === "saga" ? "Stave saga" : "Stave space";
+  const editableNames = editableRepos.map((repo) => repo.name).join(", ");
+  const kind =
+    stave.isSaga || stave.kind === "saga"
+      ? resolve(msg("Stave saga"))
+      : resolve(msg("Stave space"));
   const count = editableRepos.length
-    ? `${editableRepos.length} editable repo${editableRepos.length === 1 ? "" : "s"}`
+    ? resolve(
+        msg("{count, plural, one {{count} editable repo} other {{count} editable repos}}", {
+          count: editableRepos.length,
+        }),
+      )
     : referenceRepos.length
-      ? `${referenceRepos.length} reference${referenceRepos.length === 1 ? "" : "s"}`
+      ? resolve(
+          msg("{count, plural, one {{count} reference} other {{count} references}}", {
+            count: referenceRepos.length,
+            $context: "repositories a Stave space may read but not edit",
+          }),
+        )
       : null;
   const primaryPath = stave.primaryRepoPath;
   const primaryRepo = primaryPath
@@ -55,12 +72,22 @@ export function describeStaveWorkspace(
   return {
     label: count ? `${kind} · ${count}` : kind,
     title: [
-      `Workspace: ${project.workspaceRoot}`,
-      `Editable repos: ${editableRepos.length ? editableRepos.map((repo) => repo.name).join(", ") : "None"}`,
+      resolve(msg("Workspace: {path}", { path: project.workspaceRoot })),
+      editableNames
+        ? resolve(msg("Editable repos: {repos}", { repos: editableNames }))
+        : resolve(msg("Editable repos: None")),
       ...(referenceRepos.length
-        ? [`References: ${referenceRepos.map((repo) => repo.name).join(", ")}`]
+        ? [
+            resolve(
+              msg("References: {repos}", {
+                repos: referenceRepos.map((repo) => repo.name).join(", "),
+              }),
+            ),
+          ]
         : []),
-      `Git targets: ${editableRepos.length ? editableRepos.map((repo) => repo.name).join(", ") : "None"}`,
+      editableNames
+        ? resolve(msg("Git targets: {repos}", { repos: editableNames }))
+        : resolve(msg("Git targets: None")),
     ].join("\n"),
     primaryRepoName: primaryRepo?.name ?? null,
     primaryRepoPath: primaryPath ?? null,

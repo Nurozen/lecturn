@@ -1,8 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
+import { runAtomCommand } from "@lecturn/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
 import { useMemo } from "react";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
+import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { DEFAULT_GROUP_DISPLAY_STATE, type HomeGroupDisplayState } from "./homeListItems";
 
 import { isAccountSectionKey, makeAccountSectionActions } from "./accountSectionExpansion.logic";
@@ -14,10 +15,11 @@ const actions = makeAccountSectionActions({
     return AsyncResult.isSuccess(result) ? (result.value.collapsedProjectGroups ?? []) : null;
   },
   subscribe: (ready) => appAtomRegistry.subscribe(mobilePreferencesAtom, ready),
-  save: (collapsedProjectGroups) =>
-    appAtomRegistry.set(updateMobilePreferencesAtom, {
+  save: (collapsedProjectGroups) => {
+    void runAtomCommand(appAtomRegistry, saveMobilePreferences, {
       collapsedProjectGroups: [...collapsedProjectGroups],
-    }),
+    });
+  },
 });
 /** Hydration-safe shared preference updates for phone, iPad and notification navigation. */
 export const expandMobileAccountSection = actions.expand;

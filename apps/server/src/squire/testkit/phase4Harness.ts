@@ -55,6 +55,10 @@ import {
 import * as StaveSpaceLock from "../../stave/StaveSpaceLock.ts";
 import type * as ProviderAdapter from "@lecturn/provider-core/server/ProviderAdapter";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
+import {
+  layerNoTaskFolders,
+  layerNoTrackedFolders,
+} from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
 import * as RuntimeLayer from "../../orchestration-v2/runtimeLayer.ts";
 import * as RuntimePolicy from "../../orchestration-v2/RuntimePolicy.ts";
 import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
@@ -358,7 +362,10 @@ export const phase4Layer = (baseDir: string, options: Phase4Options = {}) => {
     options.staveSpaceLock
       ? Layer.merge(SquireCommandHook.layer, layerStaveSpaceAdmission(options.staveSpaceLock))
       : SquireCommandHook.layer
-  ).pipe(Layer.provideMerge(LecturnOrchestrationHooks.layer));
+  ).pipe(
+    Layer.provide(Layer.merge(config, NodeServices.layer)),
+    Layer.provideMerge(LecturnOrchestrationHooks.layer),
+  );
   const settings = ServerSettings.layerTest({
     defaultModelSelection: scriptedModel,
     // Thread management refuses dispatches to an instance the settings do not enable.
@@ -384,7 +391,9 @@ export const phase4Layer = (baseDir: string, options: Phase4Options = {}) => {
         ? {}
         : {
             runtimePolicy: RuntimePolicy.layerFromProjectStore.pipe(
-              Layer.provide(Layer.mergeAll(ProjectStore.layer, instances, settings)),
+              Layer.provide(
+                Layer.mergeAll(ProjectStore.layer, instances, settings, layerNoTrackedFolders),
+              ),
               Layer.provide(database),
               Layer.orDie,
             ),
@@ -436,6 +445,7 @@ export const phase4Layer = (baseDir: string, options: Phase4Options = {}) => {
           }),
         }),
         ProviderRegistryMock.layer(),
+        layerNoTaskFolders,
         Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
           namedProjectsRoot: "/projects",
           folderForThread: () => Effect.succeedNone,

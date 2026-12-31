@@ -3,7 +3,7 @@ import * as NodeFSP from "node:fs/promises";
 import { vi } from "vite-plus/test";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { MspError } from "@muse-code/sdk";
+import { MspError, ProtocolError } from "@muse-code/sdk";
 import {
   MUSE_DEFAULT_MODEL,
   EnvironmentId,
@@ -388,7 +388,8 @@ vi.mock("node:fs/promises", { spy: true });
 describe("MuseAdapterV2", () => {
   it.effect("connects the thread's MCP credential on native start and resume", () =>
     Effect.gen(function* () {
-      yield* (yield* McpProviderSessions.McpProviderSessions).set({
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      const config = {
         environmentId: EnvironmentId.make("test-environment"),
         threadId: THREAD_ID,
         providerSessionId: "test-session",
@@ -396,11 +397,12 @@ describe("MuseAdapterV2", () => {
         endpoint: "http://127.0.0.1:43210/mcp",
         authorizationHeader: "Bearer thread-scoped-test-token",
         browserToolsAvailable: true,
-      });
+      };
       for (const nativeId of [undefined, "saved-native-session"]) {
+        yield* sessions.set(config);
         const fake = yield* makeFakeMuse();
         fake.host.initializeResult.grantedCapabilities.push("sessionMcp");
-        yield* makeHarness(fake, INSTANCE_ID, nativeId);
+        const harness = yield* makeHarness(fake, INSTANCE_ID, nativeId);
         const call = yield* fake.takeCall(nativeId ? "session/resume" : "session/start");
         assert.deepStrictEqual(call.params.config, {
           mcpServers: {
@@ -412,6 +414,13 @@ describe("MuseAdapterV2", () => {
             },
           },
         });
+        yield* sessions.clear(THREAD_ID);
+        yield* harness.runtime.startTurn({
+          ...(yield* turnInput(harness.providerThread, 1, harness.policy)),
+          agentFeedback: "auto",
+        });
+        const turn = yield* fake.takeCall("turn/start");
+        assert.match(JSON.stringify(turn.params.input), /lecturn_feedback/);
       }
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
@@ -547,6 +556,7 @@ describe("MuseAdapterV2", () => {
       const policy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
         ...runtimePolicy,
         cwd: "C:\\work\\repo",
+        workspace: { folders: [], extraRoots: ["C:\\work\\api"] },
       });
       const harness = yield* makeHarness(
         fake,
@@ -565,7 +575,10 @@ describe("MuseAdapterV2", () => {
       yield* startConversation(harness, fake);
       const turnStart = fake.calls.find((call) => call.method === "turn/start");
       // Muse 1.4.3 accepts only verbatim canonical roots.
-      assert.deepStrictEqual(turnStart?.params.workspaceRoots, ["\\\\?\\C:\\work\\repo"]);
+      assert.deepStrictEqual(turnStart?.params.workspaceRoots, [
+        "\\\\?\\C:\\work\\repo",
+        "\\\\?\\C:\\work\\api",
+      ]);
       // The muse.cmd launcher runs under cmd.exe, which cannot start in a verbatim directory.
       assert.strictEqual(hostCwd, "C:\\work\\repo");
     }).pipe(
@@ -1446,9 +1459,43 @@ describe("MuseAdapterV2", () => {
         providerThread: harness.providerThread,
         providerTurnId: ProviderTurnId.make("unrelated-turn"),
         message: input.message,
-      }).pipe(Effect.exit);
-      assert.strictEqual(invalid._tag, "Failure");
+      }).pipe(Effect.flip);
+      assert.isTrue(ProviderAdapter.isSteerNotDelivered(invalid));
       assert.isFalse(fake.calls.some((call) => call.method === "turn/steer"));
+      // Once sent, only a refusal by Muse itself tells that it did not take the message.
+      const refusal = (code: number, kind: string) =>
+        new MspError({ code, message: "Steer refused", data: { kind } });
+      for (const { answer, notDelivered } of [
+        { answer: refusal(-32030, "commandRejected"), notDelivered: true },
+        { answer: refusal(-32001, "overloaded"), notDelivered: true },
+        { answer: refusal(-32031, "backpressured"), notDelivered: true },
+        { answer: refusal(-32000, "inputTooLarge"), notDelivered: true },
+        { answer: refusal(-32603, "overloaded"), notDelivered: false },
+        { answer: refusal(-32603, "backpressured"), notDelivered: false },
+        { answer: refusal(-32603, "internal"), notDelivered: false },
+        { answer: refusal(-32000, "interrupted"), notDelivered: false },
+        { answer: refusal(-32000, "cancelled"), notDelivered: false },
+        { answer: refusal(-32000, "aKindFromALaterMuse"), notDelivered: false },
+        { answer: new ProtocolError("connection reached EOF"), notDelivered: false },
+        { answer: new ProtocolError("commandRejected"), notDelivered: false },
+        { answer: new Error("connection lost"), notDelivered: false },
+        { answer: { turnId: "another-turn" }, notDelivered: false },
+      ]) {
+        fake.queueResponse("turn/steer", answer);
+        const failed = yield* harness.runtime.steerTurn!({
+          threadId: THREAD_ID,
+          runId: input.runId,
+          providerThread: harness.providerThread,
+          providerTurnId: turn.providerTurn.id,
+          message: input.message,
+        }).pipe(Effect.flip);
+        assert.strictEqual(
+          ProviderAdapter.isSteerNotDelivered(failed),
+          notDelivered,
+          answer instanceof MspError ? `${answer.code} ${answer.kind}` : String(answer),
+        );
+        yield* fake.takeCall("turn/steer");
+      }
       yield* harness.runtime.steerTurn!({
         threadId: THREAD_ID,
         runId: input.runId,
@@ -1467,6 +1514,26 @@ describe("MuseAdapterV2", () => {
       yield* fake.emit("turn/completed", { turnId: turn.nativeId, terminal: "cancelled" });
       yield* Fiber.join(interrupt);
       assert.strictEqual((yield* harness.takeEvent("turn.terminal")).status, "interrupted");
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+
+  it.effect("does not know whether Muse took a steer it never answered", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakeMuse();
+      const harness = yield* makeHarness(fake);
+      const turn = yield* startConversation(harness, fake);
+      const input = yield* turnInput(harness.providerThread);
+      fake.queueResponse("turn/steer", pendingPromise<Record<string, unknown>>().promise);
+      const steer = yield* harness.runtime.steerTurn!({
+        threadId: THREAD_ID,
+        runId: input.runId,
+        providerThread: harness.providerThread,
+        providerTurnId: turn.providerTurn.id,
+        message: input.message,
+      }).pipe(Effect.flip, Effect.forkScoped);
+      yield* fake.takeCall("turn/steer");
+      yield* TestClock.adjust("30 seconds");
+      assert.isFalse(ProviderAdapter.isSteerNotDelivered(yield* Fiber.join(steer)));
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
 
@@ -1490,6 +1557,13 @@ describe("MuseAdapterV2", () => {
       const harness = yield* makeHarness(fake, INSTANCE_ID, "saved-session");
       const resumed = yield* fake.takeCall("session/resume");
       assert.strictEqual(resumed.params.sessionId, "saved-session");
+      // Loading the saved session is reported while Muse answers, then cleared.
+      const phases: Array<string | null> = [];
+      for (let index = 0; index < 2; index += 1) {
+        const update = yield* harness.takeEvent("provider_session.updated");
+        phases.push(update.providerSession.startupPhase ?? null);
+      }
+      assert.deepStrictEqual(phases, ["resume", null]);
       assert.strictEqual(resumed.params.excludeItems, true);
       assert.isFalse(fake.calls.some((call) => call.method === "session/start"));
       assert.strictEqual(harness.providerThread.nativeThreadRef?.nativeId, "saved-session");

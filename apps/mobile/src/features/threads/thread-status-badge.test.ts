@@ -56,6 +56,15 @@ describe("thread status badge", () => {
     ).toBe("Limited");
   });
 
+  it("drops Failed once the failed run has been opened, as the row's own status does", () => {
+    const failed = {
+      runtime: { ...running, status: "failed" },
+      latestRun: { ...finished, status: "failed" },
+    } satisfies Partial<EnvironmentThreadShell>;
+    expect(badgeOf({ ...failed, lastVisitedAt: "2026-10-25T11:05:00.000Z" })).toBe("Failed");
+    expect(badgeOf({ ...failed, lastVisitedAt: "2026-10-25T11:20:00.000Z" })).toBeUndefined();
+  });
+
   it("names a guest's pending request", () => {
     expect(badgeOf({ pendingGuestMessageCount: 1 })).toBe("Request");
   });

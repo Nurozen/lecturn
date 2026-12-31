@@ -1,3 +1,4 @@
+import { T, msg, useGT, useMessages } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomValue } from "@effect/atom-react";
 import { filterStaveRepoRows } from "@lecturn/client-runtime/stave-repo-filter";
@@ -40,6 +41,7 @@ import {
   type ExistingStaveSpaceKind,
   type StaveArchiveTaskState,
 } from "@lecturn/client-runtime/state/stave-archive";
+import { staveDisconnectReason } from "@lecturn/client-runtime/state/stave-operation";
 import type { EnvironmentId, ProjectId, StaveOperation } from "@lecturn/contracts";
 import { useNavigation } from "@react-navigation/native";
 import * as Cause from "effect/Cause";
@@ -52,6 +54,7 @@ import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/
 import { ErrorBanner } from "../../components/ui/ErrorBanner";
 import { GlassCard } from "../../components/GlassCard";
 import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
+import type { MessageResolver } from "../../i18n/messages";
 import { cn } from "../../lib/cn";
 import { uuidv4 } from "../../lib/uuid";
 import { replaceNewTaskFlowWithThread } from "./replaceNewTaskFlowWithThread";
@@ -313,6 +316,8 @@ function RepoPicker(props: {
   readonly modes: ReadonlyArray<{ readonly mode: StaveWizardRepoMode; readonly label: string }>;
   readonly onModeChange: (repo: string, mode: StaveWizardRepoMode) => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const [query, setQuery] = useState("");
   const visible = useMemo(
     () => filterStaveRepoRows(props.rows, query, props.context.repos),
@@ -329,8 +334,10 @@ function RepoPicker(props: {
       <GlassCard radius={20} className="px-4 py-3.5">
         <Text className="text-sm leading-snug text-foreground-muted">
           {props.isPending
-            ? "Loading registered repos…"
-            : "No repos are registered with Stave yet. Register one on desktop or with `stave repos add`."}
+            ? gt("Loading registered repos…")
+            : gt(
+                "No repos are registered with Stave yet. Register one on desktop or with `stave repos add`.",
+              )}
         </Text>
       </GlassCard>
     );
@@ -339,8 +346,12 @@ function RepoPicker(props: {
   return (
     <>
       <View className="flex-row items-center justify-between px-1">
-        <SectionTitle>Repos</SectionTitle>
-        <Text className="text-xs text-foreground-muted">{selectedCount} selected</Text>
+        <SectionTitle>
+          {gt("Repos", { $context: "section heading, Git repositories" })}
+        </SectionTitle>
+        <Text className="text-xs text-foreground-muted">
+          {gt("{count, plural, other {{count} selected}}", { count: selectedCount })}
+        </Text>
       </View>
       {props.rows.length > 5 ? (
         <TextInput
@@ -350,7 +361,7 @@ function RepoPicker(props: {
           autoCapitalize="none"
           autoCorrect={false}
           spellCheck={false}
-          placeholder="Search repos"
+          placeholder={gt("Search repos")}
           returnKeyType="search"
           clearButtonMode="while-editing"
         />
@@ -358,7 +369,9 @@ function RepoPicker(props: {
       <ListSection>
         {visible.length === 0 ? (
           <View className="px-4 py-3.5">
-            <Text className="text-sm text-foreground-muted">No repos match “{query.trim()}”.</Text>
+            <Text className="text-sm text-foreground-muted">
+              {gt("No repos match “{query}”.", { query: query.trim() })}
+            </Text>
           </View>
         ) : (
           visible.map((row, index) => (
@@ -373,7 +386,7 @@ function RepoPicker(props: {
                   {props.modes.map((option) => (
                     <Chip
                       key={option.mode}
-                      label={option.label}
+                      label={m(option.label)}
                       selected={row.mode === option.mode}
                       onPress={() =>
                         props.onModeChange(
@@ -393,11 +406,14 @@ function RepoPicker(props: {
   );
 }
 
+const REFERENCE_MODE_LABEL = msg("Ref", {
+  $context: "short for reference: a repo that is only read",
+});
 const SPACE_REPO_MODES = [
-  { mode: "edit", label: "Edit" },
-  { mode: "reference", label: "Ref" },
+  { mode: "edit", label: msg("Edit", { $context: "repo mode: the space changes this repo" }) },
+  { mode: "reference", label: REFERENCE_MODE_LABEL },
 ] as const;
-const SAGA_REPO_MODES = [{ mode: "reference", label: "Ref" }] as const;
+const SAGA_REPO_MODES = [{ mode: "reference", label: REFERENCE_MODE_LABEL }] as const;
 
 function phaseSymbol(status: StavePhaseStatus) {
   switch (status) {
@@ -434,6 +450,8 @@ function OperationProgress(props: {
   readonly operation: ReturnType<typeof useStaveCreateOperation>;
   readonly onBack: () => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { operation } = props;
   const state = operation.state;
   if (state === null) return null;
@@ -447,8 +465,8 @@ function OperationProgress(props: {
         <Text className="text-base font-lecturn-bold">{props.subject}</Text>
         <Text className="text-sm text-foreground-muted">
           {state.status === "finished" && operation.openError === null
-            ? "Created. Opening project…"
-            : overallStatusLabel(state)}
+            ? gt("Created. Opening project…")
+            : overallStatusLabel(state, m)}
         </Text>
       </GlassCard>
       {state.phases.length > 0 ? (
@@ -485,18 +503,22 @@ function OperationProgress(props: {
         <>
           <ErrorBanner
             message={
-              state.disconnectReason ??
-              "Lost the connection while the operation was running. It may still be running on the server."
+              staveDisconnectReason(state, m) ??
+              gt(
+                "Lost the connection while the operation was running. It may still be running on the server.",
+              )
             }
           />
-          <PrimaryActionButton label="Resume" onPress={operation.resume} />
+          <PrimaryActionButton label={gt("Resume")} onPress={operation.resume} />
         </>
       ) : null}
       {operation.openError !== null ? (
-        <ErrorBanner message={`Created, but opening it failed: ${operation.openError}`} />
+        <ErrorBanner
+          message={gt("Created, but opening it failed: {error}", { error: operation.openError })}
+        />
       ) : null}
       {state.status === "failed" ? (
-        <PrimaryActionButton label="Back to form" onPress={props.onBack} />
+        <PrimaryActionButton label={gt("Back to form")} onPress={props.onBack} />
       ) : null}
     </>
   );
@@ -512,6 +534,7 @@ function ModeSwitch(props: {
   /** Held while an Existing task runs; switching away would unmount it mid-flight. */
   readonly disabled?: boolean;
 }) {
+  const gt = useGT();
   return (
     <View className="flex-row gap-1 rounded-full bg-subtle p-1">
       {(["new", "existing"] as const).map((mode) => {
@@ -534,7 +557,11 @@ function ModeSwitch(props: {
                 selected ? "text-primary-foreground" : "text-foreground-muted",
               )}
             >
-              {mode === "new" ? `New ${props.kind}` : `Existing ${props.kind}`}
+              {mode === "new"
+                ? gt("{kind, select, saga {New saga} other {New space}}", { kind: props.kind })
+                : gt("{kind, select, saga {Existing saga} other {Existing space}}", {
+                    kind: props.kind,
+                  })}
             </Text>
           </Pressable>
         );
@@ -576,6 +603,8 @@ function ExistingSpaceRow(props: {
   readonly onRestore: () => void;
   readonly onDelete: () => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { entry } = props;
   return (
     <View className={cn("gap-2 px-4 py-3", !props.isFirst && "border-t border-border-subtle")}>
@@ -585,49 +614,83 @@ function ExistingSpaceRow(props: {
         </Text>
         <View className="rounded-full bg-subtle px-2 py-0.5">
           <Text className="text-2xs font-lecturn-bold uppercase text-foreground-muted">
-            {entry.archived ? "Archived" : "Active"}
+            {entry.archived
+              ? gt("Archived", { $context: "Stave space state" })
+              : gt("Active", { $context: "Stave space state" })}
           </Text>
         </View>
       </View>
       <Text className="text-sm leading-snug text-foreground-muted" numberOfLines={2}>
-        {existingStaveSpaceDetail(entry)}
+        {existingStaveSpaceDetail(entry, m)}
       </Text>
       <View className="flex-row flex-wrap gap-2">
         {entry.archived ? (
           <>
-            <RowButton label="Restore" disabled={props.busy} onPress={props.onRestore} />
             <RowButton
-              label="Delete permanently"
+              label={gt("Restore", { $context: "verb, restores an archived Stave space" })}
+              disabled={props.busy}
+              onPress={props.onRestore}
+            />
+            <RowButton
+              label={gt("Delete permanently")}
               destructive
               disabled={props.busy}
               onPress={props.onDelete}
             />
           </>
         ) : (
-          <RowButton label="Add" disabled={props.busy} onPress={props.onAdd} />
+          <RowButton
+            label={gt("Add", { $context: "verb, adds a Stave space as a project" })}
+            disabled={props.busy}
+            onPress={props.onAdd}
+          />
         )}
       </View>
     </View>
   );
 }
 
-function confirmDeleteArchive(entry: ExistingStaveSpace, onConfirm: () => void) {
+function confirmDeleteArchive(
+  entry: ExistingStaveSpace,
+  resolve: MessageResolver,
+  onConfirm: () => void,
+) {
   Dialog.alert(
-    `Delete ${entry.spaceId} permanently?`,
+    resolve(msg("Delete {spaceId} permanently?", { spaceId: entry.spaceId })),
     [
-      `Stave restores its worktrees briefly, then destroys the ${entry.isSaga ? "saga" : "space"}: its spec and notes are removed, committed branches survive, and owned memory is kept.`,
-      "Its Lecturn project and threads are deleted. This cannot be undone.",
+      entry.isSaga
+        ? resolve(
+            msg(
+              "Stave restores its worktrees briefly, then destroys the saga: its spec and notes are removed, committed branches survive, and owned memory is kept.",
+            ),
+          )
+        : resolve(
+            msg(
+              "Stave restores its worktrees briefly, then destroys the space: its spec and notes are removed, committed branches survive, and owned memory is kept.",
+            ),
+          ),
+      resolve(msg("Its Lecturn project and threads are deleted. This cannot be undone.")),
       ...(entry.isSaga
         ? [
-            "Archived members stay archived. A saga that still has live members is restored but not deleted.",
+            resolve(
+              msg(
+                "Archived members stay archived. A saga that still has live members is restored but not deleted.",
+              ),
+            ),
           ]
         : entry.row.memberOf !== undefined
-          ? [`If saga ${entry.row.memberOf} still lists it, it leaves that saga first.`]
+          ? [
+              resolve(
+                msg("If saga {saga} still lists it, it leaves that saga first.", {
+                  saga: entry.row.memberOf,
+                }),
+              ),
+            ]
           : []),
     ].join(" "),
     [
-      { text: "Cancel", style: "cancel" },
-      { text: "Delete", style: "destructive", onPress: onConfirm },
+      { text: resolve(msg("Cancel")), style: "cancel" },
+      { text: resolve(msg("Delete")), style: "destructive", onPress: onConfirm },
     ],
   );
 }
@@ -648,6 +711,8 @@ function ExistingStaveSpaces(props: {
   readonly kind: ExistingStaveSpaceKind;
   readonly onBusyChange: (busy: boolean) => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId, kind } = props;
   const spaces = useEnvironmentQuery(
     staveSpaces({ environmentId, input: { includeArchived: true } }),
@@ -699,19 +764,20 @@ function ExistingStaveSpaces(props: {
   const restore = async (entry: ExistingStaveSpace) => {
     setError(null);
     const client = mobileStaveArchiveClient(environmentId);
-    const final = await restoreStaveArchive(client, { row: entry.row, rows }, track(entry));
+    const final = await restoreStaveArchive(client, { row: entry.row, rows }, m, track(entry));
     if (final.status === "failed") return fail(final.message);
     if (final.status !== "finished" || final.projectId === null || final.sequence === null) {
-      return fail("Restored, but the server did not report its project.");
+      return fail(gt("Restored, but the server did not report its project."));
     }
     const openError = await openProject(environmentId, final.projectId, final.sequence);
-    if (openError !== null) fail(`Restored, but opening it failed: ${openError}`);
+    if (openError !== null)
+      fail(gt("Restored, but opening it failed: {error}", { error: openError }));
   };
 
   const remove = async (entry: ExistingStaveSpace) => {
     setError(null);
     const client = mobileStaveArchiveClient(environmentId);
-    const final = await deleteStaveArchive(client, entry.row, track(entry));
+    const final = await deleteStaveArchive(client, entry.row, m, track(entry));
     if (final.status === "failed") return fail(final.message);
     setTask(null);
     spaces.refresh();
@@ -722,11 +788,17 @@ function ExistingStaveSpaces(props: {
     task === null
       ? null
       : task.state.status === "adding"
-        ? "Adding project…"
+        ? gt("Adding project…")
         : running !== null
-          ? `${running.label}${running.total > 1 ? ` (${running.step}/${running.total})` : ""}…`
+          ? running.total > 1
+            ? gt("{label} ({step}/{total})…", {
+                label: running.label,
+                step: running.step,
+                total: running.total,
+              })
+            : gt("{label}…", { label: running.label })
           : task.state.status === "finished"
-            ? "Opening project…"
+            ? gt("Opening project…")
             : null;
 
   return (
@@ -743,12 +815,12 @@ function ExistingStaveSpaces(props: {
       ) : null}
       <ListSection>
         <ListRow
-          title={`Show archived (${archivedCount})`}
+          title={gt("Show archived ({count})", { count: archivedCount })}
           icon={iconFor("square.grid.2x2", !showArchived)}
           isFirst
           right={
             <ThemedSwitch
-              accessibilityLabel="Show archived"
+              accessibilityLabel={gt("Show archived")}
               value={showArchived}
               onValueChange={setShowArchived}
             />
@@ -759,10 +831,16 @@ function ExistingStaveSpaces(props: {
         <GlassCard radius={20} className="px-4 py-3.5">
           <Text className="text-sm leading-snug text-foreground-muted">
             {spaces.isPending
-              ? `Loading ${kind}s…`
+              ? gt("{kind, select, saga {Loading sagas…} other {Loading spaces…}}", { kind })
               : showArchived || archivedCount === 0
-                ? `No ${kind}s to add. Every ${kind} here is already a project.`
-                : `No active ${kind}s to add. Turn on Show archived to restore one.`}
+                ? gt(
+                    "{kind, select, saga {No sagas to add. Every saga here is already a project.} other {No spaces to add. Every space here is already a project.}}",
+                    { kind },
+                  )
+                : gt(
+                    "{kind, select, saga {No active sagas to add. Turn on Show archived to restore one.} other {No active spaces to add. Turn on Show archived to restore one.}}",
+                    { kind },
+                  )}
           </Text>
         </GlassCard>
       ) : (
@@ -775,7 +853,7 @@ function ExistingStaveSpaces(props: {
               busy={busy}
               onAdd={() => void add(entry)}
               onRestore={() => void restore(entry)}
-              onDelete={() => confirmDeleteArchive(entry, () => void remove(entry))}
+              onDelete={() => confirmDeleteArchive(entry, m, () => void remove(entry))}
             />
           ))}
         </ListSection>
@@ -787,15 +865,19 @@ function ExistingStaveSpaces(props: {
 function StaveUnavailableState() {
   return (
     <GlassCard radius={20} className="items-center gap-2 px-5 py-8">
-      <Text className="text-center text-lg font-lecturn-bold">Stave unavailable</Text>
+      <Text className="text-center text-lg font-lecturn-bold">
+        <T>Stave unavailable</T>
+      </Text>
       <Text className="text-center text-sm leading-normal text-foreground-muted">
-        Enable Stave and pick a compatible binary in this environment's settings.
+        <T>Enable Stave and pick a compatible binary in this environment's settings.</T>
       </Text>
     </GlassCard>
   );
 }
 
 export function AddStaveSpaceScreen(props: { readonly environmentId?: string | string[] }) {
+  const gt = useGT();
+  const m = useMessages();
   const environment = useEnvironmentFromParam(props.environmentId);
   const environmentId = environment?.environmentId ?? null;
   const available = useStaveCreateSources(environmentId).includes("stave-space");
@@ -817,8 +899,8 @@ export function AddStaveSpaceScreen(props: { readonly environmentId?: string | s
     );
   }
 
-  const idCheck = validateSpaceId(state.spaceId, context.spaces);
-  const gate = canCreateSpace(state, context);
+  const idCheck = validateSpaceId(state.spaceId, context.spaces, m);
+  const gate = canCreateSpace(state, context, m);
   const patch = (next: Partial<StaveSpaceWizardState>) =>
     setState((current) => updateWizardState(current, next));
 
@@ -870,7 +952,7 @@ export function AddStaveSpaceScreen(props: { readonly environmentId?: string | s
       <ModeSwitch kind="space" value={mode} onChange={setMode} />
       {data.error !== null ? <ErrorBanner message={data.error} /> : null}
       <Field
-        label="Space id"
+        label={gt("Space id")}
         hint={state.spaceId.length > 0 ? (idCheck.message ?? idCheck.warning) : undefined}
         hintTone={idCheck.ok ? "muted" : "error"}
       >
@@ -880,16 +962,16 @@ export function AddStaveSpaceScreen(props: { readonly environmentId?: string | s
           onChangeText={(spaceId) => patch({ spaceId })}
         />
       </Field>
-      <Field label="Title">
+      <Field label={gt("Title", { $context: "name field of a Stave space or saga" })}>
         <TextInput
           className={SINGLE_LINE_INPUT}
           value={state.title}
           onChangeText={(title) => patch({ title })}
-          placeholder={state.spaceId.trim() || "Defaults to the id"}
+          placeholder={state.spaceId.trim() || gt("Defaults to the id")}
           returnKeyType="next"
         />
       </Field>
-      <Field label="Kind">
+      <Field label={gt("Kind", { $context: "what sort of work a Stave space is for" })}>
         <View className="flex-row flex-wrap gap-2 px-1">
           {MOBILE_KIND_CHIPS.map((chip) => (
             <Chip
@@ -901,11 +983,11 @@ export function AddStaveSpaceScreen(props: { readonly environmentId?: string | s
           ))}
         </View>
       </Field>
-      <Field label="Spec">
+      <Field label={gt("Spec", { $context: "specification text of a Stave space or saga" })}>
         <SpecInput
           value={state.specText}
           onChangeText={(specText) => patch({ specText })}
-          placeholder="What this space is for (optional)"
+          placeholder={gt("What this space is for (optional)")}
         />
       </Field>
       <RepoPicker
@@ -918,13 +1000,13 @@ export function AddStaveSpaceScreen(props: { readonly environmentId?: string | s
       {/* Same semantics as web: picking a repo clears it; while on, selections are ignored. */}
       <ListSection>
         <ListRow
-          title="Empty space (no repos)"
-          subtitle="Start without repos and add them later."
+          title={gt("Empty space (no repos)")}
+          subtitle={gt("Start without repos and add them later.")}
           icon={iconFor("square.grid.2x2", !state.emptySpace)}
           isFirst
           right={
             <ThemedSwitch
-              accessibilityLabel="Empty space (no repos)"
+              accessibilityLabel={gt("Empty space (no repos)")}
               value={state.emptySpace}
               onValueChange={(emptySpace) => patch({ emptySpace })}
             />
@@ -933,13 +1015,13 @@ export function AddStaveSpaceScreen(props: { readonly environmentId?: string | s
       </ListSection>
       {context.sagas.length > 0 ? (
         <>
-          <SectionTitle>Saga</SectionTitle>
+          <SectionTitle>{gt("Saga")}</SectionTitle>
           <ListSection>
             {[null, ...context.sagas.map(sagaIdOf)].map((sagaId, index) => (
               <ListRow
                 key={sagaId ?? "none"}
-                title={sagaId ?? "None"}
-                subtitle={index === 0 ? "Not part of a saga" : null}
+                title={sagaId ?? gt("None", { $context: "no saga" })}
+                subtitle={index === 0 ? gt("Not part of a saga") : null}
                 icon={iconFor("square.grid.2x2", sagaId === null)}
                 isFirst={index === 0}
                 right={
@@ -962,7 +1044,7 @@ export function AddStaveSpaceScreen(props: { readonly environmentId?: string | s
         <Text className="px-1 text-xs text-foreground-muted">{gate.message}</Text>
       ) : null}
       <PrimaryActionButton
-        label="Create space"
+        label={gt("Create space")}
         disabled={!gate.ok}
         onPress={() => {
           if (gate.ok) operation.start(buildCreateSpaceOperation(state));
@@ -973,6 +1055,8 @@ export function AddStaveSpaceScreen(props: { readonly environmentId?: string | s
 }
 
 export function AddStaveSagaScreen(props: { readonly environmentId?: string | string[] }) {
+  const gt = useGT();
+  const m = useMessages();
   const environment = useEnvironmentFromParam(props.environmentId);
   const environmentId = environment?.environmentId ?? null;
   const available = useStaveCreateSources(environmentId).includes("stave-saga");
@@ -994,8 +1078,8 @@ export function AddStaveSagaScreen(props: { readonly environmentId?: string | st
     }));
   }
 
-  const idCheck = validateSpaceId(state.sagaId, context.spaces);
-  const gate = validateSagaWizard(state, context.spaces);
+  const idCheck = validateSpaceId(state.sagaId, context.spaces, m);
+  const gate = validateSagaWizard(state, context.spaces, m);
   const patch = (next: Partial<StaveSagaWizardState>) =>
     setState((current) => ({ ...current, ...next }));
 
@@ -1047,7 +1131,7 @@ export function AddStaveSagaScreen(props: { readonly environmentId?: string | st
       <ModeSwitch kind="saga" value={mode} onChange={setMode} />
       {data.error !== null ? <ErrorBanner message={data.error} /> : null}
       <Field
-        label="Saga id"
+        label={gt("Saga id")}
         hint={state.sagaId.length > 0 ? (idCheck.message ?? idCheck.warning) : undefined}
         hintTone={idCheck.ok ? "muted" : "error"}
       >
@@ -1057,23 +1141,23 @@ export function AddStaveSagaScreen(props: { readonly environmentId?: string | st
           onChangeText={(sagaId) => patch({ sagaId })}
         />
       </Field>
-      <Field label="Title">
+      <Field label={gt("Title", { $context: "name field of a Stave space or saga" })}>
         <TextInput
           className={SINGLE_LINE_INPUT}
           value={state.title}
           onChangeText={(title) => patch({ title })}
-          placeholder={state.sagaId.trim() || "Defaults to the id"}
+          placeholder={state.sagaId.trim() || gt("Defaults to the id")}
           returnKeyType="next"
         />
       </Field>
       <Field
-        label="Spec"
-        hint="A saga groups spaces that land in order. Spaces join it when you create them."
+        label={gt("Spec", { $context: "specification text of a Stave space or saga" })}
+        hint={gt("A saga groups spaces that land in order. Spaces join it when you create them.")}
       >
         <SpecInput
           value={state.specText}
           onChangeText={(specText) => patch({ specText })}
-          placeholder="What the saga delivers as a whole (optional)"
+          placeholder={gt("What the saga delivers as a whole (optional)")}
         />
       </Field>
       <RepoPicker
@@ -1091,7 +1175,7 @@ export function AddStaveSagaScreen(props: { readonly environmentId?: string | st
         }
       />
       <PrimaryActionButton
-        label="Create saga"
+        label={gt("Create saga")}
         disabled={!gate.ok}
         onPress={() => {
           if (gate.ok) operation.start(buildCreateSagaOperation(state));

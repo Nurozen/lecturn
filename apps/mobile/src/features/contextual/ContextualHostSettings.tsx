@@ -1,3 +1,4 @@
+import { T, msg, useGT, useMessages } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import {
   contextualCollectionPresentation,
@@ -12,10 +13,14 @@ import {
   type ExtensionFeatureId,
   type ExtensionFundingObserveResult,
   type ExtensionHostFundingRequest,
+  type ExtensionFundingStatusResult,
+  type ContextualCaptureStatusResult,
+  type ContextualSource,
   type ContextualSourcePolicy,
   type ContextualDataSelection,
   type ContextualDataJobReceipt,
 } from "@lecturn/contracts";
+import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
 import { squashAtomCommandFailure } from "@lecturn/client-runtime/state/runtime";
 import * as Schema from "effect/Schema";
 import { useEffect, useRef, useState } from "react";
@@ -33,7 +38,9 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { environmentSession } from "../../state/session";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironments } from "../../state/environments";
+import { m as resolveMessage, type MessageResolver } from "../../i18n/messages";
 import { ContextualButton as Button } from "./ContextualControls";
+import { EVIDENCE_AVAILABILITY_LABELS } from "./contextualLabels";
 import {
   updateSourceSelection,
   matchesFundingChallenge,
@@ -43,10 +50,61 @@ import {
 } from "./ContextualHostSettings.logic";
 
 const decodeChallenge = Schema.decodeUnknownSync(ExtensionFundingChallengeResult);
-const errorMessage = (cause: unknown) =>
-  cause instanceof Error
-    ? cause.message
-    : "The request could not be completed. Reconnect and try again.";
+const errorMessage = (cause: unknown, resolve: MessageResolver) =>
+  thrownErrorMessage(cause, resolve) ??
+  resolve(msg("The request could not be completed. Reconnect and try again."));
+
+const CAPTURE_STATE_LABELS: Readonly<Record<ContextualCaptureStatusResult["state"], string>> = {
+  running: msg("running", { $context: "collection state" }),
+  paused: msg("paused", { $context: "collection state" }),
+  unavailable: msg("unavailable", { $context: "collection state" }),
+};
+const CONVERSATION_TYPE_LABELS: Readonly<Record<ContextualSource["conversationType"], string>> = {
+  channel: msg("channel", { $context: "Slack conversation type" }),
+  "private-channel": msg("private channel", { $context: "Slack conversation type" }),
+  dm: msg("direct message", { $context: "Slack conversation type" }),
+  "group-dm": msg("group direct message", { $context: "Slack conversation type" }),
+  unknown: msg("unknown", { $context: "Slack conversation type" }),
+  decisions: msg("decisions", { $context: "source type, saved Decisions" }),
+};
+const ARCHIVE_JOB_LABELS: Readonly<
+  Record<
+    ContextualDataJobReceipt["operation"],
+    Readonly<Record<ContextualDataJobReceipt["state"], string>>
+  >
+> = {
+  export: {
+    accepted: msg("export accepted", { $context: "archive request status" }),
+    running: msg("export running", { $context: "archive request status" }),
+    completed: msg("export completed", { $context: "archive request status" }),
+    canceled: msg("export canceled", { $context: "archive request status" }),
+    failed: msg("export failed", { $context: "archive request status" }),
+  },
+  forget: {
+    accepted: msg("forget accepted", { $context: "archive request status" }),
+    running: msg("forget running", { $context: "archive request status" }),
+    completed: msg("forget completed", { $context: "archive request status" }),
+    canceled: msg("forget canceled", { $context: "archive request status" }),
+    failed: msg("forget failed", { $context: "archive request status" }),
+  },
+};
+const FUNDING_STATE_LABELS: Readonly<Record<ExtensionFundingStatusResult["state"], string>> = {
+  unfunded: msg("unfunded", { $context: "membership state" }),
+  pending: msg("pending", { $context: "membership state" }),
+  active: msg("active", { $context: "membership state" }),
+  revoked: msg("revoked", { $context: "membership state" }),
+  unavailable: msg("unavailable", { $context: "membership state" }),
+};
+const CHALLENGE_STATE_LABELS: Readonly<Record<ExtensionFundingObserveResult["state"], string>> = {
+  "awaiting-approval": msg("awaiting approval", { $context: "approval request state" }),
+  "approved-awaiting-host": msg("approved, waiting for the host", {
+    $context: "approval request state",
+  }),
+  linked: msg("linked", { $context: "approval request state" }),
+  expired: msg("expired", { $context: "approval request state" }),
+  revoked: msg("revoked", { $context: "approval request state" }),
+  canceled: msg("canceled", { $context: "approval request state" }),
+};
 function ErrorText({ message }: { message: string | null }) {
   return message ? (
     <Text accessibilityRole="alert" className="text-danger-foreground">
@@ -60,13 +118,17 @@ export function ContextualHostSettings({ environmentId }: { environmentId: Envir
   return config?.environment.capabilities.contextual === true ? (
     <HostSettings key={environmentId} environmentId={environmentId} />
   ) : (
-    <Text className="text-foreground-muted">Update this host to configure Contextual.</Text>
+    <Text className="text-foreground-muted">
+      <T>Update this host to configure Contextual.</T>
+    </Text>
   );
 }
 function HostSettings({ environmentId }: { environmentId: EnvironmentId }) {
-  const host =
-    useEnvironments().environments.find((value) => value.environmentId === environmentId)?.label ??
-    "this connected host";
+  const gt = useGT();
+  const m = useMessages();
+  const host = useEnvironments().environments.find(
+    (value) => value.environmentId === environmentId,
+  )?.label;
   const access = useEnvironmentQuery(environmentSession.sessionStateAtom(environmentId));
   const admin =
     access.data?.authenticated === true &&
@@ -80,41 +142,73 @@ function HostSettings({ environmentId }: { environmentId: EnvironmentId }) {
   const [archive, showArchive] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const collection = contextualCollectionPresentation({
-    capture: capture.data,
-    funding: funding.data,
-    captureFailed: Boolean(capture.error),
-    fundingFailed: Boolean(funding.error),
-  });
+  const collection = contextualCollectionPresentation(
+    {
+      capture: capture.data,
+      funding: funding.data,
+      captureFailed: Boolean(capture.error),
+      fundingFailed: Boolean(funding.error),
+    },
+    m,
+  );
   return (
     <View className="gap-4">
-      <Text className="font-lecturn-bold text-lg text-foreground">Collection on {host}</Text>
+      <Text className="font-lecturn-bold text-lg text-foreground">
+        {host ? gt("Collection on {host}", { host }) : gt("Collection on this connected host")}
+      </Text>
       <Text className="text-foreground-muted">
-        Slack desktop caches are read on the host, not this phone. Saved Decisions work
-        independently of Slack.
+        <T>
+          Slack desktop caches are read on the host, not this phone. Saved Decisions work
+          independently of Slack.
+        </T>
       </Text>
       <View className="rounded-xl border border-border p-4 gap-3">
         <Text className="font-lecturn-bold text-foreground">
-          Local collection · {capture.data?.state ?? "Checking"}
+          {gt("Local collection · {state}", {
+            state: capture.data
+              ? m(CAPTURE_STATE_LABELS[capture.data.state])
+              : gt("Checking", { $context: "status is being loaded" }),
+          })}
         </Text>
         <Text className="text-foreground-muted">{collection.message}</Text>
         <Text className="text-foreground-muted">
-          Pausing stops new intake. Existing permitted archive and saved Decisions remain available.
-          Turning a thread off does not pause collection.
+          <T>
+            Pausing stops new intake. Existing permitted archive and saved Decisions remain
+            available. Turning a thread off does not pause collection.
+          </T>
         </Text>
         {capture.data ? (
           <Text className="text-foreground-muted">
-            {capture.data.capturedRecords.toLocaleString()} cached records ·{" "}
             {capture.data.coverage === "complete-for-observed-cache"
-              ? "Observed cache only"
+              ? gt(
+                  "{count, plural, one {{records} cached record} other {{records} cached records}} · Observed cache only",
+                  {
+                    count: capture.data.capturedRecords,
+                    records: capture.data.capturedRecords.toLocaleString(),
+                  },
+                )
               : capture.data.coverage === "partial"
-                ? "Partial coverage"
-                : "Coverage unknown"}
+                ? gt(
+                    "{count, plural, one {{records} cached record} other {{records} cached records}} · Partial coverage",
+                    {
+                      count: capture.data.capturedRecords,
+                      records: capture.data.capturedRecords.toLocaleString(),
+                    },
+                  )
+                : gt(
+                    "{count, plural, one {{records} cached record} other {{records} cached records}} · Coverage unknown",
+                    {
+                      count: capture.data.capturedRecords,
+                      records: capture.data.capturedRecords.toLocaleString(),
+                    },
+                  )}
           </Text>
         ) : null}
         {admin ? (
           <Button
-            label={capture.data?.state === "running" ? "Pause collection" : "Start collection"}
+            label={
+              capture.data?.state === "running" ? gt("Pause collection") : gt("Start collection")
+            }
             disabled={
               busy || !capture.data || (capture.data.state !== "running" && !collection.canStart)
             }
@@ -136,7 +230,7 @@ function HostSettings({ environmentId }: { environmentId: EnvironmentId }) {
                   capture.refresh();
                 })()
                   .catch((cause: unknown) => {
-                    setError(errorMessage(cause));
+                    setError(errorMessage(cause, resolveMessage));
                   })
                   .finally(() => {
                     setBusy(false);
@@ -146,12 +240,14 @@ function HostSettings({ environmentId }: { environmentId: EnvironmentId }) {
           />
         ) : (
           <Text className="text-foreground-muted">
-            Source selection, collection, and raw archive access require host administration
-            permission.
+            <T>
+              Source selection, collection, and raw archive access require host administration
+              permission.
+            </T>
           </Text>
         )}
         <Button
-          label="Refresh host status"
+          label={gt("Refresh host status")}
           onPress={() => {
             capture.refresh();
             funding.refresh();
@@ -162,12 +258,12 @@ function HostSettings({ environmentId }: { environmentId: EnvironmentId }) {
       {admin ? (
         <View className="gap-3">
           <Button
-            label={sources ? "Hide sources" : "Discover and select sources"}
+            label={sources ? gt("Hide sources") : gt("Discover and select sources")}
             onPress={() => showSources(!sources)}
           />
           {sources ? <SourceSelection environmentId={environmentId} /> : null}
           <Button
-            label={archive ? "Close archive" : "Inspect, export, or forget archive"}
+            label={archive ? gt("Close archive") : gt("Inspect, export, or forget archive")}
             onPress={() => showArchive(!archive)}
           />
           {archive ? <Archive environmentId={environmentId} /> : null}
@@ -180,6 +276,8 @@ function HostSettings({ environmentId }: { environmentId: EnvironmentId }) {
 }
 
 function SourceSelection({ environmentId }: { environmentId: EnvironmentId }) {
+  const gt = useGT();
+  const m = useMessages();
   const [cursors, setCursors] = useState<readonly (string | undefined)[]>([undefined]);
   const cursor = cursors[cursors.length - 1];
   const sources = useEnvironmentQuery(
@@ -195,21 +293,30 @@ function SourceSelection({ environmentId }: { environmentId: EnvironmentId }) {
     draft !== null && sources.data !== null && draft.revision !== sources.data.policy.revision;
   return (
     <View className="gap-3 rounded-xl border border-border p-4">
-      <Text className="font-lecturn-bold text-foreground">Source selection</Text>
-      <Text className="text-foreground-muted">
-        Discovery previews metadata only. Older cached messages may be included; this does not fetch
-        Slack history. People who operate this host can see evidence attached to its threads.
+      <Text className="font-lecturn-bold text-foreground">
+        <T>Source selection</T>
       </Text>
       <Text className="text-foreground-muted">
-        Direct and group messages need individual opt-in. New conversations, drafts, and
-        unclassified conversations remain excluded.
+        <T>
+          Discovery previews metadata only. Older cached messages may be included; this does not
+          fetch Slack history. People who operate this host can see evidence attached to its
+          threads.
+        </T>
+      </Text>
+      <Text className="text-foreground-muted">
+        <T>
+          Direct and group messages need individual opt-in. New conversations, drafts, and
+          unclassified conversations remain excluded.
+        </T>
       </Text>
       {sources.isPending ? (
-        <Text className="text-foreground-muted">Discovering sources…</Text>
+        <Text className="text-foreground-muted">
+          <T>Discovering sources…</T>
+        </Text>
       ) : null}
       {sources.data?.sources.length === 0 ? (
         <Text className="text-foreground-muted">
-          No sources found. Slack requires a supported local desktop cache.
+          <T>No sources found. Slack requires a supported local desktop cache.</T>
         </Text>
       ) : null}
       {sources.data?.sources.map((source) => {
@@ -219,17 +326,27 @@ function SourceSelection({ environmentId }: { environmentId: EnvironmentId }) {
             <View className="flex-1">
               <Text className="text-foreground">{source.label}</Text>
               <Text className="text-foreground-muted">
-                {source.workspaceId ? `Workspace ${source.workspaceId} · ` : ""}
-                {source.sourceKind === "lecturn-decision"
-                  ? "Saved Decisions · no Slack helper needed"
-                  : source.conversationType === "dm" || source.conversationType === "group-dm"
-                    ? `${source.conversationType} · explicit opt-in`
-                    : source.conversationType}
-                {!source.available ? " · unavailable" : ""}
+                {[
+                  source.workspaceId
+                    ? gt("Workspace {workspace}", { workspace: source.workspaceId })
+                    : null,
+                  source.sourceKind === "lecturn-decision"
+                    ? gt("Saved Decisions · no Slack helper needed")
+                    : m(CONVERSATION_TYPE_LABELS[source.conversationType]),
+                  source.sourceKind !== "lecturn-decision" &&
+                  (source.conversationType === "dm" || source.conversationType === "group-dm")
+                    ? gt("explicit opt-in")
+                    : null,
+                  source.available
+                    ? null
+                    : gt("unavailable", { $context: "source cannot be read right now" }),
+                ]
+                  .filter((part) => part !== null)
+                  .join(" · ")}
               </Text>
             </View>
             <ThemedSwitch
-              accessibilityLabel={`Include ${source.label}`}
+              accessibilityLabel={gt("Include {source}", { source: source.label })}
               value={selected}
               disabled={
                 busy ||
@@ -250,16 +367,18 @@ function SourceSelection({ environmentId }: { environmentId: EnvironmentId }) {
         );
       })}
       <Text className="text-foreground-muted">
-        {policy?.allowedSourceIds.length ?? 0} selected across all pages · up to 256
+        {gt("{count, plural, other {{count} selected across all pages}} · up to 256", {
+          count: policy?.allowedSourceIds.length ?? 0,
+        })}
       </Text>
       <View className="flex-row flex-wrap gap-2">
         <Button
-          label="Previous sources"
+          label={gt("Previous sources")}
           disabled={cursors.length <= 1 || sources.isPending}
           onPress={() => setCursors((value) => value.slice(0, -1))}
         />
         <Button
-          label="Next sources"
+          label={gt("Next sources")}
           disabled={!sources.data?.nextCursor || sources.isPending}
           onPress={() => {
             const next = sources.data?.nextCursor;
@@ -269,12 +388,14 @@ function SourceSelection({ environmentId }: { environmentId: EnvironmentId }) {
       </View>
       {stale ? (
         <Text accessibilityRole="alert" className="text-danger-foreground">
-          Another administrator changed these sources. Discard your draft and review the current
-          selection.
+          <T>
+            Another administrator changed these sources. Discard your draft and review the current
+            selection.
+          </T>
         </Text>
       ) : null}
       <Button
-        label={busy ? "Saving…" : "Save source selection"}
+        label={busy ? gt("Saving…") : gt("Save source selection")}
         disabled={!draft || stale || busy}
         onPress={() => {
           void (async () => {
@@ -292,11 +413,11 @@ function SourceSelection({ environmentId }: { environmentId: EnvironmentId }) {
               });
               if (result._tag === "Failure") throw squashAtomCommandFailure(result);
               setDraft(null);
-              setMessage("Sources saved. Start collection separately when ready.");
+              setMessage(gt("Sources saved. Start collection separately when ready."));
               sources.refresh();
             })()
               .catch((cause: unknown) => {
-                setError(errorMessage(cause));
+                setError(errorMessage(cause, resolveMessage));
               })
               .finally(() => {
                 setBusy(false);
@@ -305,7 +426,7 @@ function SourceSelection({ environmentId }: { environmentId: EnvironmentId }) {
         }}
       />
       <Button
-        label={draft ? "Discard changes and refresh" : "Refresh discovery"}
+        label={draft ? gt("Discard changes and refresh") : gt("Refresh discovery")}
         disabled={busy}
         onPress={() => {
           setDraft(null);
@@ -319,6 +440,8 @@ function SourceSelection({ environmentId }: { environmentId: EnvironmentId }) {
 }
 
 function Archive({ environmentId }: { environmentId: EnvironmentId }) {
+  const gt = useGT();
+  const m = useMessages();
   const [cursor, setCursor] = useState<string | undefined>();
   const sources = useEnvironmentQuery(
     contextual.sources({ environmentId, input: { ...(cursor ? { cursor } : {}), limit: 25 } }),
@@ -365,20 +488,22 @@ function Archive({ environmentId }: { environmentId: EnvironmentId }) {
       sources.refresh();
     })()
       .catch((cause: unknown) => {
-        setError(errorMessage(cause));
+        setError(errorMessage(cause, resolveMessage));
       })
       .finally(() => {
         setBusy(false);
       });
   }
-  function confirmForget(selection: ContextualDataSelection, label: string) {
+  function confirmForget(selection: ContextualDataSelection, title: string) {
     Dialog.alert(
-      `Forget ${label}?`,
-      "Stored content and derived data will be purged and suppressed against recapture. Linked Decisions will not automatically resupply forgotten evidence; saved notes remain. Evidence already sent to an agent cannot be retracted.",
+      title,
+      gt(
+        "Stored content and derived data will be purged and suppressed against recapture. Linked Decisions will not automatically resupply forgotten evidence; saved notes remain. Evidence already sent to an agent cannot be retracted.",
+      ),
       [
-        { text: "Keep data", style: "cancel" },
+        { text: gt("Keep data"), style: "cancel" },
         {
-          text: "Forget stored data",
+          text: gt("Forget stored data"),
           style: "destructive",
           onPress: () => {
             void manage("forget", selection);
@@ -394,39 +519,47 @@ function Archive({ environmentId }: { environmentId: EnvironmentId }) {
     const file = new File(Paths.cache, `lecturn-contextual-${randomUUID()}.ndjson`);
     await (async () => {
       if (!(await Sharing.isAvailableAsync()))
-        throw new Error("File sharing is not available on this device.");
+        throw new Error(gt("File sharing is not available on this device."));
       const result = await download({ environmentId, input: { artifactId } });
       if (result._tag === "Failure") throw squashAtomCommandFailure(result);
       file.write(new Uint8Array(result.value));
       await Sharing.shareAsync(file.uri, {
         mimeType: "application/x-ndjson",
         UTI: "public.plain-text",
-        dialogTitle: "Save Contextual export",
+        dialogTitle: gt("Save Contextual export"),
       });
     })()
       .catch((cause: unknown) => {
-        setError(errorMessage(cause));
+        setError(errorMessage(cause, resolveMessage));
       })
       .finally(() => {
         try {
           if (file.exists) file.delete();
         } catch (cause) {
-          setError(errorMessage(cause));
+          setError(errorMessage(cause, resolveMessage));
         }
         setBusy(false);
       });
   }
   return (
     <View className="gap-3 rounded-xl border border-border p-4">
-      <Text className="font-lecturn-bold text-foreground">Local archive</Text>
+      <Text className="font-lecturn-bold text-foreground">
+        <T>Local archive</T>
+      </Text>
       <Text className="text-foreground-muted">
-        Inspect, export, and forget remain available without paid access. Choose a source to search
-        stored exchanges.
+        <T>
+          Inspect, export, and forget remain available without paid access. Choose a source to
+          search stored exchanges.
+        </T>
       </Text>
       {sources.data?.sources.map((entry) => (
         <Button
           key={entry.id}
-          label={`${source?.id === entry.id ? "Selected: " : ""}${entry.label}`}
+          label={
+            source?.id === entry.id
+              ? gt("Selected: {source}", { source: entry.label })
+              : entry.label
+          }
           disabled={busy}
           onPress={() => {
             setSource(entry);
@@ -436,33 +569,37 @@ function Archive({ environmentId }: { environmentId: EnvironmentId }) {
         />
       ))}
       {sources.data?.sources.length === 0 ? (
-        <Text className="text-foreground-muted">No archive sources found.</Text>
+        <Text className="text-foreground-muted">
+          <T>No archive sources found.</T>
+        </Text>
       ) : null}
       <View className="flex-row flex-wrap gap-2">
         <Button
-          label="First sources"
+          label={gt("First sources")}
           disabled={!cursor || sources.isPending}
           onPress={() => setCursor(undefined)}
         />
         <Button
-          label="More sources"
+          label={gt("More sources")}
           disabled={!sources.data?.nextCursor || sources.isPending}
           onPress={() => setCursor(sources.data?.nextCursor ?? undefined)}
         />
       </View>
       {source ? (
         <>
-          <Text className="text-foreground">Selected: {source.label}</Text>
+          <Text className="text-foreground">
+            {gt("Selected: {source}", { source: source.label })}
+          </Text>
           <TextInput
-            accessibilityLabel="Search stored exchanges"
-            placeholder="Keyword, issue, or decision"
+            accessibilityLabel={gt("Search stored exchanges")}
+            placeholder={gt("Keyword, issue, or decision")}
             value={query}
             onChangeText={setQuery}
             maxLength={1000}
             className="min-h-11 rounded-lg border border-border px-3 text-foreground"
           />
           <Button
-            label="Search archive"
+            label={gt("Search archive")}
             disabled={busy || inspect.isPending}
             onPress={() => {
               setSearch({ query: query.trim(), sourceId: source.id });
@@ -470,32 +607,40 @@ function Archive({ environmentId }: { environmentId: EnvironmentId }) {
             }}
           />
           <Button
-            label="Export selected source"
+            label={gt("Export selected source")}
             disabled={busy || !capture.data}
             onPress={() => {
               void manage("export", { kind: "sources", sourceIds: [source.id] });
             }}
           />
           <Button
-            label="Forget selected source…"
+            label={gt("Forget selected source…")}
             disabled={busy || !capture.data}
-            onPress={() => confirmForget({ kind: "sources", sourceIds: [source.id] }, source.label)}
+            onPress={() =>
+              confirmForget(
+                { kind: "sources", sourceIds: [source.id] },
+                gt("Forget {source}?", { source: source.label }),
+              )
+            }
           />
         </>
       ) : null}
       {receipt ? (
         <View className="gap-2">
           <Text className="text-foreground">
-            {receipt.operation} {receipt.state} · {receipt.affectedRecords} records
+            {gt("{status} · {count, plural, one {{count} record} other {{count} records}}", {
+              status: m(ARCHIVE_JOB_LABELS[receipt.operation][receipt.state]),
+              count: receipt.affectedRecords,
+            })}
           </Text>
           {receipt.state === "accepted" || receipt.state === "running" ? (
             <Text className="text-foreground-muted">
-              The host is processing this request; it has not completed yet.
+              <T>The host is processing this request; it has not completed yet.</T>
             </Text>
           ) : null}
           {receipt.state === "completed" && receipt.artifactId ? (
             <Button
-              label="Download and share NDJSON"
+              label={gt("Download and share NDJSON")}
               disabled={busy}
               onPress={() => {
                 if (receipt.artifactId) void shareExport(receipt.artifactId);
@@ -504,29 +649,45 @@ function Archive({ environmentId }: { environmentId: EnvironmentId }) {
           ) : null}
         </View>
       ) : null}
-      {inspect.isPending ? <Text className="text-foreground-muted">Searching archive…</Text> : null}
+      {inspect.isPending ? (
+        <Text className="text-foreground-muted">
+          <T>Searching archive…</T>
+        </Text>
+      ) : null}
       {search && inspect.data ? (
         <>
           <Text className="text-foreground-muted">
-            {inspect.data.candidates.length} exchanges, up to 24. Narrow the search for other
-            records.
             {!inspect.data.coverage.complete || inspect.data.coverage.truncated
-              ? " Partial coverage."
-              : ""}{" "}
-            {inspect.data.coverage.unexaminedCount} candidates unexamined.
+              ? gt(
+                  "{count, plural, one {{count} exchange, up to 24.} other {{count} exchanges, up to 24.}} Narrow the search for other records. Partial coverage. {unexamined, plural, one {{unexamined} candidate unexamined.} other {{unexamined} candidates unexamined.}}",
+                  {
+                    count: inspect.data.candidates.length,
+                    unexamined: inspect.data.coverage.unexaminedCount,
+                  },
+                )
+              : gt(
+                  "{count, plural, one {{count} exchange, up to 24.} other {{count} exchanges, up to 24.}} Narrow the search for other records. {unexamined, plural, one {{unexamined} candidate unexamined.} other {{unexamined} candidates unexamined.}}",
+                  {
+                    count: inspect.data.candidates.length,
+                    unexamined: inspect.data.coverage.unexaminedCount,
+                  },
+                )}
           </Text>
           {inspect.data.candidates.map((candidate) => (
             <View key={candidate.id} className="gap-2 border-t border-border py-3">
               <Text className="font-lecturn-bold text-foreground">
-                {candidate.sourceKind === "slack" ? "Slack exchange" : "Saved Decision"}
+                {candidate.sourceKind === "slack" ? gt("Slack exchange") : gt("Saved Decision")}
               </Text>
               {candidate.coverage.missingAntecedents ? (
-                <Text className="text-foreground-muted">Missing conversation context</Text>
+                <Text className="text-foreground-muted">
+                  <T>Missing conversation context</T>
+                </Text>
               ) : null}
               {candidate.evidence.map((evidence) => (
                 <View key={evidence.id} className="gap-1">
                   <Text className="text-foreground-muted">
-                    {evidence.author} · {evidence.occurredAt} · {evidence.availability}
+                    {evidence.author} · {evidence.occurredAt} ·{" "}
+                    {m(EVIDENCE_AVAILABILITY_LABELS[evidence.availability])}
                   </Text>
                   <Text selectable className="text-foreground">
                     {evidence.quote}
@@ -534,7 +695,7 @@ function Archive({ environmentId }: { environmentId: EnvironmentId }) {
                 </View>
               ))}
               <Button
-                label="Export exchange"
+                label={gt("Export exchange")}
                 disabled={busy}
                 onPress={() => {
                   void manage("export", {
@@ -545,7 +706,7 @@ function Archive({ environmentId }: { environmentId: EnvironmentId }) {
                 }}
               />
               <Button
-                label="Forget exchange…"
+                label={gt("Forget exchange…")}
                 disabled={busy}
                 onPress={() =>
                   confirmForget(
@@ -554,7 +715,7 @@ function Archive({ environmentId }: { environmentId: EnvironmentId }) {
                       sourceId: candidate.sourceId,
                       occurrenceIds: [candidate.occurrenceId],
                     },
-                    "this exchange",
+                    gt("Forget this exchange?"),
                   )
                 }
               />
@@ -581,6 +742,8 @@ function Funding({
   environmentId: EnvironmentId;
   featureId: ExtensionFeatureId;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const access = useEnvironmentQuery(environmentSession.sessionStateAtom(environmentId));
   const canFund =
     access.data?.authenticated === true &&
@@ -589,10 +752,13 @@ function Funding({
     contextual.fundingStatus({ environmentId, input: { featureId } }),
   );
   const command = useAtomCommand(contextual.funding, { reportFailure: false });
-  const host =
-    useEnvironments().environments.find((value) => value.environmentId === environmentId)?.label ??
-    "this connected host";
-  const name = featureId === "contextual" ? "Contextual" : "Decisions";
+  const host = useEnvironments().environments.find(
+    (value) => value.environmentId === environmentId,
+  )?.label;
+  const name =
+    featureId === "contextual"
+      ? "Contextual"
+      : gt("Decisions", { $context: "screen title, recorded project decisions" });
   const storageKey = `lecturn.funding.${Array.from(environmentId)
     .map((c) => c.charCodeAt(0).toString(16))
     .join("-")}.${featureId}`;
@@ -626,14 +792,16 @@ function Funding({
         if (!active.current || !value) return;
         const challenge = decodeChallenge(JSON.parse(value));
         if (challenge.environmentId !== environmentId || challenge.featureId !== featureId)
-          throw new Error("Stored approval belongs to another host or feature.");
+          throw new Error(
+            resolveMessage(msg("Stored approval belongs to another host or feature.")),
+          );
         setPending(challenge);
         setPendingState(
           Date.parse(challenge.expiresAt) <= Date.now() ? "expired" : "awaiting-approval",
         );
       })()
         .catch((cause: unknown) => {
-          if (active.current) setError(errorMessage(cause));
+          if (active.current) setError(errorMessage(cause, resolveMessage));
         })
         .finally(() => {
           if (active.current) setReady(true);
@@ -644,6 +812,7 @@ function Funding({
     };
   }, [storageKey, environmentId, featureId]);
   const refresh = funding.refresh;
+  const pendingStateLabel = pendingState === null ? null : m(CHALLENGE_STATE_LABELS[pendingState]);
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- deletes the SecureStore challenge once the funding query shows the host already funded
   useEffect(() => {
     if (!pending || funding.error || !fundingSupersedesChallenge(pending, funding.data)) return;
@@ -688,7 +857,7 @@ function Funding({
         !("state" in observed.value) ||
         !matchesFundingChallenge(pending, observed.value)
       )
-        throw new Error("Approval request changed. Start a new request.");
+        throw new Error(resolveMessage(msg("Approval request changed. Start a new request.")));
       setPendingState(observed.value.state);
       setPayer(observed.value.accountLabel);
       if (observed.value.state === "approved-awaiting-host") {
@@ -697,7 +866,7 @@ function Funding({
           return;
         if (redeemed._tag === "Failure") throw squashAtomCommandFailure(redeemed);
         if (!("allowance" in redeemed.value) || !matchesFundingRedemption(pending, redeemed.value))
-          throw new Error("Host funding changed. Refresh its status.");
+          throw new Error(resolveMessage(msg("Host funding changed. Refresh its status.")));
         setPendingState("linked");
         setPayer(redeemed.value.accountLabel);
         await SecureStore.deleteItemAsync(storageKey);
@@ -709,7 +878,7 @@ function Funding({
       .catch((cause: unknown) => {
         if (active.current && pendingId.current === pending.challengeId) {
           refresh();
-          setError(errorMessage(cause));
+          setError(errorMessage(cause, resolveMessage));
         }
         return false;
       })
@@ -753,7 +922,7 @@ function Funding({
       await WebBrowser.openBrowserAsync(pending.approvalUrl);
       await check();
     } catch (cause) {
-      if (active.current) setError(errorMessage(cause));
+      if (active.current) setError(errorMessage(cause, resolveMessage));
     }
   }
   async function act(operation: "create" | "cancel" | "revoke") {
@@ -784,7 +953,9 @@ function Funding({
           (result.value.generation !== fundingData.generation &&
             result.value.generation !== fundingData.generation + 1)
         )
-          throw new Error("The funding request changed. Refresh and try again.");
+          throw new Error(
+            resolveMessage(msg("The funding request changed. Refresh and try again.")),
+          );
         let persisted = true;
         try {
           await SecureStore.setItemAsync(storageKey, JSON.stringify(result.value));
@@ -797,7 +968,11 @@ function Funding({
         setPayer(null);
         if (!persisted)
           throw new Error(
-            "Could not save this approval request on your phone. Keep this screen open to finish linking or cancel the request.",
+            resolveMessage(
+              msg(
+                "Could not save this approval request on your phone. Keep this screen open to finish linking or cancel the request.",
+              ),
+            ),
           );
       } else {
         await SecureStore.deleteItemAsync(storageKey);
@@ -809,7 +984,7 @@ function Funding({
       refresh();
     })()
       .catch((cause: unknown) => {
-        if (active.current) setError(errorMessage(cause));
+        if (active.current) setError(errorMessage(cause, resolveMessage));
       })
       .finally(() => {
         locked.current = false;
@@ -819,44 +994,74 @@ function Funding({
   return (
     <View className="gap-3 rounded-xl border border-border p-4">
       <Text className="font-lecturn-bold text-lg text-foreground">
-        {name} membership · {funding.data?.state ?? "Checking"}
+        {gt("{name} membership · {state}", {
+          name,
+          state: funding.data
+            ? m(FUNDING_STATE_LABELS[funding.data.state])
+            : gt("Checking", { $context: "status is being loaded" }),
+        })}
       </Text>
       <Text className="text-foreground-muted">
-        Approval authorizes only {name} on {host}. The browser confirms the paying account; this
-        phone completes authenticated host linking after approval. Automatic checks are bounded; use
-        Check approval to retry.
+        {host
+          ? gt(
+              "Approval authorizes only {name} on {host}. The browser confirms the paying account; this phone completes authenticated host linking after approval. Automatic checks are bounded; use Check approval to retry.",
+              { name, host },
+            )
+          : gt(
+              "Approval authorizes only {name} on this connected host. The browser confirms the paying account; this phone completes authenticated host linking after approval. Automatic checks are bounded; use Check approval to retry.",
+              { name },
+            )}
       </Text>
       {funding.data?.accountLabel ? (
-        <Text className="text-foreground">Membership: {funding.data.accountLabel}</Text>
+        <Text className="text-foreground">
+          {gt("Membership: {account}", { account: funding.data.accountLabel })}
+        </Text>
       ) : null}
       {funding.data && !funding.data.eligible ? (
         <Text className="text-foreground-muted">
           {funding.data.reason === "disabled"
-            ? `${name} is disabled by the service operator.`
+            ? gt("{name} is disabled by the service operator.", { name })
             : funding.data.reason === "cohort"
-              ? `${name} is not available to this account yet.`
+              ? gt("{name} is not available to this account yet.", { name })
               : funding.data.reason === "trial" || funding.data.reason === "not-paid"
-                ? "A paid membership is required. Confirm the account on the approval page."
+                ? gt("A paid membership is required. Confirm the account on the approval page.")
                 : funding.data.reason === "stale-billing"
-                  ? "Membership status needs to be refreshed."
-                  : "Membership access is temporarily unavailable."}
+                  ? gt("Membership status needs to be refreshed.")
+                  : gt("Membership access is temporarily unavailable.")}
         </Text>
       ) : null}
       {funding.data?.allowance ? (
         <View className="gap-1">
           <Text className="text-foreground">
-            {funding.data.allowance.remainingInputTokens.toLocaleString()}{" "}
             {funding.data.state === "active" && funding.data.eligible && !funding.error
-              ? "tokens remaining"
-              : "tokens last reported · refresh membership status to confirm"}
+              ? gt(
+                  "{count, plural, one {{tokens} token remaining} other {{tokens} tokens remaining}}",
+                  {
+                    count: funding.data.allowance.remainingInputTokens,
+                    tokens: funding.data.allowance.remainingInputTokens.toLocaleString(),
+                  },
+                )
+              : gt(
+                  "{count, plural, one {{tokens} token last reported} other {{tokens} tokens last reported}} · refresh membership status to confirm",
+                  {
+                    count: funding.data.allowance.remainingInputTokens,
+                    tokens: funding.data.allowance.remainingInputTokens.toLocaleString(),
+                  },
+                )}
           </Text>
           <Text className="text-foreground-muted">
-            One monthly pool shared by Contextual and Decisions.
+            <T>One monthly pool shared by Contextual and Decisions.</T>
           </Text>
           {funding.data.allowance.byFeature.map((usage) => (
             <Text key={usage.featureId} className="text-foreground-muted">
-              {usage.featureId}: {usage.usedInputTokens.toLocaleString()} used ·{" "}
-              {usage.reservedInputTokens.toLocaleString()} reserved
+              {gt("{feature}: {used} used · {reserved} reserved", {
+                feature:
+                  usage.featureId === "decisions"
+                    ? gt("decisions", { $context: "feature name in a token usage line" })
+                    : usage.featureId,
+                used: usage.usedInputTokens.toLocaleString(),
+                reserved: usage.reservedInputTokens.toLocaleString(),
+              })}
             </Text>
           ))}
           {funding.data.state === "active" &&
@@ -864,43 +1069,49 @@ function Funding({
           !funding.error &&
           funding.data.allowance.remainingInputTokens === 0 ? (
             <Text className="text-foreground-muted">
-              Paid evaluation is paused until the shared allowance resets. Eligible local collection
-              and data management remain available.
+              <T>
+                Paid evaluation is paused until the shared allowance resets. Eligible local
+                collection and data management remain available.
+              </T>
             </Text>
           ) : null}
         </View>
       ) : null}
       {funding.data?.remoteRevocationPending ? (
         <Text className="text-foreground-muted">
-          Revoked on this host. Cloud revocation will be retried.
+          <T>Revoked on this host. Cloud revocation will be retried.</T>
         </Text>
       ) : null}
       {canFund ? (
         <>
-          {pending ? (
+          {pending && pendingStateLabel !== null ? (
             <Text className="text-foreground">
-              Request: {pendingState}
-              {payer ? ` · Paying account: ${payer}` : ""}
+              {payer
+                ? gt("Request: {state} · Paying account: {payer}", {
+                    state: pendingStateLabel,
+                    payer,
+                  })
+                : gt("Request: {state}", { state: pendingStateLabel })}
             </Text>
           ) : null}
           {waiting ? (
             <>
               <Button
-                label="Open approval in browser"
+                label={gt("Open approval in browser")}
                 disabled={busy}
                 onPress={() => {
                   void openApproval();
                 }}
               />
               <Button
-                label="Check approval and finish linking"
+                label={gt("Check approval and finish linking")}
                 disabled={busy}
                 onPress={() => {
                   void check();
                 }}
               />
               <Button
-                label="Cancel approval request"
+                label={gt("Cancel approval request")}
                 disabled={busy}
                 onPress={() => {
                   void act("cancel");
@@ -909,7 +1120,9 @@ function Funding({
             </>
           ) : (
             <Button
-              label={funding.data?.state === "active" ? "Change membership" : "Link membership"}
+              label={
+                funding.data?.state === "active" ? gt("Change membership") : gt("Link membership")
+              }
               disabled={busy || !ready || !funding.data}
               onPress={() => {
                 void act("create");
@@ -918,16 +1131,19 @@ function Funding({
           )}
           {funding.data?.state === "active" ? (
             <Button
-              label={`Revoke ${name} access…`}
+              label={gt("Revoke {name} access…", { name })}
               disabled={busy}
               onPress={() =>
                 Dialog.alert(
-                  `Revoke ${name} access?`,
-                  `This stops ${name} from using this membership on this host. Other approved features keep their access; stored data remains available.`,
+                  gt("Revoke {name} access?", { name }),
+                  gt(
+                    "This stops {name} from using this membership on this host. Other approved features keep their access; stored data remains available.",
+                    { name },
+                  ),
                   [
-                    { text: "Keep access", style: "cancel" },
+                    { text: gt("Keep access"), style: "cancel" },
                     {
-                      text: "Revoke access",
+                      text: gt("Revoke access"),
                       style: "destructive",
                       onPress: () => {
                         void act("revoke");
@@ -941,11 +1157,13 @@ function Funding({
         </>
       ) : (
         <Text className="text-foreground-muted">
-          Membership linking requires host relay administration permission. Ask the host
-          administrator to approve this feature.
+          <T>
+            Membership linking requires host relay administration permission. Ask the host
+            administrator to approve this feature.
+          </T>
         </Text>
       )}
-      <Button label="Refresh allowance" disabled={busy} onPress={refresh} />
+      <Button label={gt("Refresh allowance")} disabled={busy} onPress={refresh} />
       <ErrorText message={error ?? funding.error} />
     </View>
   );

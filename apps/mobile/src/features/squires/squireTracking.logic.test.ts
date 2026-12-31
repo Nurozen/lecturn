@@ -2,6 +2,7 @@ import type { SquireEnvironmentState } from "@lecturn/client-runtime/state/squir
 import type { SquireGrantInput } from "@lecturn/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { m } from "../../i18n/messages";
 import {
   squiresWithThreadDecisions,
   squireThreadTracking,
@@ -93,7 +94,7 @@ describe("squireTrackingActions", () => {
       ],
       "lead",
     );
-    expect(squireTrackingActions(environment, thread)).toEqual([
+    expect(squireTrackingActions(environment, thread, m)).toEqual([
       { kind: "track", squireId: "docs", label: "Track with docs" },
       { kind: "untrack", squireId: "release", label: "Stop tracking with Release" },
       { kind: "track", squireId: "stave", label: "Track with Stave" },
@@ -103,18 +104,26 @@ describe("squireTrackingActions", () => {
   it("never offers tracking on a Squire's own threads", () => {
     const environment = state([{ id: "release", name: "Release" }]);
     expect(
-      squireTrackingActions(environment, {
-        ...thread,
-        squire: { squireId: "release", role: "home" },
-      }),
+      squireTrackingActions(
+        environment,
+        {
+          ...thread,
+          squire: { squireId: "release", role: "home" },
+        },
+        m,
+      ),
     ).toEqual([]);
     expect(
-      squireTrackingActions(environment, {
-        ...thread,
-        squire: { squireId: "release", role: "probe" },
-      }),
+      squireTrackingActions(
+        environment,
+        {
+          ...thread,
+          squire: { squireId: "release", role: "probe" },
+        },
+        m,
+      ),
     ).toEqual([]);
-    expect(squireTrackingActions(null, thread)).toEqual([]);
+    expect(squireTrackingActions(null, thread, m)).toEqual([]);
   });
 });
 

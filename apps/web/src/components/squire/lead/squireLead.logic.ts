@@ -8,6 +8,9 @@ import type {
 } from "@lecturn/contracts";
 import { UnknownUnionMember } from "@lecturn/contracts";
 import { squireLeadHello, squireLeadShowsIntro } from "@lecturn/client-runtime/state/squire";
+import { msg } from "gt-react";
+
+import type { MessageResolver } from "../../../i18n/messages";
 
 // Shared with the mobile app; re-exported so the Lead view's callers keep one import.
 export {
@@ -20,7 +23,7 @@ export type SquireProposalPayload = Extract<
   { readonly type: "squire-proposal" }
 >;
 
-/** The request the Lead view's "Ask for more proposals" sends to the Lead. */
+/** The request the Lead view's "Ask for more proposals" sends. English: the Lead reads it. */
 export const SQUIRE_LEAD_MORE_PROPOSALS_TEXT =
   "Propose more Squires for projects you have not covered yet.";
 
@@ -156,12 +159,17 @@ export function squireLeadGreeting(
   name: string,
   phase: Exclude<SquireLeadOnboardingPhase, "hidden">,
   proposalCount: number,
+  resolve: MessageResolver,
 ): string {
-  const who = squireLeadHello(name);
-  if (phase === "intro") return `${who} Here's what Squires can do for you.`;
-  if (phase === "looking") return `${who} I'm looking at your projects…`;
-  const suggestion = proposalCount === 1 ? "this Squire" : "these Squires";
-  return `${who} I looked at your projects and suggest ${suggestion}.`;
+  const hello = squireLeadHello(name, resolve);
+  if (phase === "intro") return `${hello} ${resolve(msg("Here's what Squires can do for you."))}`;
+  if (phase === "looking") return `${hello} ${resolve(msg("I'm looking at your projects…"))}`;
+  return `${hello} ${resolve(
+    msg(
+      "{count, plural, =1 {I looked at your projects and suggest this Squire.} other {I looked at your projects and suggest these Squires.}}",
+      { count: proposalCount },
+    ),
+  )}`;
 }
 
 /**
@@ -186,17 +194,39 @@ type SquireCountEntry = {
  * whole team, so the badge says where its items and the rest come from: "1 raised by Lead · 2
  * by your Squires", naming the Squire when only one has items.
  */
-export function squireLeadBadgeTooltip(block: {
-  readonly lead: SquireCountEntry | null;
-  readonly squires: ReadonlyArray<SquireCountEntry>;
-}): string | null {
+export function squireLeadBadgeTooltip(
+  block: {
+    readonly lead: SquireCountEntry | null;
+    readonly squires: ReadonlyArray<SquireCountEntry>;
+  },
+  resolve: MessageResolver,
+): string | null {
   const own = block.lead?.openDecisionCount ?? 0;
   const raisers = block.squires.filter((entry) => entry.openDecisionCount > 0);
   const others = raisers.reduce((sum, entry) => sum + entry.openDecisionCount, 0);
-  const othersName = (raisers.length === 1 ? raisers[0]?.squire.name : null) ?? "your Squires";
-  const parts = [
-    ...(own > 0 && block.lead !== null ? [`${own} raised by ${block.lead.squire.name}`] : []),
-    ...(others > 0 ? [`${others} ${own > 0 ? "by" : "raised by"} ${othersName}`] : []),
-  ];
-  return parts.length === 0 ? null : parts.join(" · ");
+  const othersName = (raisers.length === 1 ? raisers[0]?.squire.name : null) ?? null;
+  if (own > 0 && block.lead !== null) {
+    const lead = block.lead.squire.name;
+    if (others === 0) return resolve(msg("{count} raised by {name}", { count: own, name: lead }));
+    return othersName === null
+      ? resolve(
+          msg("{count} raised by {name} · {otherCount} by your Squires", {
+            count: own,
+            name: lead,
+            otherCount: others,
+          }),
+        )
+      : resolve(
+          msg("{count} raised by {name} · {otherCount} by {otherName}", {
+            count: own,
+            name: lead,
+            otherCount: others,
+            otherName: othersName,
+          }),
+        );
+  }
+  if (others === 0) return null;
+  return othersName === null
+    ? resolve(msg("{count} raised by your Squires", { count: others }))
+    : resolve(msg("{count} raised by {name}", { count: others, name: othersName }));
 }

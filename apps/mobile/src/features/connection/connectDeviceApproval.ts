@@ -1,4 +1,7 @@
 import type { AuthClientMetadata, AuthPairingLink } from "@lecturn/contracts";
+import { msg } from "gt-react-native";
+
+import { m } from "../../i18n/messages";
 
 export interface ConnectDeviceApprovalPrompt {
   readonly pairingLinkId: string;
@@ -11,7 +14,7 @@ export function describeConnectDevice(device: AuthClientMetadata | undefined): s
   const details = [device?.label, device?.os, device?.browser, device?.ipAddress].filter(
     (value) => value !== undefined && value.length > 0,
   );
-  return details.length > 0 ? [...new Set(details)].join(" · ") : "Unknown device";
+  return details.length > 0 ? [...new Set(details)].join(" · ") : m(msg("Unknown device"));
 }
 
 /** Requests waiting on approval, oldest first. */
@@ -21,7 +24,6 @@ export function connectDeviceApprovalPrompts(input: {
   readonly accountEmail: string | null;
   readonly pairingLinks: ReadonlyArray<AuthPairingLink>;
 }): ReadonlyArray<ConnectDeviceApprovalPrompt> {
-  const signedIn = input.accountEmail ? `, signed in as ${input.accountEmail},` : "";
   const waiting = input.pairingLinks.flatMap((link) =>
     link.connectDeviceRequest !== undefined ? [{ link, ...link.connectDeviceRequest }] : [],
   );
@@ -32,8 +34,31 @@ export function connectDeviceApprovalPrompts(input: {
     )
     .map(({ link, verificationCode, client: device }) => ({
       pairingLinkId: link.id,
-      title: "Approve this device?",
-      message: `${describeConnectDevice(device)}${signedIn} wants to connect to ${input.environmentLabel} through Lecturn Connect. It shows code ${verificationCode}. Approve it only if that code matches.`,
+      title: m(msg("Approve this device?")),
+      message: input.accountEmail
+        ? m(
+            msg(
+              "{device}, signed in as {email}, wants to connect to {environment} through {product}. It shows code {code}. Approve it only if that code matches.",
+              {
+                device: describeConnectDevice(device),
+                email: input.accountEmail,
+                environment: input.environmentLabel,
+                product: "Lecturn Connect",
+                code: verificationCode,
+              },
+            ),
+          )
+        : m(
+            msg(
+              "{device} wants to connect to {environment} through {product}. It shows code {code}. Approve it only if that code matches.",
+              {
+                device: describeConnectDevice(device),
+                environment: input.environmentLabel,
+                product: "Lecturn Connect",
+                code: verificationCode,
+              },
+            ),
+          ),
     }));
 }
 

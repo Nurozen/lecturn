@@ -1,3 +1,5 @@
+import { msg } from "gt-react";
+import type { MessageResolver } from "~/i18n/messages";
 import { activityProjectIcon } from "./activityProjectIcon";
 import { selectMergeHandoffThread } from "@lecturn/client-runtime/state/pullRequestHandoff";
 import { isRepositoryWatchManagerEligible } from "@lecturn/client-runtime/state/repositoryScope";
@@ -29,6 +31,8 @@ import type {
   DesktopActivitySnapshot,
   DesktopActivitySquireResult,
   EnvironmentId,
+  PullRequestWatchAuthorization,
+  PullRequestWatchObservation,
   PullRequestWatchSnapshot,
   SquireCardId,
   SquireCardRow,
@@ -55,7 +59,31 @@ import {
   squireSupersededNote,
   squireUndoOffer,
 } from "@lecturn/client-runtime/state/squire";
+import { REQUIRED_CHECKS_LABELS, WATCH_MANAGER_LABELS } from "./pullRequestWatchLabels";
 import { squireSteerKindLabel } from "../squire/chat/squireCard.logic";
+
+const WATCH_CHECKS_LABELS: Readonly<Record<PullRequestWatchObservation["checksState"], string>> = {
+  passing: msg("checks passing"),
+  failing: msg("checks failing"),
+  pending: msg("checks pending"),
+  none: msg("checks none", { $context: "no CI checks exist" }),
+  unknown: msg("checks unknown"),
+};
+
+/** An authorization the server still acts on, so no agent may be given the merge. */
+const SERVER_MERGE_NOTES: Readonly<
+  Partial<Record<PullRequestWatchAuthorization["status"], string>>
+> = {
+  waiting: msg(
+    "Existing server merge authorization: waiting. Revoke it before handing control to an agent.",
+  ),
+  armed: msg(
+    "Existing server merge authorization: armed. Revoke it before handing control to an agent.",
+  ),
+  blocked: msg(
+    "Existing server merge authorization: blocked. Revoke it before handing control to an agent.",
+  ),
+};
 
 /** Messages of a subscribed V2 detail for one thread, if any. */
 export function threadDetailMessages(
@@ -80,6 +108,7 @@ function hasBackgroundTasks(
 
 export function watchActivityRows(
   values: readonly (readonly [EnvironmentId, PullRequestWatchSnapshot])[],
+  resolve: MessageResolver,
   threads: readonly EnvironmentThreadShell[] = [],
   details: readonly (EnvironmentThread | null)[] = [],
   projects: readonly RepositoryScopeProject[] = [],
@@ -106,9 +135,9 @@ export function watchActivityRows(
             }),
         );
         const recipient = selectMergeHandoffThread(watch, eligible);
-        const legacyAuthorization =
-          watch.authorization !== null &&
-          ["waiting", "armed", "blocked"].includes(watch.authorization.status);
+        const serverMergeNote = watch.authorization
+          ? SERVER_MERGE_NOTES[watch.authorization.status]
+          : undefined;
         return {
           id: JSON.stringify([environmentId, watch.id]),
           environmentId,
@@ -120,8 +149,17 @@ export function watchActivityRows(
             ? { threadId: recipient.id, mergeRecipient: recipient.title.slice(0, 300) }
             : {}),
           title: `${watch.reference.repository} #${watch.reference.number}`,
-          subtitle: watch.observation?.title ?? "Awaiting observation",
-          status: `${watch.error ? "Error · " : ""}${watch.observation?.state === "merged" ? "Merged · " : ""}${watch.managerStatus} · checks ${watch.observation?.checksState ?? "unknown"}`,
+          subtitle: watch.observation?.title ?? resolve(msg("Awaiting observation")),
+          status: [
+            ...(watch.error ? [msg("Error")] : []),
+            ...(watch.observation?.state === "merged"
+              ? [msg("Merged", { $context: "pull request state" })]
+              : []),
+            WATCH_MANAGER_LABELS[watch.managerStatus],
+            WATCH_CHECKS_LABELS[watch.observation?.checksState ?? "unknown"],
+          ]
+            .map((label) => resolve(label))
+            .join(" · "),
           ...(watch.error ? { statusKind: "watch-error" as const } : {}),
           visualState: activityVisualState({
             states: [
@@ -138,16 +176,24 @@ export function watchActivityRows(
             status: check.status,
             ...(check.description ? { description: check.description.slice(0, 500) } : {}),
           })),
-          mergeStatus: legacyAuthorization
-            ? `Existing server merge authorization: ${watch.authorization!.status}. Revoke it before handing control to an agent.`
+          mergeStatus: serverMergeNote
+            ? resolve(serverMergeNote)
             : recipient
-              ? `Send a merge-when-ready instruction to ${recipient.title}.`.slice(0, 1000)
-              : "Choose an associated thread to handle this PR.",
+              ? resolve(
+                  msg("Send a merge-when-ready instruction to {thread}.", {
+                    thread: recipient.title,
+                  }),
+                ).slice(0, 1000)
+              : resolve(msg("Choose an associated thread to handle this PR.")),
           detail: [
             watch.error,
             watch.observation
-              ? `Required checks: ${watch.observation.requiredChecks} · Observed ${new Date(watch.observation.observedAt).toLocaleString()}`
-              : "Not yet observed",
+              ? `${resolve(REQUIRED_CHECKS_LABELS[watch.observation.requiredChecks])} · ${resolve(
+                  msg("Observed {time}", {
+                    time: new Date(watch.observation.observedAt).toLocaleString(),
+                  }),
+                )}`
+              : resolve(msg("Not yet observed")),
             ...eligible
               .filter(
                 (thread) =>
@@ -156,24 +202,28 @@ export function watchActivityRows(
               .slice(0, 3)
               .map((thread) =>
                 thread.id === recipient?.id
-                  ? `Agent thread: ${thread.title}\n${describeThreadActivity(thread, threadDetailMessages(details, environmentId, thread.id))}`
-                  : `Associated thread: ${thread.title}`,
+                  ? `${resolve(msg("Agent thread: {title}", { title: thread.title }))}\n${describeThreadActivity(
+                      thread,
+                      resolve,
+                      threadDetailMessages(details, environmentId, thread.id),
+                    )}`
+                  : resolve(msg("Associated thread: {title}", { title: thread.title })),
               ),
           ]
             .filter(Boolean)
             .join("\n"),
           actions: [
-            { id: "open", label: "Open PR" },
-            { id: "stop-watch", label: "Stop watching" },
+            { id: "open", label: resolve(msg("Open PR")) },
+            { id: "stop-watch", label: resolve(msg("Stop watching")) },
             {
               id: "merge",
-              label: recipient ? "Merge when ready" : "Choose agent",
-              disabled: legacyAuthorization || watch.observation?.state !== "open",
+              label: recipient ? resolve(msg("Merge when ready")) : resolve(msg("Choose agent")),
+              disabled: serverMergeNote !== undefined || watch.observation?.state !== "open",
             },
             ...(watch.authorization
-              ? [{ id: "revoke-merge" as const, label: "Revoke merge" }]
+              ? [{ id: "revoke-merge" as const, label: resolve(msg("Revoke merge")) }]
               : []),
-            ...(recipient ? [{ id: "steer" as const, label: "Steer thread" }] : []),
+            ...(recipient ? [{ id: "steer" as const, label: resolve(msg("Steer thread")) }] : []),
           ],
         };
       }),
@@ -243,6 +293,7 @@ export function threadActivityRows(
   > &
     Partial<Pick<EnvironmentThreadShell, "pendingBackgroundTasks" | "latestUserMessageAt">>)[],
   connected: ReadonlySet<EnvironmentId>,
+  resolve: MessageResolver,
   interactions: Readonly<Record<string, string>> = {},
 ): DesktopActivityRow[] {
   const keyOf = (thread: { environmentId: EnvironmentId; id: EnvironmentThreadShell["id"] }) =>
@@ -291,20 +342,22 @@ export function threadActivityRows(
       recent: recent.has(keyOf(thread)),
       title: thread.title,
       subtitle: thread.modelSelection.model,
-      detail: describeThreadActivity(thread),
-      status: thread.hasPendingApprovals
-        ? "Needs approval"
-        : thread.hasPendingUserInput
-          ? "Needs input"
-          : threadRuntimeStatus(thread) === "failed"
-            ? "Agent error"
-            : isWorkingRuntime(threadRuntimeStatus(thread))
-              ? "Working"
-              : hasBackgroundTasks(thread)
-                ? "Working · background tasks"
-                : isStoppedRuntime(threadRuntimeStatus(thread))
-                  ? "Stopped"
-                  : "Idle",
+      detail: describeThreadActivity(thread, resolve),
+      status: resolve(
+        thread.hasPendingApprovals
+          ? msg("Needs approval")
+          : thread.hasPendingUserInput
+            ? msg("Needs input")
+            : threadRuntimeStatus(thread) === "failed"
+              ? msg("Agent error")
+              : isWorkingRuntime(threadRuntimeStatus(thread))
+                ? msg("Working", { $context: "thread status" })
+                : hasBackgroundTasks(thread)
+                  ? msg("Working · background tasks")
+                  : isStoppedRuntime(threadRuntimeStatus(thread))
+                    ? msg("Stopped", { $context: "agent status" })
+                    : msg("Idle", { $context: "agent status" }),
+      ),
       visualState:
         thread.hasPendingApprovals || thread.hasPendingUserInput
           ? "attention"
@@ -314,8 +367,8 @@ export function threadActivityRows(
               ? "active"
               : "idle",
       actions: [
-        { id: "open", label: "Open thread" },
-        { id: "steer", label: "Steer thread" },
+        { id: "open", label: resolve(msg("Open thread")) },
+        { id: "steer", label: resolve(msg("Steer thread")) },
       ],
     }));
 }
@@ -333,6 +386,7 @@ function isStoppedRuntime(status: ReturnType<typeof threadRuntimeStatus>): boole
 /** Keep IPC publication within the shell's bounds as watch history grows. */
 export function boundedActivitySnapshot(
   rows: readonly DesktopActivityRow[],
+  resolve: MessageResolver,
 ): DesktopActivitySnapshot {
   const visible = rows.slice(0, 200).map((row) => ({
     ...row,
@@ -344,8 +398,17 @@ export function boundedActivitySnapshot(
   return {
     summary:
       visible.length < rows.length
-        ? `${rows.length} activity items · showing ${visible.length}`
-        : `${rows.length} activity ${rows.length === 1 ? "item" : "items"}`,
+        ? resolve(
+            msg(
+              "{count, plural, one {{count} activity item · showing {shown}} other {{count} activity items · showing {shown}}}",
+              { count: rows.length, shown: visible.length },
+            ),
+          )
+        : resolve(
+            msg("{count, plural, one {{count} activity item} other {{count} activity items}}", {
+              count: rows.length,
+            }),
+          ),
     rows: visible,
   };
 }
@@ -389,6 +452,7 @@ export function contextualActivityRows(
   projects: readonly (RepositoryScopeProject &
     Partial<Pick<OrchestrationProjectShell, "title" | "projectIcon">>)[],
   details: readonly (EnvironmentThread | null)[],
+  resolve: MessageResolver,
 ): DesktopActivityRow[] {
   return rows.map((row) => {
     const project = projects.find(
@@ -420,9 +484,9 @@ export function contextualActivityRows(
       ...(project && label ? { projectIcon: activityProjectIcon(label, project.projectIcon) } : {}),
       projectKind: project?.stave ? (project.stave.isSaga ? "saga" : "space") : "project",
       excerpt: (row.statusKind === "action-failed"
-        ? (row.mergeStatus ?? "Action failed")
+        ? (row.mergeStatus ?? resolve(msg("Action failed")))
         : thread
-          ? threadActivityExcerpt(thread, messages)
+          ? threadActivityExcerpt(thread, resolve, messages)
           : row.subtitle
       ).slice(0, 180),
     };
@@ -529,6 +593,7 @@ export function squireActivityRows(
   sources: ReadonlyArray<SquireActivitySource>,
   offers: ReadonlyArray<SquireActivityOffer>,
   now: number,
+  resolve: MessageResolver,
 ): DesktopActivityRow[] {
   const cards = sources.flatMap((source) => {
     const names = {
@@ -552,28 +617,40 @@ export function squireActivityRows(
         card.targetThreadId !== null
           ? source.threadTitle(card.targetThreadId)
           : card.kind === "overlap"
-            ? squireRowTargetName(card, {
-                threadTitle: null,
-                projectTitle:
-                  card.projectId === null ? null : (source.projectTitle?.(card.projectId) ?? null),
-                // One provider per named thread; `relatedSquireIds` counts Squires, not threads.
-                overlapThreads: card.overlapProviders?.length ?? null,
-              })
+            ? squireRowTargetName(
+                card,
+                {
+                  threadTitle: null,
+                  projectTitle:
+                    card.projectId === null
+                      ? null
+                      : (source.projectTitle?.(card.projectId) ?? null),
+                  // One provider per named thread; `relatedSquireIds` counts Squires, not threads.
+                  overlapThreads: card.overlapProviders?.length ?? null,
+                },
+                resolve,
+              )
             : null;
-      const origins = squireCardOrigins(card, source.rules.get(card.squireId) ?? [], names);
+      const origins = squireCardOrigins(
+        card,
+        source.rules.get(card.squireId) ?? [],
+        names,
+        resolve,
+      );
       const caption =
         newer === undefined
-          ? squireCardCaption(card, raiser, formatCaptionTime)
-          : squireSupersededNote(card.kind);
-      const primary = squireRowAction(card);
-      const steer = squireSteerKindLabel(card.steerKind);
+          ? squireCardCaption(card, raiser, formatCaptionTime, resolve)
+          : squireSupersededNote(card.kind, resolve);
+      const primary = squireRowAction(card, resolve);
+      const steer = squireSteerKindLabel(card.steerKind, resolve);
       // The paired hold's Undo: the notch shows it on the `heldOver` line, and resolving it acts
       // on the held card.
-      const heldUndo = newer === undefined ? [] : [{ id: "squire-undo" as const, label: "Undo" }];
+      const heldUndo =
+        newer === undefined ? [] : [{ id: "squire-undo" as const, label: resolve(msg("Undo")) }];
       const heldRule =
         newer === undefined || newer.ruleId === null
           ? undefined
-          : squireCardOrigins(newer, source.rules.get(newer.squireId) ?? [], names)[0];
+          : squireCardOrigins(newer, source.rules.get(newer.squireId) ?? [], names, resolve)[0];
       return [
         {
           id: squireActivityRowId(source.environmentId, card.id),
@@ -604,7 +681,7 @@ export function squireActivityRows(
               : {
                   heldOver: {
                     heldCardId: newer.id,
-                    label: squireHeldLabel(newer.kind),
+                    label: squireHeldLabel(newer.kind, resolve),
                     remainingMs: holdRemaining(held.entry.receivedAt, held.hold.executesInMs, now),
                     ...(heldRule === undefined ? {} : { ruleLabel: heldRule.slice(0, 300) }),
                   },
@@ -612,8 +689,8 @@ export function squireActivityRows(
           },
           status:
             card.status === "held"
-              ? "Held"
-              : `${SQUIRE_KIND_LABEL[card.kind]}${steer === null ? "" : ` · ${steer}`}`,
+              ? resolve(msg("Held", { $context: "Squire card status" }))
+              : `${resolve(SQUIRE_KIND_LABEL[card.kind])}${steer === null ? "" : ` · ${steer}`}`,
           // The notch's hover peek lists a failing check with the other failures.
           ...(card.status !== "held" && card.steerKind === "fix-failing-check"
             ? { visualState: "failed" as const }
@@ -621,8 +698,11 @@ export function squireActivityRows(
           actions:
             card.status === "held"
               ? [
-                  { id: "squire-undo", label: "Undo" },
-                  { id: "squire-open", label: "Open" },
+                  { id: "squire-undo", label: resolve(msg("Undo")) },
+                  {
+                    id: "squire-open",
+                    label: resolve(msg("Open", { $context: "verb, opens a Squire's card" })),
+                  },
                 ]
               : // Every card reads primary, Dismiss, Open to its Squire's view. The notch
                 // cannot answer a question or show overlap evidence, so Answer and Review open
@@ -630,19 +710,25 @@ export function squireActivityRows(
                 primary?.type === "expand"
                 ? [
                     { id: "squire-open", label: primary.label },
-                    { id: "squire-dismiss", label: "Dismiss" },
-                    { id: "squire-open", label: "Open" },
+                    { id: "squire-dismiss", label: resolve(msg("Dismiss")) },
+                    {
+                      id: "squire-open",
+                      label: resolve(msg("Open", { $context: "verb, opens a Squire's card" })),
+                    },
                     ...(card.targetThreadId === null
                       ? []
-                      : [{ id: "open" as const, label: "Open thread" }]),
+                      : [{ id: "open" as const, label: resolve(msg("Open thread")) }]),
                     ...heldUndo,
                   ]
                 : [
                     ...(primary?.type === "accept"
                       ? [{ id: "squire-accept" as const, label: primary.label }]
                       : []),
-                    { id: "squire-dismiss", label: "Dismiss" },
-                    { id: "squire-open", label: "Open" },
+                    { id: "squire-dismiss", label: resolve(msg("Dismiss")) },
+                    {
+                      id: "squire-open",
+                      label: resolve(msg("Open", { $context: "verb, opens a Squire's card" })),
+                    },
                     ...heldUndo,
                   ],
         },
@@ -650,7 +736,7 @@ export function squireActivityRows(
     });
   });
   const offerRows = offers.map((offer): DesktopActivityRow => {
-    const prompt = squireRuleOfferPrompt(offer.offer);
+    const prompt = squireRuleOfferPrompt(offer.offer, resolve);
     const raiser = sources
       .find((source) => source.environmentId === offer.environmentId)
       ?.state.squires.find((entry) => entry.squire.id === offer.card.squireId);
@@ -660,7 +746,7 @@ export function squireActivityRows(
       projectId: offer.projectId ?? raiser?.squire.homeProjectId ?? "",
       title: prompt.action,
       subtitle: offer.squireName,
-      status: "Rule offer",
+      status: resolve(msg("Rule offer")),
       statusKind: "rule-offer",
       squire: {
         squireId: offer.card.squireId,
@@ -671,10 +757,10 @@ export function squireActivityRows(
       },
       actions: prompt.canSave
         ? [
-            { id: "squire-accept", label: "Save rule" },
-            { id: "squire-dismiss", label: "Not now" },
+            { id: "squire-accept", label: resolve(msg("Save rule")) },
+            { id: "squire-dismiss", label: resolve(msg("Not now")) },
           ]
-        : [{ id: "squire-dismiss", label: "OK" }],
+        : [{ id: "squire-dismiss", label: resolve(msg("OK")) }],
     };
   });
   return [...cards, ...offerRows];
@@ -687,12 +773,13 @@ export function squireActivityRows(
 export function squireActivityOverlay(
   rows: ReadonlyArray<DesktopActivityRow>,
   pending: ReadonlySet<string>,
+  resolve: MessageResolver,
 ): DesktopActivityRow[] {
   return rows.map((row) =>
     pending.has(row.id)
       ? {
           ...row,
-          ...activityStatus("pending", "Updating…"),
+          ...activityStatus("pending", resolve(msg("Updating…"))),
           actions: row.actions.map((action) => ({ ...action, disabled: true })),
         }
       : row,
@@ -851,6 +938,7 @@ export async function runSquireActivityAction(
   action: SquireActivityAction,
   target: SquireActivityTarget,
   deps: SquireActivityDeps,
+  resolve: MessageResolver,
 ): Promise<SquireActivityOutcome> {
   const { requestId } = action;
   const failed = (error: string): SquireActivityOutcome => ({
@@ -891,10 +979,10 @@ export async function runSquireActivityAction(
     const ruleOffer = own?.ruleOffer;
     const offers =
       action.kind === "squire-undo"
-        ? squireUndoOffer(ruleOffer) !== null
+        ? squireUndoOffer(ruleOffer, resolve) !== null
         : action.kind === "squire-accept" &&
           target.item !== null &&
-          squireAcceptOffer(target.item, ruleOffer) !== null;
+          squireAcceptOffer(target.item, ruleOffer, resolve) !== null;
     return done({
       offer:
         offers && ruleOffer !== undefined
@@ -911,7 +999,9 @@ export async function runSquireActivityAction(
     });
   } catch (cause) {
     return failed(
-      cause instanceof Error ? cause.message : "The environment could not complete the action.",
+      cause instanceof Error
+        ? cause.message
+        : resolve(msg("The environment could not complete the action.")),
     );
   }
 }

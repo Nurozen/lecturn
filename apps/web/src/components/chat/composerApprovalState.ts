@@ -1,11 +1,16 @@
+import { msg } from "gt-react";
+import type { MessageResolver } from "~/i18n/messages";
 import { hasAppToolApproval } from "@lecturn/client-runtime/state/thread-requests";
 
 import type { PendingApproval } from "../../session-logic";
 
-export const APP_TOOL_APPROVAL_SEND_BLOCK_REASON = "Approve or decline the app tool above to send.";
+export const APP_TOOL_APPROVAL_SEND_BLOCK_REASON = msg(
+  "Approve or decline the app tool above to send.",
+);
 /** The card on top is another approval, so "above" would point at the wrong one. */
-export const QUEUED_APP_TOOL_APPROVAL_SEND_BLOCK_REASON =
-  "Answer this approval and the app tool waiting behind it to send.";
+export const QUEUED_APP_TOOL_APPROVAL_SEND_BLOCK_REASON = msg(
+  "Answer this approval and the app tool waiting behind it to send.",
+);
 
 /**
  * Provider approvals take over the composer; an app tool approval sits above
@@ -23,9 +28,12 @@ export function approvalReplacesComposer(approval: PendingApproval | null): bool
 export function approvalSendBlockReason(
   activeApproval: PendingApproval | null,
   shownApprovals: ReadonlyArray<PendingApproval>,
+  resolve: MessageResolver,
 ): string | null {
-  if (activeApproval?.connectedAppTool) return APP_TOOL_APPROVAL_SEND_BLOCK_REASON;
-  return hasAppToolApproval(shownApprovals) ? QUEUED_APP_TOOL_APPROVAL_SEND_BLOCK_REASON : null;
+  if (activeApproval?.connectedAppTool) return resolve(APP_TOOL_APPROVAL_SEND_BLOCK_REASON);
+  return hasAppToolApproval(shownApprovals)
+    ? resolve(QUEUED_APP_TOOL_APPROVAL_SEND_BLOCK_REASON)
+    : null;
 }
 
 export type AppApprovalPart = "card" | "icon" | "more";

@@ -54,7 +54,6 @@ import { coalesceThreadLiveStream } from "../orchestration-v2/ThreadLiveEventCoa
 import { buildBoundedThreadStreamSnapshot } from "../orchestration-v2/ThreadStream.ts";
 import {
   projectTurnItemForDetail,
-  projectTurnItemForWire,
   threadStreamEventItem,
 } from "../orchestration-v2/WireProjection.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -64,6 +63,7 @@ import {
   guestDomainEvent,
   guestShareView,
   guestThreadModel,
+  guestSubagent,
   guestThreadProjection,
   guestTurnItem,
 } from "./guestView.ts";
@@ -418,7 +418,12 @@ const make = Effect.gen(function* () {
         const path = resolveAttachmentPath({ attachmentsDir, attachment });
         return path === null
           ? Effect.void
-          : fileSystem.remove(path, { force: true }).pipe(Effect.ignore);
+          : fileSystem
+              .remove(path, { force: true })
+              .pipe(
+                Effect.andThen(fileSystem.remove(`${path}.txt`, { force: true })),
+                Effect.ignore,
+              );
       },
       { discard: true },
     );
@@ -498,6 +503,12 @@ const make = Effect.gen(function* () {
     });
   });
 
+  const endsShareFor = (shareId: GuestShareId) => (event: OrchestrationV2DomainEvent) => {
+    if (event.type === "thread.archived" || event.type === "thread.deleted") return true;
+    const updated = threadOf(event);
+    return updated !== null && updated.guestShare?.id !== shareId;
+  };
+
   /** Completes once the session no longer opens its share, so open reads end with it. */
   const untilRevoked = (session: string) =>
     authorize(session, "session").pipe(
@@ -568,11 +579,7 @@ const make = Effect.gen(function* () {
     if (initialView === null) return yield* inactive;
 
     const ended: GuestStreamEvent = { type: "ended" };
-    const endsShare = (event: OrchestrationV2DomainEvent) => {
-      if (event.type === "thread.archived" || event.type === "thread.deleted") return true;
-      const updated = threadOf(event);
-      return updated !== null && updated.guestShare?.id !== share.id;
-    };
+    const endsShare = endsShareFor(share.id);
     const live = orchestrator
       .streamStoredEventsFrom({ threadId: thread.id, afterSequence: snapshot.snapshotSequence })
       .pipe(
@@ -664,19 +671,28 @@ const make = Effect.gen(function* () {
     session: string,
     itemId: string,
   ) {
-    const { thread } = yield* authorize(session, "session");
-    const item = yield* orchestrator
-      .getTurnItem({ threadId: thread.id, itemId: TurnItemId.make(itemId) })
-      .pipe(Effect.mapError(() => unavailable));
+    const { thread, share } = yield* authorize(session, "session");
+    const id = TurnItemId.make(itemId);
+    const item =
+      (yield* orchestrator
+        .getTurnItem({ threadId: thread.id, itemId: id })
+        .pipe(Effect.mapError(() => unavailable))) ??
+      // A fork shows its source's earlier items, which stay in the source thread.
+      (thread.forkedFrom === null
+        ? null
+        : yield* orchestrator.getTimelinePage(thread.id, { itemId: id, limit: 1 }).pipe(
+            Effect.map((page) => page.items[0]?.item ?? null),
+            Effect.mapError(() => unavailable),
+          ));
     const shared = item === null ? null : guestTurnItem(item, thread.id);
-    return shared === null ? yield* unavailable : { thread, item: shared };
+    return shared === null ? yield* unavailable : { thread, share, item: shared };
   });
 
   const render = Effect.fn("GuestShareService.render")(function* (session: string, itemId: string) {
-    const { thread, item } = yield* threadItem(session, itemId);
+    const { item } = yield* threadItem(session, itemId);
     if (item.type !== "dynamic_tool") return yield* unavailable;
     const reference = htmlRenderFromToolItem(item);
-    const [attachmentId] = threadHtmlRenderAttachmentIds(thread.id, [item]);
+    const [attachmentId] = threadHtmlRenderAttachmentIds(item.threadId, [item]);
     const path =
       attachmentId === undefined
         ? null
@@ -687,10 +703,7 @@ const make = Effect.gen(function* () {
 
   const item = Effect.fn("GuestShareService.item")(function* (session: string, itemId: string) {
     const { item } = yield* threadItem(session, itemId);
-    return {
-      item:
-        item.type === "file_change" ? projectTurnItemForWire(item) : projectTurnItemForDetail(item),
-    };
+    return { item: projectTurnItemForDetail(item) };
   });
 
   const history = Effect.fn("GuestShareService.history")(function* (
@@ -710,19 +723,40 @@ const make = Effect.gen(function* () {
       share.id,
       items.map((row) => row.item),
     );
-    return { ...page, items };
+    return {
+      ...page,
+      items,
+      ...(page.subagents && { subagents: page.subagents.map(guestSubagent) }),
+    };
   });
 
   const commandOutput = Effect.fn("GuestShareService.commandOutput")(function* (
     session: string,
     itemId: string,
   ) {
-    const { thread, item } = yield* threadItem(session, itemId);
+    const { thread, share, item } = yield* threadItem(session, itemId);
     if (item.type !== "command_execution") return yield* unavailable;
-    return commandOutputs.subscribe({ threadId: thread.id, itemId: item.id }).pipe(
+    const afterSequence = yield* orchestrator
+      .getThreadEventSequence(thread.id)
+      .pipe(Effect.mapError(() => unavailable));
+    // A share that ends before the cursor is read fails this check; one that ends after it ends
+    // `shareEnded`.
+    yield* authorize(session, "session");
+    const endsShare = endsShareFor(share.id);
+    const shareEnded = orchestrator
+      .streamStoredEventsFrom({ threadId: thread.id, afterSequence })
+      .pipe(
+        Stream.filter((stored) => endsShare(stored.event)),
+        Stream.runHead,
+        Effect.ignore,
+      );
+    const untilExpiry = Effect.sleep(
+      Math.max(0, Date.parse(share.expiresAt) - DateTime.toEpochMillis(yield* DateTime.now)),
+    );
+    return commandOutputs.subscribe({ threadId: item.threadId, itemId: item.id }).pipe(
       // A lost hub stream ends the output; the row reloads it when reopened.
       Stream.catchCause(() => Stream.empty),
-      Stream.interruptWhen(untilRevoked(session)),
+      Stream.interruptWhen(Effect.raceAll([shareEnded, untilExpiry, untilRevoked(session)])),
     );
   });
 

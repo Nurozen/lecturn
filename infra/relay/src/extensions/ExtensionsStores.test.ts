@@ -54,7 +54,7 @@ const database = Layer.unwrap(
           if (!/^\d+_/.test(entry)) continue;
           yield* migrate(sql, yield* fs.readFileString(`${migrations}${entry}/migration.sql`));
         }
-        return { $client: sql } as RelayDb["Service"];
+        return { $client: sql } as unknown as RelayDb["Service"];
       }),
     ).pipe(
       Layer.provide(PgClient.layer({ url: Redacted.make(scopedUrl.toString()) })),

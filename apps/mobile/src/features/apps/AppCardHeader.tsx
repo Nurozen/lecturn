@@ -1,3 +1,4 @@
+import { useGT, useMessages } from "gt-react-native";
 import { Image } from "expo-image";
 import { Pressable, View } from "react-native";
 
@@ -62,9 +63,15 @@ export function AppCardHeader(props: {
   readonly onOpenDetails: () => void;
   readonly onNewThread: (() => void) | null;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { accent, dark } = useGlassPalette();
   const { card, collapsed } = props.item;
-  const status = card.primary === null ? null : appStatusPresentation(card.primary.app);
+  const working =
+    card.workingCount > 0
+      ? gt("{count, plural, other {{count} working}}", { count: card.workingCount })
+      : null;
+  const status = card.primary === null ? null : appStatusPresentation(card.primary.app, m);
 
   return (
     <View
@@ -77,14 +84,8 @@ export function AppCardHeader(props: {
     >
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={[
-          card.name,
-          status?.label,
-          card.workingCount > 0 ? `${card.workingCount} working` : null,
-        ]
-          .filter(Boolean)
-          .join(", ")}
-        accessibilityHint="Shows the app's status and access."
+        accessibilityLabel={[card.name, status?.label, working].filter(Boolean).join(", ")}
+        accessibilityHint={gt("Shows the app's status and access.")}
         onPress={props.onOpenDetails}
         className="min-w-0 flex-1 flex-row items-center gap-2.5"
         style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
@@ -108,7 +109,7 @@ export function AppCardHeader(props: {
           <AppText className="font-lecturn-medium text-lg text-foreground" numberOfLines={1}>
             {card.name}
           </AppText>
-          {status !== null || card.workingCount > 0 ? (
+          {status !== null || working !== null ? (
             <View className="flex-row flex-wrap items-center gap-x-2 gap-y-1">
               {status !== null ? (
                 <View className="flex-row items-center gap-1.5">
@@ -120,7 +121,7 @@ export function AppCardHeader(props: {
                   </AppText>
                 </View>
               ) : null}
-              {card.workingCount > 0 ? (
+              {working !== null ? (
                 <View
                   className="flex-row items-center gap-1.5 rounded-full px-2.5 py-0.5"
                   style={{
@@ -131,7 +132,7 @@ export function AppCardHeader(props: {
                 >
                   <View className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: accent }} />
                   <AppText className="text-xs font-lecturn-medium text-foreground">
-                    {card.workingCount} working
+                    {working}
                   </AppText>
                 </View>
               ) : null}
@@ -142,7 +143,11 @@ export function AppCardHeader(props: {
       <View className="flex-row items-center gap-1">
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={collapsed ? `Show ${card.name} threads` : `Hide ${card.name} threads`}
+          accessibilityLabel={
+            collapsed
+              ? gt("Show {name} threads", { name: card.name })
+              : gt("Hide {name} threads", { name: card.name })
+          }
           accessibilityState={{ expanded: !collapsed }}
           hitSlop={CHEVRON_HIT_SLOP}
           onPress={props.onToggle}
@@ -154,7 +159,7 @@ export function AppCardHeader(props: {
         <View className="h-8 w-px bg-border" />
         <HeaderAction
           icon="plus"
-          label={`New ${card.name} thread`}
+          label={gt("New {name} thread", { name: card.name })}
           disabled={props.onNewThread === null}
           onPress={() => props.onNewThread?.()}
         />

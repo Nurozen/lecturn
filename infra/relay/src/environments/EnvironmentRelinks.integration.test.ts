@@ -162,6 +162,42 @@ describe.skipIf(!url)("PostgreSQL relink ownership", () => {
       ).toEqual([]);
     }).pipe(Effect.ensuring(f.cleanup), Effect.provide(f.services));
   });
+  it.effect("saving the new owner's link after displacing releases the previous owner", () => {
+    const f = fixture();
+    return Effect.gen(function* () {
+      const relinks = yield* EnvironmentRelinks;
+      const links = yield* EnvironmentLinks;
+      yield* f.insert(f.users[0]!, "2026-01-01T00:00:00.000Z");
+      yield* relinks.withLinkLock(
+        f.environmentId,
+        Effect.gen(function* () {
+          yield* relinks.displace({ userId: f.users[1]!, environmentId: f.environmentId });
+          yield* links.upsert({
+            userId: f.users[1]!,
+            request: {
+              notificationsEnabled: true,
+              liveActivitiesEnabled: true,
+              managedTunnelsEnabled: false,
+            },
+            proof: {
+              environmentId: f.environmentId,
+              environmentPublicKey: "shared-key",
+              descriptor: { label: "fixture" },
+            },
+            endpoint: {
+              httpBaseUrl: "https://example.test",
+              wsBaseUrl: "wss://example.test",
+              providerKind: "manual",
+            },
+          } as unknown as Parameters<typeof links.upsert>[0]);
+        }),
+      );
+      expect(yield* links.listForUser({ userId: f.users[0]! })).toEqual([]);
+      expect(yield* links.listForUser({ userId: f.users[1]! })).toHaveLength(1);
+      expect(f.events).toEqual(["credential", "endpoint", "team"]);
+      expect(f.decisionRevocations).toEqual([f.environmentId]);
+    }).pipe(Effect.ensuring(f.cleanup), Effect.provide(f.services));
+  });
   it.effect("concurrent relinks commit only one live owner", () => {
     const f = fixture();
     return Effect.gen(function* () {

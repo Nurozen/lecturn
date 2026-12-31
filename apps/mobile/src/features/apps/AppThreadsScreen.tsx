@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { AppId, EnvironmentId } from "@lecturn/contracts";
 import { LegendList } from "@legendapp/list/react-native";
+import { msg, useGT, useMessages } from "gt-react-native";
 import { useEffect, useState, type ReactElement } from "react";
 import { View, type ScrollViewProps } from "react-native";
 
@@ -44,7 +45,13 @@ import {
 // Whole points keep the connector, drawn at its middle, on the pixel grid.
 const SECTION_LABEL_HEIGHT = 32;
 
+const SECTION_LABELS: Readonly<Record<AppSectionLabel, string>> = {
+  Pinned: msg("Pinned", { $context: "thread list section" }),
+  Active: msg("Active", { $context: "thread list section" }),
+};
+
 function AppThreadSectionLabel(props: { readonly label: AppSectionLabel }) {
+  const m = useMessages();
   return (
     <View className="justify-center px-[14px]" style={{ height: SECTION_LABEL_HEIGHT }}>
       <AppText
@@ -52,7 +59,7 @@ function AppThreadSectionLabel(props: { readonly label: AppSectionLabel }) {
         className="text-sm text-foreground-secondary"
         numberOfLines={1}
       >
-        {props.label}
+        {m(SECTION_LABELS[props.label])}
       </AppText>
     </View>
   );
@@ -81,6 +88,8 @@ export function AppsTree(props: {
   readonly contentTopInset?: number;
   readonly onScrollOffset?: (offset: number) => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environments } = useEnvironments();
   const statuses = useAppStatusesByEnvironment(environments);
   const projects = useAppProjects();
@@ -95,13 +104,16 @@ export function AppsTree(props: {
     () => new Map(),
   );
   const now = useMinuteClock();
-  const items = buildAppsTabItems({
-    cards,
-    displayStates,
-    searchQuery: props.searchQuery,
-    now,
-    environmentLabels,
-  });
+  const items = buildAppsTabItems(
+    {
+      cards,
+      displayStates,
+      searchQuery: props.searchQuery,
+      now,
+      environmentLabels,
+    },
+    m,
+  );
   const guides = buildSidebarHierarchy(items);
   const frames = appCardFrames(items);
   const { providersByEnvironmentId } = useAtomValue(threadListEnvironmentsAtom);
@@ -259,11 +271,11 @@ export function AppsTree(props: {
         ListEmptyComponent={
           <View className="px-8 py-12">
             <EmptyState
-              title={props.searchQuery.trim() ? "No results" : "No connected apps"}
+              title={props.searchQuery.trim() ? gt("No results") : gt("No connected apps")}
               detail={
                 props.searchQuery.trim()
-                  ? "No app or app thread matches your search."
-                  : "Apps you connect to this environment appear here with their threads."
+                  ? gt("No app or app thread matches your search.")
+                  : gt("Apps you connect to this environment appear here with their threads.")
               }
               variant="plain"
             />

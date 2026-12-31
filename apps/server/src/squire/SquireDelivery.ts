@@ -23,6 +23,7 @@ import {
   renderSquireEventBatchShown,
   squireMergeableFromSnapshot,
 } from "@lecturn/contracts";
+import { cutText } from "@lecturn/shared/String";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -304,7 +305,7 @@ const HANDOFF_BODY_CHARS = 120;
 // A space's or saga's projects in the header; the rest are counted.
 const CONTAINER_MEMBERS_SHOWN = 6;
 const cutLine = (value: string, max: number) =>
-  value.length <= max ? value : `${value.slice(0, max - 1).trimEnd()}…`;
+  value.length <= max ? value : `${cutText(value, max - 1).trimEnd()}…`;
 
 const make = Effect.gen(function* () {
   const repository = yield* SquireRepository;

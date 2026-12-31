@@ -15,7 +15,11 @@ import { createElement } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { render } from "../../../test/render";
-import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
+import {
+  DraftId,
+  hydrateImagesFromPersisted,
+  useComposerDraftStore,
+} from "../../composerDraftStore";
 import { LAST_USED_PROJECT_STORAGE_KEY, useHandleNewThread } from "../../hooks/useHandleNewThread";
 import * as imageCompression from "../../lib/imageCompression";
 import {
@@ -159,6 +163,9 @@ describe("open question delivery", () => {
       expect(store.getComposerDraft(first)?.images.map(({ id }) => id)).toEqual([capture.id]);
       expect(store.getComposerDraft(threadRef)?.images ?? []).toHaveLength(0);
       expect(acknowledgeSnapShot).toHaveBeenCalledExactlyOnceWith(capture.id);
+      const repeat = hydrateImagesFromPersisted([{ ...capture, id: "repeat" }]);
+      expect(store.addImages(first, repeat)).toEqual([]);
+      expect(store.getComposerDraft(first)?.images.map(({ id }) => id)).toEqual([capture.id]);
     } finally {
       untrack();
     }

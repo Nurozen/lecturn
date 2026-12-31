@@ -1,3 +1,5 @@
+import { msg } from "gt-react";
+import { m } from "~/i18n/messages";
 import type { EnvironmentThreadShell, ThreadStructure } from "@lecturn/client-runtime/state/shell";
 import type { ComposerThreadTarget } from "../../composerDraftStore";
 import type { ComposerHandleRef } from "../../composerHandleContext";
@@ -12,7 +14,7 @@ import {
   type RunId,
 } from "@lecturn/contracts";
 import { scopeThreadRef } from "@lecturn/client-runtime/environment";
-import { resolveRevertTargetCheckpoint } from "@lecturn/client-runtime/state/thread-checkpoints";
+import { rewindFileRestore } from "@lecturn/client-runtime/state/thread-repositories";
 import type { ThreadForkPoint } from "@lecturn/client-runtime/state/thread-fork-points";
 import { useState } from "react";
 import { readLocalApi } from "../../localApi";
@@ -23,6 +25,8 @@ import { threadEnvironment } from "../../state/threads";
 import { readThreadShell } from "../../state/entities";
 import { useForkThread } from "../../hooks/useForkThread";
 import { assetEnvironment } from "../../state/assets";
+import { filesystemEnvironment } from "../../state/filesystem";
+import { useEnvironmentQuery } from "../../state/query";
 import { readEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
@@ -35,6 +39,8 @@ export interface PendingRevert {
   readonly turnCount: number;
   readonly messageId: MessageId;
   readonly routeThreadKey: string;
+  /** Files are reverted only once the server has named what that deletes. */
+  readonly preview: "loading" | "ready" | "failed";
   /** Untracked files "Revert files too" would permanently delete. */
   readonly removedPaths: ReadonlyArray<string>;
   readonly keptPaths?: ReadonlyArray<string> | undefined;
@@ -111,11 +117,27 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     setPendingRevert(null);
   }
   const revertFilesAvailable = canRevertThreadFiles(activeThread);
+  const pendingCheckpoint =
+    pendingRevert === null
+      ? undefined
+      : findRevertCheckpoint(serverProjection, pendingRevert.turnCount);
+  const taskFolderPath = activeThread?.worktreePath ?? null;
+  // Only a missing snapshot depends on the task folder: its repositories may still restore.
+  const taskFolderQuery = useEnvironmentQuery(
+    pendingCheckpoint?.status === "missing" && taskFolderPath !== null
+      ? filesystemEnvironment.taskFolder({ environmentId, input: { worktreePath: taskFolderPath } })
+      : null,
+  );
   // Chat can rewind to a checkpoint whose files were never saved; files cannot.
-  const revertCheckpointReady =
-    pendingRevert !== null &&
-    findRevertCheckpoint(serverProjection?.checkpoints ?? [], pendingRevert.turnCount)?.status ===
-      "ready";
+  const revertFileRestore =
+    serverProjection === null || !revertFilesAvailable
+      ? null
+      : rewindFileRestore({
+          projection: serverProjection,
+          checkpoint: pendingCheckpoint,
+          taskFolder: taskFolderQuery.data?.taskFolder,
+        });
+  const canRevertFiles = revertFileRestore !== null && pendingRevert?.preview === "ready";
 
   const onRevertToTurnCount = async (
     turnCount: number,
@@ -136,60 +158,71 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     if (!supportsConversationRollback) {
       setThreadError(
         activeThread.id,
-        "This provider does not support reverting conversation history. Start a new thread instead.",
+        m(
+          msg(
+            "This provider does not support reverting conversation history. Start a new thread instead.",
+          ),
+        ),
       );
       return;
     }
     if (activeEnvironmentUnavailable && activeEnvironmentUnavailableLabel) {
       setThreadError(
         activeThread.id,
-        `Reconnect ${activeEnvironmentUnavailableLabel} before reverting checkpoints.`,
+        m(
+          msg("Reconnect {environment} before reverting checkpoints.", {
+            environment: activeEnvironmentUnavailableLabel,
+          }),
+        ),
       );
       return;
     }
     if (phase === "running" || isSendBusy) {
-      setThreadError(activeThread.id, "Interrupt the current turn before reverting checkpoints.");
+      setThreadError(
+        activeThread.id,
+        m(msg("Interrupt the current turn before reverting checkpoints.")),
+      );
       return;
     }
     if (restoreFiles === undefined) {
+      // Reverting files runs `git clean`, permanently deleting untracked files the checkpoint
+      // cannot restore, so they must be named before "Revert files too". The server answers for
+      // every folder the rollback restores, also when the thread's own snapshot is missing.
+      const checkpoint = findRevertCheckpoint(serverProjection, turnCount);
       setPendingRevert({
         turnCount,
         messageId,
         routeThreadKey,
+        preview: checkpoint === undefined ? "failed" : "loading",
         removedPaths: [],
         removedTruncated: false,
       });
-      // Reverting files runs `git clean`, permanently deleting untracked files the checkpoint
-      // cannot restore, so they must be named before "Revert files too". The preview targets
-      // the checkpoint the rollback restores (turn count 0 is the pre-run baseline).
-      const targetCheckpoint =
-        serverProjection === null
-          ? undefined
-          : resolveRevertTargetCheckpoint(serverProjection.checkpoints, turnCount);
-      if (!targetCheckpoint) return;
-      void previewCheckpointRevert({
+      if (checkpoint === undefined) return;
+      const preview = await previewCheckpointRevert({
         environmentId,
         input: {
           threadId: activeThread.id,
-          scopeId: targetCheckpoint.scopeId,
-          checkpointId: targetCheckpoint.id,
+          scopeId: checkpoint.scopeId,
+          checkpointId: checkpoint.id,
         },
-      }).then((preview) => {
-        if (preview._tag !== "Success") return;
-        setPendingRevert((current) =>
-          current !== null &&
-          current.turnCount === turnCount &&
-          current.messageId === messageId &&
-          current.routeThreadKey === routeThreadKey
-            ? {
-                ...current,
-                removedPaths: preview.value.removedPaths,
-                keptPaths: preview.value.keptPaths,
-                removedTruncated: preview.value.truncated,
-              }
-            : current,
-        );
       });
+      const answer =
+        preview._tag === "Success"
+          ? {
+              preview: "ready" as const,
+              removedPaths: preview.value.removedPaths,
+              keptPaths: preview.value.keptPaths,
+              removedTruncated: preview.value.truncated,
+            }
+          : { preview: "failed" as const };
+      setPendingRevert((current) =>
+        current !== null &&
+        current.turnCount === turnCount &&
+        current.messageId === messageId &&
+        current.routeThreadKey === routeThreadKey
+          ? { ...current, ...answer }
+          : current,
+      );
       return;
     }
 
@@ -205,7 +238,7 @@ export function useTimelineRewind(input: TimelineRewindInput) {
       turnCount,
       restoreFiles,
       // Keep the live checkpoint identity when command context refetches a bounded window.
-      checkpoint: findRevertCheckpoint(serverProjection?.checkpoints ?? [], turnCount),
+      checkpoint: findRevertCheckpoint(serverProjection, turnCount),
       draftTarget: composerDraftTarget,
       composerHasPendingAttachments: composerRef.current?.hasPendingAttachments() === true,
       createAssetUrl: createAttachmentAssetUrl,
@@ -287,7 +320,8 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     pendingRevert,
     setPendingRevert,
     revertFilesAvailable,
-    revertCheckpointReady,
+    revertFileRestore,
+    canRevertFiles,
     onRevertToTurnCount,
     onForkFromMessageStable,
     onForkFromRunStable,

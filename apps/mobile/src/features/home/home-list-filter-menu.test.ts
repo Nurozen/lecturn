@@ -1,9 +1,11 @@
 import { EnvironmentId } from "@lecturn/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import type { WorkspaceEnvironment } from "../../state/workspaceModel";
 import {
   buildEnvironmentFilterActions,
   buildHomeListFilterMenuItems,
+  homeListFilterEnvironments,
 } from "./home-list-filter-menu";
 
 it("groups matching environment names under their owning account and keeps attention visible", () => {
@@ -106,4 +108,34 @@ describe("buildEnvironmentFilterActions", () => {
       },
     ]);
   });
+});
+
+function environment(
+  environmentId: string,
+  environmentLabel: string,
+  isEnabled: boolean,
+): WorkspaceEnvironment {
+  return {
+    environmentId: EnvironmentId.make(environmentId),
+    environmentLabel,
+    displayUrl: "",
+    isRelayManaged: false,
+    isEnabled,
+    connectionState: isEnabled ? "connected" : "available",
+    connectionError: null,
+    connectionErrorTraceId: null,
+  };
+}
+
+it("offers only switched-on environments, sorted by label", () => {
+  expect(
+    homeListFilterEnvironments([
+      environment("env-studio", "Studio", true),
+      environment("env-laptop", "Laptop", false),
+      environment("env-desk", "Desk", true),
+    ]),
+  ).toEqual([
+    { environmentId: "env-desk", label: "Desk", connectionState: "connected" },
+    { environmentId: "env-studio", label: "Studio", connectionState: "connected" },
+  ]);
 });

@@ -95,6 +95,34 @@ describe("managed gateway access boundary", () => {
     expect(headers.get("x-lecturn-gateway-origin")).toBe(environment.originHostname);
   });
 
+  it("never carries a preview tunnel, however its path is written", async () => {
+    const upstream = vi.fn<typeof fetch>(async () => new Response("ok"));
+    const { gateway } = fixture(snapshot(), upstream);
+    await gateway.ready;
+    for (const path of [
+      "/api/preview/tunnel?port=3000",
+      "/api/preview/tunnel/?port=3000",
+      "//api//preview/tunnel?port=3000",
+      "/api/preview/%74unnel?port=3000",
+      "/api%2Fpreview%2Ftunnel?port=3000",
+      "/api/x/../preview/tunnel?port=3000",
+      "/API/Preview/Tunnel?port=3000",
+    ]) {
+      const response = await gateway.fetch(
+        new Request(`https://${environment.publicHostname}${path}`, {
+          headers: { upgrade: "websocket" },
+        }),
+      );
+      expect(response.status, path).toBe(403);
+      expect(response.headers.get("x-lecturn-tunnel-disabled"), path).toBe("1");
+    }
+    expect(upstream).not.toHaveBeenCalled();
+    await gateway.fetch(
+      new Request(`https://${environment.publicHostname}/api/preview/automation?tunnel=1`),
+    );
+    expect(upstream).toHaveBeenCalledOnce();
+  });
+
   it("invokes the upstream fetch with the global receiver required by Cloudflare native fetch", async () => {
     const upstream: typeof fetch = async function (this: unknown) {
       if (this !== globalThis) throw new TypeError("Illegal invocation");

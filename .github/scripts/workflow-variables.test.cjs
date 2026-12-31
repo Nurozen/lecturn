@@ -13,10 +13,6 @@ const EXACT_VERSION = /^\d+\.\d+\.\d+$/;
 
 // Workflows whose top-level `permissions` may include a write scope, with the reason.
 const WORKFLOW_WRITES = {
-  "deploy-relay.yml": ["statuses"], // Its only job reports the deploy as a commit status.
-  "issue-labels.yml": ["issues"], // Its only job creates and updates the managed labels.
-  "pr-vouch.yml": ["issues", "pull-requests"], // Its `label` job manages labels on pull requests.
-  "thread-transfer-report.yml": ["pull-requests"], // Its only job comments on pull requests.
   "upstream-mirror-sync.yml": ["contents"], // Its only job pushes the mirror branch.
 };
 

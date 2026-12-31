@@ -3,6 +3,7 @@ import {
   type EnvironmentId,
   resolveEnvironmentMachineKind,
 } from "@lecturn/contracts";
+import { useGT, useMessages } from "gt-react";
 
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
 import { useClientSettings } from "../hooks/useSettings";
@@ -19,6 +20,7 @@ import { useListedProjects } from "./stave/useListedProjects";
 // source. Taking the source as an argument instead leaves the helper hook-free, and the
 // compiler then treats it as a plain function and caches nothing.
 export function useEnvironmentLookups() {
+  const gt = useGT();
   const { environments } = useEnvironments();
   const environmentLabelById = new Map(
     environments.map((environment) => [environment.environmentId, environment.label] as const),
@@ -31,7 +33,11 @@ export function useEnvironmentLookups() {
         environment.environmentId,
         {
           kind: isLocal ? "local" : "remote",
-          label: isPrimary ? "Local" : isLocal ? `${environment.label} (Local)` : environment.label,
+          label: isPrimary
+            ? gt("Local", { $context: "machine location" })
+            : isLocal
+              ? gt("{label} (Local)", { label: environment.label })
+              : environment.label,
           machine: resolveEnvironmentMachineKind(environment.serverConfig),
         },
       ] as const;
@@ -56,6 +62,7 @@ export const selectCommandPaletteClientSettings = (settings: ClientSettings) => 
 });
 
 export function useSortedProjectGroups(environmentLabelById: ReadonlyMap<EnvironmentId, string>) {
+  const resolveMessage = useMessages();
   // Pickers leave out archived Stave spaces; they come back through New project → Stave.
   const { projects } = useListedProjects();
   const sidebarSegmentation = useSidebarSegmentation();
@@ -79,6 +86,7 @@ export function useSortedProjectGroups(environmentLabelById: ReadonlyMap<Environ
   const unsortedProjectGroups = namedSnapshotsPerAccount(
     sidebarSegmentation,
     buildSidebarProjectSnapshots,
+    resolveMessage,
   )({
     projects: clientSettings.sidebarProjectSortOrder === "manual" ? orderedProjects : projects,
     settings: projectGroupingSettings,

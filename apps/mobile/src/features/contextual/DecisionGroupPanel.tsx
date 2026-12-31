@@ -1,3 +1,4 @@
+import { T, useGT, useMessages } from "gt-react-native";
 import { threadDecisionEnvironment } from "../../state/thread-decisions";
 import {
   DecisionEvidenceId,
@@ -14,6 +15,12 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { randomHex } from "../../lib/uuid";
 import { ContextualButton as Button } from "./ContextualControls";
+import {
+  DECISION_ATTRIBUTION_LABELS,
+  DECISION_LIFECYCLE_LABELS,
+  DECISION_REVIEW_STATE_LABELS,
+  MESSAGE_ROLE_LABELS,
+} from "./contextualLabels";
 import { useOpenThreadOverPage } from "../layout/workspace/useOpenThreadOverPage";
 
 export function DecisionGroupPanel({
@@ -27,6 +34,8 @@ export function DecisionGroupPanel({
   canOperate: boolean;
   onChanged: () => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const openThread = useOpenThreadOverPage();
   const [source, setSource] = useState<{ decisionId: DecisionId; evidenceId: string } | null>(null);
   const [expanded, setExpanded] = useState(false);
@@ -52,7 +61,21 @@ export function DecisionGroupPanel({
   return (
     <View className="gap-2 border-t border-border pt-3">
       <Button
-        label={`${expanded ? "Hide" : "Inspect"} ${consolidation.occurrenceCount} consolidated occurrences`}
+        label={
+          expanded
+            ? gt(
+                "{count, plural, one {Hide {count} consolidated occurrence} other {Hide {count} consolidated occurrences}}",
+                {
+                  count: consolidation.occurrenceCount,
+                },
+              )
+            : gt(
+                "{count, plural, one {Inspect {count} consolidated occurrence} other {Inspect {count} consolidated occurrences}}",
+                {
+                  count: consolidation.occurrenceCount,
+                },
+              )
+        }
         onPress={() => setExpanded(!expanded)}
       />
       {error || group.error ? (
@@ -63,16 +86,23 @@ export function DecisionGroupPanel({
       {expanded ? (
         <>
           <Text className="text-foreground-muted">
-            Each occurrence retains its own author attribution, review state, edits and source
-            evidence.
+            <T>
+              Each occurrence retains its own author attribution, review state, edits and source
+              evidence.
+            </T>
           </Text>
           {group.data?.occurrences.map((occurrence) => (
             <View key={occurrence.decisionId} className="gap-2 rounded-lg border border-border p-3">
               <Text className="font-lecturn-bold text-foreground">{occurrence.title}</Text>
               <Text className="text-foreground-muted">
-                {occurrence.attribution.replaceAll("-", " ")} · {occurrence.reviewState} ·{" "}
-                {occurrence.lifecycle}
-                {occurrence.userEdited ? " · edited" : ""}
+                {[
+                  m(DECISION_ATTRIBUTION_LABELS[occurrence.attribution]),
+                  m(DECISION_REVIEW_STATE_LABELS[occurrence.reviewState]),
+                  m(DECISION_LIFECYCLE_LABELS[occurrence.lifecycle]),
+                  ...(occurrence.userEdited
+                    ? [gt("edited", { $context: "the user edited a saved decision" })]
+                    : []),
+                ].join(" · ")}
               </Text>
               <Text selectable className="text-foreground">
                 {occurrence.body}
@@ -84,17 +114,17 @@ export function DecisionGroupPanel({
               ) : null}
               {occurrence.comment ? (
                 <Text selectable className="text-foreground">
-                  Comment: {occurrence.comment}
+                  {gt("Comment: {comment}", { comment: occurrence.comment })}
                 </Text>
               ) : null}
               <Button
-                label="Open occurrence conversation"
+                label={gt("Open occurrence conversation")}
                 onPress={() => openThread({ environmentId, threadId: occurrence.threadId })}
               />
               {occurrence.evidenceIds.map((evidenceId, index) => (
                 <Button
                   key={evidenceId}
-                  label={`Inspect supporting exchange ${index + 1}`}
+                  label={gt("Inspect supporting exchange {number}", { number: index + 1 })}
                   onPress={() => setSource({ decisionId: occurrence.decisionId, evidenceId })}
                 />
               ))}
@@ -109,16 +139,19 @@ export function DecisionGroupPanel({
             />
           ) : null}
           {group.data?.nextCursor ? (
-            <Button label="More occurrences" onPress={() => setCursor(group.data!.nextCursor!)} />
+            <Button
+              label={gt("More occurrences")}
+              onPress={() => setCursor(group.data!.nextCursor!)}
+            />
           ) : null}
           {cursor ? (
-            <Button label="First occurrences" onPress={() => setCursor(undefined)} />
+            <Button label={gt("First occurrences")} onPress={() => setCursor(undefined)} />
           ) : null}
         </>
       ) : null}
       {canOperate && consolidation.undo ? (
         <Button
-          label="Undo consolidation"
+          label={gt("Undo consolidation")}
           disabled={busy}
           onPress={async () => {
             setBusy(true);
@@ -136,7 +169,7 @@ export function DecisionGroupPanel({
               });
               if (result._tag === "Success") onChanged();
               if (result._tag !== "Success")
-                setError("The consolidation changed. Refresh Decisions and try again.");
+                setError(gt("The consolidation changed. Refresh Decisions and try again."));
             })().finally(() => {
               setBusy(false);
             });
@@ -160,6 +193,8 @@ export function OccurrenceEvidence({
   evidenceId: string;
   onClose: () => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const source = useEnvironmentQuery(
     threadDecisionEnvironment.sourceWindow({
       environmentId,
@@ -169,20 +204,20 @@ export function OccurrenceEvidence({
   const result = source.data;
   return (
     <View className="gap-2 rounded-lg border border-border p-3">
-      <Button label="Close supporting exchange" onPress={onClose} />
+      <Button label={gt("Close supporting exchange")} onPress={onClose} />
       <Text className="text-foreground-muted">
         {result?.outcome === "exact"
-          ? "Exact supporting passage"
+          ? gt("Exact supporting passage")
           : result?.outcome === "message-only"
-            ? "Source changed; exact passage is unavailable"
+            ? gt("Source changed; exact passage is unavailable")
             : result?.outcome === "unavailable"
-              ? "Source unavailable"
-              : "Loading source…"}
+              ? gt("Source unavailable")
+              : gt("Loading source…")}
       </Text>
       {source.error ? <Text className="text-danger-foreground">{source.error}</Text> : null}
       {result?.messages.map((message) => (
         <View key={message.id} className="gap-1">
-          <Text className="text-foreground-muted">{message.role}</Text>
+          <Text className="text-foreground-muted">{m(MESSAGE_ROLE_LABELS[message.role])}</Text>
           <Text selectable className="text-foreground">
             {result.outcome === "exact" &&
             message.id === result.messageId &&

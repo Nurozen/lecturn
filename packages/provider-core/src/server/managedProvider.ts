@@ -4,6 +4,7 @@ import {
   ServerSettingsError,
 } from "@lecturn/contracts";
 import { resolveServerBackgroundActivitySettings } from "@lecturn/shared/backgroundActivitySettings";
+import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
@@ -60,6 +61,17 @@ function withUsageLimits(
   const { usageLimits: _previous, ...rest } = snapshot;
   return usageLimits ? { ...rest, usageLimits } : rest;
 }
+
+/**
+ * True inside a `checkProvider` whose failure over a ready provider is discarded for a recheck.
+ * A provider that also records check results in its own state must leave that failure out of it.
+ */
+export const DeferringFailedCheck = Context.Reference<boolean>(
+  "lecturn/provider/DeferringFailedCheck",
+  {
+    defaultValue: () => false,
+  },
+);
 
 export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(function* <
   Settings,
@@ -348,7 +360,9 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     const beforeProbe = (yield* Ref.get(snapshotStateRef)).snapshot;
     // A probe without usage must not erase a report published while its I/O was in flight.
     const usageBeforeProbe = beforeProbe.usageLimits;
-    const probedSnapshot = yield* probe;
+    const probedSnapshot = yield* probe.pipe(
+      Effect.provideService(DeferringFailedCheck, options?.routine === true),
+    );
     // The update method follows the provider's environment, which changes once
     // the login-shell PATH has loaded, so ownership is re-derived after
     // detection, in the enrichment fiber. Routine checks of a ready provider

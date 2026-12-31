@@ -9,11 +9,13 @@ import {
 import type { EnvironmentId } from "@lecturn/contracts";
 import { reportAtomCommandResult, settlePromise } from "@lecturn/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
+import { msg } from "gt-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { ConnectAccountCommandsHost } from "../components/clerk/ConnectAccountCommandsHost";
 import { toastManager } from "../components/ui/toast";
 import { environmentCatalog } from "../connection/catalog";
+import { m } from "../i18n/messages";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../rpc/atomRegistry";
 import { useAtomCommand } from "../state/use-atom-command";
 import { recordSignedOutAccount } from "./accountGone";
@@ -207,11 +209,11 @@ export function ManagedRelayAuthProvider({ children }: { readonly children: Reac
       if (cleanupToastRef.current === null) {
         cleanupToastRef.current = toastManager.add({
           type: "error",
-          title: "Could not clear the previous account's data",
-          description: "Connect stays off for the new account until this is cleared.",
+          title: m(msg("Could not clear the previous account's data")),
+          description: m(msg("Connect stays off for the new account until this is cleared.")),
           timeout: 0,
           actionProps: {
-            children: "Retry",
+            children: m(msg("Retry")),
             onClick: () => {
               closeCleanupToast();
               cleanupFailuresRef.current = 0;

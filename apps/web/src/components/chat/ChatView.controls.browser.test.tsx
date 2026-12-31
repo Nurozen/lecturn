@@ -2,6 +2,7 @@ import {
   CheckpointId,
   CheckpointRef,
   CheckpointScopeId,
+  ComposerContextId,
   EnvironmentId,
   MessageId,
   ProjectId,
@@ -13,6 +14,12 @@ import {
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2TurnItem,
 } from "@lecturn/contracts";
+import {
+  encodeComposerContextClipboardHtml,
+  encodeComposerContextFragment,
+} from "@lecturn/shared/composerContextClipboard";
+import { scopedThreadKey } from "@lecturn/client-runtime/environment";
+import { formatComposerContextReference } from "@lecturn/shared/composerContextReferences";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -23,6 +30,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
@@ -43,9 +51,19 @@ const fixture = vi.hoisted(() => ({
   environments: [] as unknown[],
   providers: new Map<string, unknown>(),
   respondToApproval: (async () => undefined) as unknown,
+  forkAtLatestTurn: (async () => true) as unknown,
+  previewRevert: (async () => undefined) as unknown,
   contextual: false,
   threadStatus: "live" as string,
   contextualStatusReads: new Map<string, unknown>(),
+  operate: true,
+  /** The host has not answered yet, or is offline: no right is confirmed, none refused. */
+  unconfirmed: false,
+  // Each replaces what the thread's own rows would give; undefined keeps that.
+  runtime: undefined as unknown,
+  userInputs: undefined as unknown,
+  worktreeSetup: undefined as unknown,
+  branchMismatch: undefined as unknown,
   annotation: {
     id: "annotation-1",
     pageUrl: "http://localhost:5173/",
@@ -112,9 +130,67 @@ vi.mock(import("../../state/squires"), async (original) => ({
 }));
 vi.mock(import("../../state/session"), async (original) => ({
   ...(await original()),
-  useEnvironmentScope: (() => true) as never,
-  readEnvironmentScope: (() => true) as never,
+  useEnvironmentScope: (() => fixture.operate && !fixture.unconfirmed) as never,
+  readEnvironmentScope: (() => fixture.operate && !fixture.unconfirmed) as never,
+  useEnvironmentScopeDenied: (() => !fixture.operate) as never,
 }));
+vi.mock(import("../../state/server"), async (original) => {
+  const actual = await original();
+  const { Atom } = await import("effect/reactivity");
+  const { answerSecretRequest } = actual.serverEnvironment;
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      answerSecretRequest: {
+        ...answerSecretRequest,
+        permissionAtom: () => Atom.make(() => fixture.operate),
+      },
+    } as never,
+  };
+});
+vi.mock(import("@lecturn/client-runtime/state/thread-execution"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    deriveThreadStructureRuntime: ((
+      projection: Parameters<typeof actual.deriveThreadStructureRuntime>[0],
+    ) => fixture.runtime ?? actual.deriveThreadStructureRuntime(projection)) as never,
+  };
+});
+vi.mock(import("../BranchToolbar.logic"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    resolveLocalCheckoutBranchMismatch: ((
+      input: Parameters<typeof actual.resolveLocalCheckoutBranchMismatch>[0],
+    ) => fixture.branchMismatch ?? actual.resolveLocalCheckoutBranchMismatch(input)) as never,
+  };
+});
+vi.mock(import("./useWorktreeSetup"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    useWorktreeSetup: ((input: Parameters<typeof actual.useWorktreeSetup>[0]) => {
+      const setup = actual.useWorktreeSetup(input);
+      return fixture.worktreeSetup === undefined
+        ? setup
+        : { ...setup, worktreeSetup: fixture.worktreeSetup, openSetupTerminal: () => undefined };
+    }) as never,
+  };
+});
+vi.mock(import("../../state/use-atom-command"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    useAtomCommand: ((...args: Parameters<typeof actual.useAtomCommand>) => {
+      const run = actual.useAtomCommand(...args);
+      return args[0].label.endsWith(":preview-checkpoint-revert")
+        ? (input: unknown) => (fixture.previewRevert as (input: unknown) => unknown)(input)
+        : run;
+    }) as never,
+  };
+});
 // A sent draft's headline needs machine presentations this harness leaves out.
 vi.mock(import("./DraftHeroHeadline"), () => ({ DraftHeroHeadline: (() => null) as never }));
 vi.mock(import("../../state/contextual"), async (original) => {
@@ -129,6 +205,17 @@ vi.mock(import("../../state/contextual"), async (original) => {
     },
   };
 });
+vi.mock(import("../../hooks/useForkThread"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    readForkAtLatestTurn: (() => ({ point: { type: "run" }, blockReason: null })) as never,
+    useForkThread: (() => ({
+      ...actual.useForkThread(),
+      forkThreadAtLatestTurn: fixture.forkAtLatestTurn,
+    })) as never,
+  };
+});
 vi.mock(import("./usePendingThreadRequests"), async (original) => {
   const actual = await original();
   return {
@@ -136,6 +223,12 @@ vi.mock(import("./usePendingThreadRequests"), async (original) => {
     usePendingThreadRequests: ((input: Parameters<typeof actual.usePendingThreadRequests>[0]) => ({
       ...actual.usePendingThreadRequests(input),
       onRespondToApproval: fixture.respondToApproval,
+      ...(fixture.userInputs === undefined
+        ? {}
+        : {
+            pendingUserInputs: fixture.userInputs,
+            activePendingUserInput: (fixture.userInputs as unknown[])[0],
+          }),
     })) as never,
   };
 });
@@ -155,12 +248,18 @@ import {
   finalizePromotedDraftThreadByRef,
   useComposerDraftStore,
 } from "../../composerDraftStore";
+import {
+  EmbedPresentationContext,
+  type EmbedPresentation,
+} from "../../embed/EmbedPresentationContext";
+import { I18nProvider } from "../../i18n/I18nProvider";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { makeThreadFixture, makeThreadProjectionFixture } from "../../test-fixtures";
 import ChatView from "../ChatView";
+import { useAppRefChipStore } from "../embed/appRefChipStore";
 import { toastManager } from "../ui/toast";
-import { render } from "../../../test/render";
+import { act, render } from "../../../test/render";
 import {
   SQUIRE_THREAD_CONTROLS,
   type ChatViewControl,
@@ -249,6 +348,12 @@ function seedHomeThread() {
   fixture.contextual = false;
   fixture.threadStatus = "live";
   fixture.contextualStatusReads.clear();
+  fixture.operate = true;
+  fixture.unconfirmed = false;
+  fixture.runtime = undefined;
+  fixture.userInputs = undefined;
+  fixture.worktreeSetup = undefined;
+  fixture.branchMismatch = undefined;
   const items = [
     turnItem("user-item", 1, RUN_ID, {
       type: "user_message",
@@ -439,7 +544,11 @@ function seedBackgroundCommand() {
   };
 }
 
-async function mount(controls?: ChatViewControls, draftId?: DraftId) {
+async function mount(
+  controls?: ChatViewControls,
+  draftId?: DraftId,
+  embed: EmbedPresentation | null = null,
+) {
   const host = document.createElement("div");
   host.style.cssText = "position:fixed;inset:0;display:flex;";
   const router = createRouter({
@@ -464,10 +573,15 @@ async function mount(controls?: ChatViewControls, draftId?: DraftId) {
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
   await router.load();
+  // As in AppRoot: without the provider useMessages() changes each render and ChatView loops.
   return render(
-    <AppAtomRegistryProvider>
-      <RouterProvider router={router} />
-    </AppAtomRegistryProvider>,
+    <I18nProvider>
+      <AppAtomRegistryProvider>
+        <EmbedPresentationContext value={embed}>
+          <RouterProvider router={router} />
+        </EmbedPresentationContext>
+      </AppAtomRegistryProvider>
+    </I18nProvider>,
     { container: host, router: false },
   );
 }
@@ -501,7 +615,6 @@ const DENIED_NAMES = new Set([
   "Fork from here",
   "Fork from this response",
   "Edit from here",
-  "Open diff",
   "Details",
   "Expand all folders",
   "Permissions: Full access",
@@ -568,7 +681,6 @@ describe("ChatView controls", () => {
       "Fork from here",
       "Fork from this response",
       "Edit from here",
-      "Open diff",
       "Permissions: Full access",
       "Toggle terminal drawer",
       "Toggle right panel",
@@ -580,6 +692,400 @@ describe("ChatView controls", () => {
     expect(document.body.textContent).toContain(
       "2 Squire events: pull-request-changed, turn-finished",
     );
+  });
+
+  const EMBED = { projectRef: { environmentId: ENVIRONMENT_ID, projectId: PROJECT_ID } };
+
+  it.each([
+    { view: "the person's own view", embed: null, shown: "Publishing needs the registry." },
+    { view: "an embed", embed: EMBED, shown: "npm publish" },
+  ])("shows $shown on an answered approval's row in $view", async ({ embed, shown }) => {
+    seedHomeThread();
+    const approval = turnItem("approval-item", 6, RUN_2_ID, {
+      type: "approval_request",
+      requestId: RuntimeRequestId.make("answered-approval"),
+      requestKind: "command",
+      prompt: "npm publish",
+      reason: "Publishing needs the registry.",
+    });
+    const reply = fixture.items.at(-1);
+    fixture.items = [
+      ...fixture.items.slice(0, -1),
+      {
+        position: 6,
+        visibility: "local",
+        sourceThreadId: THREAD_ID,
+        sourceItemId: approval.id,
+        item: approval,
+      },
+      reply,
+    ];
+    resetHeldThreadTimeline();
+    await using screen = await mount(undefined, undefined, embed);
+    await userEvent.click(screen.getByRole("button", { name: /Worked for/ }).last());
+    const row = () => document.querySelector('[data-v2-item-type="approval_request"]');
+    await vi.waitFor(() => expect(row()?.textContent).toContain(shown));
+    expect(
+      ["npm publish", "Publishing needs the registry."].filter((text) =>
+        row()!.textContent.includes(text),
+      ),
+    ).toEqual([shown]);
+  });
+
+  it("offers no fork and no edit in an embed, where the server refuses both", async () => {
+    seedHomeThread();
+    await using _screen = await mount(undefined, undefined, EMBED);
+    // The same rows still draw their other actions.
+    await vi.waitFor(() => expect(interactiveNames()).toContain("Copy message"));
+    expect(interactiveNames().filter((name) => /^(Fork|Edit) from/.test(name))).toEqual([]);
+  });
+
+  function seedSecretRequest() {
+    const secret = turnItem("secret-item", 8, RUN_2_ID, {
+      type: "secret_request",
+      label: "Stripe API key",
+      reason: "Create it in the dashboard.",
+      fields: [{ name: "key", label: "Restricted key" }],
+      secretStatus: "pending",
+    });
+    fixture.items = [
+      ...fixture.items,
+      {
+        position: fixture.items.length,
+        visibility: "local",
+        sourceThreadId: THREAD_ID,
+        sourceItemId: secret.id,
+        item: secret,
+      },
+    ];
+    fixture.projection = { ...(fixture.projection as object), visibleTurnItems: fixture.items };
+  }
+
+  it("leaves the answers the server refuses out of an embed", async () => {
+    seedHomeThread();
+    fixture.shell = { ...(fixture.shell as object), squire: undefined };
+    seedSecretRequest();
+    const projection = fixture.projection as { thread: object };
+    fixture.projection = {
+      ...projection,
+      thread: {
+        ...projection.thread,
+        guestShare: {
+          id: "share-1",
+          host: "host.example.test",
+          createdAt: "2026-10-01T12:00:00.000Z",
+          expiresAt: "2099-10-01T12:00:00.000Z",
+          guestName: "Sam",
+          messages: [
+            {
+              id: "guest-message-1",
+              text: "Could you rename it?",
+              status: "pending",
+              submittedAt: "2026-10-01T12:00:10.000Z",
+            },
+          ],
+        },
+      },
+    };
+    {
+      await using _screen = await mount();
+      await vi.waitFor(() => expect(interactiveNames()).toContain("Save securely"));
+      expect(document.body.textContent).toContain("Restricted key");
+      expect(document.body.textContent).toContain("Could you rename it?");
+    }
+    await using _screen = await mount(undefined, undefined, EMBED);
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain(
+        "Stripe API key · Waiting for an answer in the original thread",
+      ),
+    );
+    expect(interactiveNames()).not.toContain("Save securely");
+    expect(interactiveNames()).not.toContain("Decline");
+    expect(document.body.textContent).not.toContain("Restricted key");
+    expect(document.body.textContent).not.toContain("Could you rename it?");
+  });
+
+  /** The views the server refuses a change of the thread's own settings, and a user's own. */
+  const VIEWS = [
+    { view: "own thread", operate: true, mounts: () => mount() },
+    { view: "embed", operate: true, mounts: () => mount(undefined, undefined, EMBED) },
+    { view: "Squire home", operate: true, mounts: () => mount(SQUIRE_THREAD_CONTROLS) },
+    { view: "viewer", operate: false, mounts: () => mount() },
+  ] as const;
+
+  /** Seeds a thread in each view and checks which of `actions` it offers beside `ready`. */
+  async function expectOffered(
+    seed: () => void,
+    ready: string,
+    actions: ReadonlyArray<string>,
+    expected: Partial<Record<(typeof VIEWS)[number]["view"], ReadonlyArray<string>>>,
+  ) {
+    for (const { view, operate, mounts } of VIEWS) {
+      const offered = expected[view];
+      if (offered === undefined) continue;
+      seedHomeThread();
+      if (view !== "Squire home") {
+        fixture.shell = { ...(fixture.shell as object), squire: undefined };
+      }
+      fixture.operate = operate;
+      seed();
+      await using _screen = await mounts();
+      await vi.waitFor(() => {
+        expect(document.body.textContent).toContain(ready);
+        const names = interactiveNames();
+        expect(
+          actions.filter((action) => names.includes(action)),
+          view,
+        ).toEqual(offered);
+      });
+    }
+  }
+
+  it("offers to dismiss a question only where the server takes it", async () => {
+    const dismiss = "Dismiss question without answering";
+    const seed = () => {
+      fixture.userInputs = [
+        {
+          requestId: RuntimeRequestId.make("question-1"),
+          createdAt: "2026-10-01T12:00:08.000Z",
+          responseCapability: "live",
+          dismissible: true,
+          questions: [
+            {
+              id: "q1",
+              header: "Target",
+              question: "Which branch?",
+              options: [],
+              multiSelect: false,
+            },
+          ],
+        },
+      ];
+    };
+    await expectOffered(seed, "Which branch?", [dismiss], {
+      "own thread": [dismiss],
+      embed: [dismiss],
+      "Squire home": [],
+      viewer: [],
+    });
+  });
+
+  it("takes a secret only from someone who may answer it", async () => {
+    const actions = ["Save securely", "Decline"];
+    await expectOffered(seedSecretRequest, "Create it in the dashboard.", actions, {
+      "own thread": actions,
+      viewer: [],
+    });
+    expect(document.querySelector("input[type=password]")).toBeNull();
+  });
+
+  it("offers a limit's resume and snooze only where thread settings can change", async () => {
+    const actions = ["Resume at reset", "Snooze until reset"];
+    const seed = () => {
+      fixture.runtime = {
+        status: "failed",
+        activeRunId: null,
+        lastError: "Usage limit reached",
+        lastErrorClass: "usage_limit",
+        lastErrorCode: null,
+        usageLimitResetAt: "2099-10-01T12:00:00.000Z",
+      };
+      fixture.shell = {
+        ...(fixture.shell as object),
+        latestRun: {
+          runId: RUN_2_ID,
+          status: "failed",
+          requestedAt: "2026-10-01T12:00:06.000Z",
+          startedAt: "2026-10-01T12:00:06.000Z",
+          completedAt: "2026-10-01T12:00:08.000Z",
+        },
+      };
+    };
+    await expectOffered(seed, "Usage limit reached", actions, {
+      "own thread": actions,
+      embed: [],
+      "Squire home": [],
+      viewer: [],
+    });
+  });
+
+  it("states a snooze without a wake action where the server refuses one", async () => {
+    const seed = () => {
+      fixture.shell = {
+        ...(fixture.shell as object),
+        snoozedUntil: "2099-10-01T12:00:00.000Z",
+        snoozedAt: "2026-10-01T12:00:09.000Z",
+      };
+    };
+    const offered = { "own thread": ["Wake now"], embed: [], "Squire home": [] };
+    await expectOffered(seed, "Snoozed,", ["Wake now"], { ...offered, viewer: [] });
+    // Waking is queued, so it works before the host confirms who this is.
+    const offline = () => {
+      seed();
+      fixture.unconfirmed = true;
+    };
+    await expectOffered(offline, "Snoozed,", ["Wake now"], offered);
+  });
+
+  it("offers to cancel a worktree's setup only where the server takes it", async () => {
+    const seed = () => {
+      fixture.worktreeSetup = {
+        threadId: THREAD_ID,
+        phase: "running",
+        startedAt: "2026-10-01T12:00:08.000Z",
+        endedAt: null,
+        branch: "release",
+        baseRef: "main",
+        worktreePath: "/repo/worktree",
+        setupScript: { name: "Setup", command: "vp install", terminalId: "setup-1" },
+        stages: [
+          {
+            id: "setup-script",
+            status: "running",
+            startedAt: "2026-10-01T12:00:08.000Z",
+            endedAt: null,
+            detail: "Installing packages",
+            percent: null,
+            tail: ["Installing packages"],
+          },
+        ],
+        error: null,
+        sequence: 1,
+      };
+    };
+    await expectOffered(seed, "Installing packages", ["Cancel", "Open terminal"], {
+      "own thread": ["Cancel", "Open terminal"],
+      embed: [],
+      "Squire home": [],
+      viewer: ["Open terminal"],
+    });
+  });
+
+  it("offers to restore a thread's branch only where branches can change", async () => {
+    const threadRef = { environmentId: ENVIRONMENT_ID, threadId: THREAD_ID };
+    useComposerDraftStore.getState().setPrompt(threadRef, "Go on");
+    using _prompt = {
+      [Symbol.dispose]: () => useComposerDraftStore.getState().setPrompt(threadRef, ""),
+    };
+    const seed = () => {
+      fixture.branchMismatch = { threadBranch: "release", currentBranch: "main" };
+    };
+    await expectOffered(seed, "Which check failed?", ["Restore branch"], {
+      "own thread": ["Restore branch"],
+      embed: [],
+      "Squire home": [],
+    });
+  });
+
+  it("shows a viewer the goal without its commands", async () => {
+    const seed = () => {
+      fixture.shell = {
+        ...(fixture.shell as object),
+        goal: { objective: "Ship the release", status: "paused" },
+      };
+    };
+    await expectOffered(seed, "Ship the release", ["Resume", "Clear"], {
+      "own thread": ["Resume", "Clear"],
+      viewer: [],
+    });
+  });
+
+  it("offers /feedback in the slash menu except in an embed", async () => {
+    const threadRef = { environmentId: ENVIRONMENT_ID, threadId: THREAD_ID };
+    using _prompt = {
+      [Symbol.dispose]: () => useComposerDraftStore.getState().setPrompt(threadRef, ""),
+    };
+    const menuText = async (embed: EmbedPresentation | null) => {
+      seedHomeThread();
+      const [provider] = fixture.providers.get(ENVIRONMENT_ID) as [object];
+      const slashCommands = ["feedback", "review"].map((name) => ({ name }));
+      fixture.providers = new Map([[ENVIRONMENT_ID, [{ ...provider, slashCommands }]]]);
+      useComposerDraftStore.getState().setPrompt(threadRef, "/");
+      await using _screen = await mount(undefined, undefined, embed);
+      await vi.waitFor(() => expect(document.body.textContent).toContain("/review"));
+      return document.body.textContent;
+    };
+    expect(await menuText(null)).toContain("/feedback");
+    expect(await menuText(EMBED)).not.toContain("/feedback");
+  });
+
+  it("reverts files only after the server has named what that deletes", async () => {
+    seedHomeThread();
+    fixture.shell = {
+      ...(fixture.shell as object),
+      squire: undefined,
+      worktreePath: "/repo/worktree",
+    };
+    let answer = Promise.withResolvers<unknown>();
+    fixture.previewRevert = () => answer.promise;
+    await using screen = await mount();
+    await waitForTimeline();
+    const openDialog = () => screen.getByRole("button", { name: "Edit from here" }).last().click();
+    const revertFiles = page.getByRole("button", { name: "Revert files too" });
+    const revertChat = page.getByRole("button", { name: "Revert and keep changes" });
+
+    await openDialog();
+    await expect.element(revertFiles).toBeDisabled();
+    await expect.element(revertChat).toBeEnabled();
+    answer.resolve(AsyncResult.success({ removedPaths: ["notes.txt"], truncated: false }));
+    await expect.element(page.getByText("notes.txt")).toBeVisible();
+    await expect.element(revertFiles).toBeEnabled();
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await expect.element(revertFiles).not.toBeInTheDocument();
+
+    answer = Promise.withResolvers();
+    answer.resolve(AsyncResult.failure(Cause.fail(new Error("The worktree is unreadable."))));
+    await openDialog();
+    await expect.element(page.getByText(/so only the chat can be rewound/)).toBeVisible();
+    await expect.element(revertFiles).toBeDisabled();
+    await expect.element(revertChat).toBeEnabled();
+  });
+
+  it("lists a reply's changed files in an embed, which has no diff panel", async () => {
+    seedHomeThread();
+    {
+      await using _screen = await mount();
+      await waitForTimeline();
+      expect(document.querySelector('[data-testid="embed-changed-files"]')).toBeNull();
+    }
+    await using _screen = await mount(undefined, undefined, EMBED);
+    const card = () =>
+      document.querySelector<HTMLElement>('[data-testid="embed-changed-files"] button');
+    await vi.waitFor(() => expect(card()?.textContent).toContain("1 changed file"));
+    expect(card()!.getAttribute("aria-expanded")).toBe("false");
+    await act(() => card()!.click());
+    expect(card()!.getAttribute("aria-expanded")).toBe("true");
+    expect(card()!.parentElement!.querySelector("li")!.textContent).toContain("src/release.ts");
+  });
+
+  it("forks on a typed /fork, except in an embed", async () => {
+    const threadRef = { environmentId: ENVIRONMENT_ID, threadId: THREAD_ID };
+    using _prompt = {
+      [Symbol.dispose]: () => useComposerDraftStore.getState().setPrompt(threadRef, ""),
+    };
+    const send = async (embed: EmbedPresentation | null) => {
+      seedHomeThread();
+      fixture.shell = { ...(fixture.shell as object), squire: undefined };
+      const fork = vi.fn(async () => true);
+      fixture.forkAtLatestTurn = fork;
+      useComposerDraftStore.getState().setPrompt(threadRef, "/fork");
+      await using _screen = await mount(undefined, undefined, embed);
+      await vi.waitFor(() => expect(interactiveNames()).toContain("Copy message"));
+      // An embed's composer names its send control differently.
+      const button = document.querySelector<HTMLButtonElement>(
+        'button[aria-label="Send message"], button[aria-label="Submit message"]',
+      )!;
+      await vi.waitFor(() => expect(button.disabled).toBe(false));
+      await act(() => button.click());
+      return vi.waitFor(() => {
+        if (fork.mock.calls.length > 0) return "forked";
+        // No environment is connected here, so an ordinary message reports that.
+        expect(document.querySelector('[role="alert"]')?.textContent).toContain("not registered");
+        return "sent";
+      });
+    };
+    expect(await send(null)).toBe("forked");
+    expect(await send(EMBED)).toBe("sent");
   });
 
   it("leaves the provider's /clear and /compact out of a home thread's slash menu", async () => {
@@ -624,6 +1130,53 @@ describe("ChatView controls", () => {
       await using _screen = await mount(SQUIRE_THREAD_CONTROLS);
       await waitForTimeline();
       expect(modelRow()).toBeNull();
+    }
+  });
+
+  it("takes a pasted snapshot only where files are allowed", async () => {
+    seedHomeThread();
+    const threadRef = { environmentId: ENVIRONMENT_ID, threadId: THREAD_ID };
+    const record = {
+      version: 1 as const,
+      contextId: ComposerContextId.make("shot-1"),
+      kind: "image" as const,
+      label: "Shot",
+      attachmentId: "shot",
+      name: "shot.png",
+      mimeType: "image/png",
+      sizeBytes: 4,
+    };
+    const fragment = encodeComposerContextFragment({
+      version: 1,
+      source: { environmentId: ENVIRONMENT_ID },
+      records: [record],
+    });
+    using _prompt = {
+      [Symbol.dispose]: () => useComposerDraftStore.getState().clearComposerContent(threadRef),
+    };
+    const pasteSnapshot = async () => {
+      const clipboardData = new DataTransfer();
+      const reference = formatComposerContextReference(record);
+      clipboardData.items.add(new File(["shot"], "shot.png", { type: "image/png" }));
+      clipboardData.setData("text/plain", reference);
+      clipboardData.setData("text/html", encodeComposerContextClipboardHtml(reference, fragment!));
+      const editor = document.querySelector('[contenteditable="true"]')!;
+      await act(() =>
+        editor.dispatchEvent(
+          new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }),
+        ),
+      );
+      return useComposerDraftStore.getState().getComposerDraft(threadRef)?.prompt ?? "";
+    };
+    {
+      await using _screen = await mount(SQUIRE_THREAD_CONTROLS);
+      await waitForTimeline();
+      expect(await pasteSnapshot()).toBe("");
+    }
+    {
+      await using _screen = await mount();
+      await waitForTimeline();
+      expect(await pasteSnapshot()).toContain("Shot");
     }
   });
 
@@ -752,6 +1305,27 @@ describe("sends and pending approvals", () => {
     send.click();
 
     await vi.waitFor(() => expect(respondToApproval).toHaveBeenCalledWith(PROVIDER, "decline"));
+  });
+
+  it("sends the draft and the host's references once the approval is declined", async () => {
+    const { screen, respondToApproval } = await mountWithApprovals([PROVIDER]);
+    await using _screen = screen;
+    using add = vi.spyOn(toastManager, "add");
+    const target = scopedThreadKey(THREAD_REF);
+    useAppRefChipStore.getState().add(target, { ref: "rw:c/fins", label: "Fins" });
+    const send = await sendButtonWithDraft();
+
+    send.click();
+
+    await vi.waitFor(() => expect(respondToApproval).toHaveBeenCalledWith(PROVIDER, "decline"));
+    // The send takes the draft and the references only when nothing changed since it was pressed.
+    await vi.waitFor(() =>
+      expect(useAppRefChipStore.getState().chipsByTarget[target]).toBeUndefined(),
+    );
+    expect(add).not.toHaveBeenCalledWith(
+      expect.objectContaining({ description: "Send again when it's ready." }),
+    );
+    expect(document.body.textContent).toContain("rw:c/fins");
   });
 
   it("still declines a provider approval for an annotation send", async () => {

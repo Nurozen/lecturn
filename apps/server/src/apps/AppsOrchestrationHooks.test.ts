@@ -39,17 +39,22 @@ import { makeRegistration } from "./testing/appRegistryTestLayer.ts";
 const app = AppId.make("dev.rocketwright");
 const appProject = ProjectId.make("project-app");
 const plainProject = ProjectId.make("project-plain");
+const lostProject = ProjectId.make("project-lost");
 const appThread = ThreadId.make("thread-app");
 const siblingThread = ThreadId.make("thread-sibling");
 
+const projectRow = (projectId: ProjectId) =>
+  ({
+    projectId,
+    workspaceRoot: "/work/rocket",
+    ...(projectId === appProject
+      ? { appBinding: { appId: app, workspaceRoot: "/work/rocket" } }
+      : {}),
+  }) as ProjectStore.ProjectRow;
 const layerProjects = Layer.mock(ProjectStore.ProjectStoreV2)({
   get: (projectId) =>
-    Effect.succeedSome({
-      projectId,
-      ...(projectId === appProject
-        ? { appBinding: { appId: app, workspaceRoot: "/work/rocket" } }
-        : {}),
-    } as ProjectStore.ProjectRow),
+    Effect.succeed(projectId === lostProject ? Option.none() : Option.some(projectRow(projectId))),
+  list: () => Effect.succeed([projectRow(plainProject), projectRow(appProject)]),
 });
 
 const plainThread = ThreadId.make("thread-plain");
@@ -136,19 +141,43 @@ const register = (
     });
   });
 
-const turnPrefix = (threadId: ThreadId, projectId: ProjectId, compaction = false) =>
+const turnPrefix = (
+  threadId: ThreadId,
+  projectId: ProjectId,
+  compaction = false,
+  text = "Make it lighter",
+) =>
   Effect.gen(function* () {
     const hooks = yield* LecturnOrchestrationHooks.LecturnOrchestrationHooks;
     const decision = yield* hooks.beforeTurnStart({
       thread: { id: threadId, projectId } as OrchestrationV2AppThread,
       run: {} as OrchestrationV2Run,
-      message: {} as OrchestrationV2ConversationMessage,
+      message: { role: "user", text } as OrchestrationV2ConversationMessage,
       compaction,
     });
     return decision.contextPrefix;
   });
 
 it.layer(layerTest)("AppsOrchestrationHooks", (it) => {
+  it.effect("keeps workflows out of an app's project, granted or not", () =>
+    Effect.gen(function* () {
+      const hooks = yield* LecturnOrchestrationHooks.LecturnOrchestrationHooks;
+      const use = (projectId: ProjectId) =>
+        hooks.beforeWorkflowUse({ projectId, workspaceRoot: "/work/rocket" });
+      const refused = yield* use(appProject).pipe(Effect.flip);
+      assert.equal(refused.reason, "Workflows are unavailable for a connected app's project.");
+      yield* use(plainProject);
+      const lost = yield* use(lostProject).pipe(Effect.flip);
+      assert.equal(lost.reason, "The project was not found.");
+      // Another project's thread that works in the app's folder.
+      const inFolder = (folder: string) =>
+        hooks.beforeWorkflowUse({ projectId: plainProject, workspaceRoot: "/work/other", folder });
+      const folder = yield* inFolder("/work/rocket/stage").pipe(Effect.flip);
+      assert.equal(folder.reason, "Workflows are unavailable in a connected app's folder.");
+      yield* inFolder("/work/rocket-notes");
+    }),
+  );
+
   it.effect("prefixes an app turn with its thread context, then its project context", () =>
     Effect.gen(function* () {
       yield* register("granted");
@@ -166,6 +195,9 @@ it.layer(layerTest)("AppsOrchestrationHooks", (it) => {
         '<app-context app="dev.rocketwright">\nOpen view: assembly\n</app-context>',
       );
       assert.equal(yield* turnPrefix(appThread, appProject, true), undefined);
+      // The provider only runs a command that opens the prompt; the context stays for the next turn.
+      assert.equal(yield* turnPrefix(appThread, appProject, false, "/review"), undefined);
+      assert.isDefined(yield* turnPrefix(appThread, appProject, false, "/work/rocket is heavy"));
 
       // Empty text clears, so the last way out leaves no prefix at all.
       yield* store.set({ threadId: appThread }, "");

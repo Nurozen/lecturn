@@ -3,6 +3,7 @@ import type { EnvironmentId, SquireId } from "@lecturn/contracts";
 import { SquireRoomId } from "@lecturn/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { m } from "../../../i18n/messages";
 import {
   isSquireFoldCollapsed,
   isSquiresGroupVisible,
@@ -105,26 +106,44 @@ describe("row trailing and labels", () => {
   });
 
   it("names the state for screen readers", () => {
-    expect(squireRowLabel("Release", waiting(1), "needs-you")).toBe("Release, 1 needs a decision");
-    expect(squireRowLabel("Release", waiting(2), "needs-you")).toBe("Release, 2 need a decision");
-    expect(squireRowLabel("Release", working, "working")).toBe("Release, working");
-    expect(squireRowLabel("Release", idle, "unread")).toBe("Release, unread messages");
-    expect(squireRowLabel("Release", idle, "none")).toBe("Release");
+    expect(squireRowLabel("Release", waiting(1), "needs-you", m)).toBe(
+      "Release, 1 needs a decision",
+    );
+    expect(squireRowLabel("Release", waiting(2), "needs-you", m)).toBe(
+      "Release, 2 need a decision",
+    );
+    expect(squireRowLabel("Release", working, "working", m)).toBe("Release, working");
+    expect(squireRowLabel("Release", idle, "unread", m)).toBe("Release, unread messages");
+    expect(squireRowLabel("Release", idle, "none", m)).toBe("Release");
   });
 
   it("asks for a provider while the Lead has none, and says nothing for a ready Squire", () => {
     const lead = entry(LEAD, { role: "lead", lifecycle: "needs_provider" });
-    expect(squireRowStatusLine(lead, needsProvider)).toBe("Choose a provider for the Lead");
-    expect(squireRowStatusLine(entry(RELEASE, { lifecycle: "creating" }), idle)).toBe("Setting up");
-    expect(squireRowStatusLine(entry(RELEASE), waiting(2))).toBeNull();
+    expect(squireRowStatusLine(lead, needsProvider, m)).toBe("Choose a provider for the Lead");
+    expect(squireRowStatusLine(entry(RELEASE, { lifecycle: "creating" }), idle, m)).toBe(
+      "Setting up",
+    );
+    expect(squireRowStatusLine(entry(RELEASE), waiting(2), m)).toBeNull();
   });
 });
 
 describe("squireChildAgeText", () => {
   it("reads ages compactly", () => {
-    expect(squireChildAgeText({ status: "relative", value: "just now", suffix: null })).toBe("now");
-    expect(squireChildAgeText({ status: "relative", value: "5m", suffix: "ago" })).toBe("5m");
-    expect(squireChildAgeText({ status: "invalid" })).toBe("");
+    expect(
+      squireChildAgeText(
+        {
+          status: "relative",
+          value: "just now",
+          suffix: null,
+          label: "just now",
+        },
+        m,
+      ),
+    ).toBe("now");
+    expect(
+      squireChildAgeText({ status: "relative", value: "5m", suffix: "ago", label: "5m ago" }, m),
+    ).toBe("5m");
+    expect(squireChildAgeText({ status: "invalid" }, m)).toBe("");
   });
 });
 

@@ -1,3 +1,4 @@
+import * as NodeFS from "node:fs";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { NavigationState } from "@react-navigation/native";
@@ -34,6 +35,15 @@ describe("shouldHandleAppLink", () => {
       expect(shouldHandleAppLink(url, true)).toBe(false);
     },
   );
+});
+
+describe("Workflows links", () => {
+  // The server keeps Workflows off in this release, so its screens have no entry point.
+  it("open no Workflows screen", () => {
+    const stack = NodeFS.readFileSync(new URL("../Stack.tsx", import.meta.url), "utf8");
+    expect(stack).toContain("threads/:environmentId/:threadId");
+    expect(stack).not.toMatch(/["'`]workflows\b/);
+  });
 });
 
 describe("cloud-only deep links", () => {
@@ -77,6 +87,7 @@ describe("draft deep links", () => {
   it.each([
     ["environment", "NewTaskEnvironment"],
     ["branch", "NewTaskBranch"],
+    ["repositories", "NewTaskRepositories"],
     ["files", "NewTaskFiles"],
     ["files/src/index.ts", "NewTaskFile"],
     ["attachments/attachment-1", "NewTaskAttachment"],
@@ -89,6 +100,16 @@ describe("draft deep links", () => {
     ).toEqual({
       index: 2,
       routes: [{ name: "Home" }, { name: "Thread", params: { draft: params } }, target],
+    });
+  });
+
+  it.each(["/new/draft", "/new/draft/branch"])("drops the checkout a %s link names", (path) => {
+    const project = { environmentId: "env-1", projectId: "project-1" };
+    const linked = { ...project, branch: "other", worktreePath: "/elsewhere" };
+    const name = path === "/new/draft" ? "Thread" : "NewTaskBranch";
+    expect(restoreDraftLinkState({ routes: [{ name, params: linked }] }, path)?.routes[0]).toEqual({
+      name: "Thread",
+      params: { draft: project },
     });
   });
 

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   managedEndpointHostname,
   isManagedEndpointHostname,
+  RELAY_WORKER_OBSERVABILITY,
   relayOwnsManagedEndpointZone,
 } from "./deploymentConfig.ts";
 
@@ -10,6 +11,15 @@ describe("relayOwnsManagedEndpointZone", () => {
   it("keeps the shared Cloudflare zone owned by production", () => {
     expect(relayOwnsManagedEndpointZone("prod")).toBe(true);
     expect(relayOwnsManagedEndpointZone("dev_julius")).toBe(false);
+  });
+});
+
+describe("RELAY_WORKER_OBSERVABILITY", () => {
+  it("keeps every relay log line and drops the per-request invocation logs", () => {
+    expect(RELAY_WORKER_OBSERVABILITY).toEqual({
+      enabled: true,
+      logs: { enabled: true, invocationLogs: false, headSamplingRate: 1 },
+    });
   });
 });
 

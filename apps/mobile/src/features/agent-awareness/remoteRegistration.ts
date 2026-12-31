@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { AppState, Platform } from "react-native";
+import { msg } from "gt-react-native";
 import type { EnvironmentId } from "@lecturn/contracts";
 import {
   type RelayDeviceRegistrationRequest,
@@ -25,23 +26,22 @@ import {
   squashAtomCommandFailure,
 } from "@lecturn/client-runtime/state/runtime";
 
+import { m } from "../../i18n/messages";
 import { runtime } from "../../lib/runtime";
 import { environmentCatalog } from "../../connection/catalog";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentServerConfigsAtom } from "../../state/server";
-import type { Preferences } from "../../persistence/mobile-preferences";
+import { MobilePreferencesStore, type Preferences } from "../../persistence/mobile-preferences";
+import * as MobileStorage from "../../persistence/mobile-storage";
 import {
   clearAgentAwarenessRegistrationRecord,
-  loadAgentAwarenessDeviceId,
-  loadAgentAwarenessRegistrationRecord,
-  loadOrCreateAgentAwarenessDeviceId,
   loadPreferences,
-  saveAgentAwarenessRegistrationRecord,
 } from "../../persistence/imperative";
 import type { AgentActivityProps } from "../../widgets/AgentActivity";
 import {
   combineAgentActivityWidgetSources,
   type AgentActivityWidgetSource,
+  withLiveActivityText,
 } from "../../widgets/agentActivityWidgetTimeline";
 import { publishAgentActivityWidget } from "../../widgets/publishAgentActivityWidget";
 import {
@@ -88,6 +88,11 @@ export class AgentAwarenessOperationError extends Schema.TaggedError<AgentAwaren
 export type AgentAwarenessRegistrationError =
   | AgentAwarenessOperationError
   | ManagedRelay.ManagedRelayClientError;
+
+export type AgentAwarenessRegistrationServices =
+  | ManagedRelay.ManagedRelayClient
+  | MobileStorage.MobileStorage
+  | MobilePreferencesStore;
 
 export type AgentAwarenessRegistrationStatus = "unknown" | "pending" | "registered" | "failed";
 const registrationStatusListeners = new Set<() => void>();
@@ -153,12 +158,15 @@ function makeAccountRegistration(scopeAccountId: string | null) {
     const identity = scopeAccountId ?? relayTokenProviderIdentity;
     const appearance = identity ? accountAppearances.get(identity) : undefined;
     const activity = startAgentLiveActivity(
-      {
-        ...props,
-        ...(identity ? { accountId: identity } : {}),
-        ...appearance,
-        iosMajorVersion: iosMajorVersion(),
-      },
+      withLiveActivityText(
+        {
+          ...props,
+          ...(identity ? { accountId: identity } : {}),
+          ...appearance,
+          iosMajorVersion: iosMajorVersion(),
+        },
+        m,
+      ),
       liveActivityStaleDate(),
     );
     if (!activity) return null;
@@ -488,7 +496,7 @@ function makeAccountRegistration(scopeAccountId: string | null) {
           cause:
             tokenResult.type === "failure"
               ? tokenResult.error
-              : new Error("The device did not return a push notification token."),
+              : new Error(m(msg("The device did not return a push notification token."))),
         });
       }
       if (expectedGeneration === deviceRegistrationGeneration) latestObservedPushToken = pushToken;
@@ -545,7 +553,7 @@ function makeAccountRegistration(scopeAccountId: string | null) {
     function* (
       body: RelayDeviceRegistrationRequest,
       expectedGeneration: number,
-    ): Effect.fn.Return<void, AgentAwarenessRegistrationError, ManagedRelay.ManagedRelayClient> {
+    ): Effect.fn.Return<void, AgentAwarenessRegistrationError, AgentAwarenessRegistrationServices> {
       if (expectedGeneration !== deviceRegistrationGeneration) {
         return;
       }
@@ -572,11 +580,19 @@ function makeAccountRegistration(scopeAccountId: string | null) {
           // sign-out, so a device stays registered across launches without re-hitting
           // the relay every time the app opens.
           const identity = relayTokenProviderIdentity ?? "";
-          const persisted = yield* Effect.tryPromise({
-            try: () => loadAgentAwarenessRegistrationRecord(scopeAccountId ?? undefined),
-            catch: (cause) =>
-              new AgentAwarenessOperationError({ operation: "load-registration-record", cause }),
-          }).pipe(Effect.orElseSucceed(() => null));
+          const storage = yield* MobileStorage.MobileStorage;
+          const persisted = yield* storage
+            .loadAgentAwarenessRegistrationRecord(scopeAccountId ?? undefined)
+            .pipe(
+              Effect.mapError(
+                (cause) =>
+                  new AgentAwarenessOperationError({
+                    operation: "load-registration-record",
+                    cause,
+                  }),
+              ),
+              Effect.orElseSucceed(() => null),
+            );
           if (expectedGeneration !== deviceRegistrationGeneration) {
             // Signed out while the record loaded — do not resurrect the cleared
             // record or report the previous account's registration as current.
@@ -627,13 +643,12 @@ function makeAccountRegistration(scopeAccountId: string | null) {
             "registered",
             Boolean(payload.pushToken) && payload.preferences.notificationsEnabled,
           );
-          yield* Effect.promise(() =>
-            saveAgentAwarenessRegistrationRecord({
-              identity,
-              signature,
-            }).catch((error: unknown) => {
-              logRegistrationError("persist registration record failed", error);
-            }),
+          yield* storage.saveAgentAwarenessRegistrationRecord({ identity, signature }).pipe(
+            Effect.catch((error) =>
+              Effect.sync(() => {
+                logRegistrationError("persist registration record failed", error);
+              }),
+            ),
           );
         }),
       );
@@ -737,7 +752,7 @@ function makeAccountRegistration(scopeAccountId: string | null) {
       const nowIso = new Date(Date.now()).toISOString();
       const activity = startAccountActivity({
         title: "Lecturn",
-        subtitle: "Agent work in progress",
+        subtitle: m(msg("Agent work in progress")),
         activeCount: 1,
         updatedAt: nowIso,
         activities: [
@@ -748,7 +763,7 @@ function makeAccountRegistration(scopeAccountId: string | null) {
             threadTitle: input.threadTitle,
             modelTitle: "",
             phase: "starting",
-            status: "Connecting",
+            status: m(msg("Connecting", { $context: "agent status" })),
             updatedAt: nowIso,
             deepLink: "/",
           },
@@ -818,7 +833,7 @@ function makeAccountRegistration(scopeAccountId: string | null) {
   });
 
   function runRegistrationInBackground<E>(
-    operation: Effect.Effect<unknown, E, ManagedRelay.ManagedRelayClient>,
+    operation: Effect.Effect<unknown, E, AgentAwarenessRegistrationServices>,
     context: string,
   ): void {
     void (async () => {
@@ -907,28 +922,32 @@ function makeAccountRegistration(scopeAccountId: string | null) {
   const registerDevice = Effect.fn("remoteRegistration.registerDevice")(function* (
     input: RegisterDeviceInput,
     expectedGeneration: number,
-  ): Effect.fn.Return<void, AgentAwarenessRegistrationError, ManagedRelay.ManagedRelayClient> {
+  ): Effect.fn.Return<void, AgentAwarenessRegistrationError, AgentAwarenessRegistrationServices> {
     if (!canRegisterPushNotifications()) {
       return;
     }
 
+    const storage = yield* MobileStorage.MobileStorage;
+    const preferencesStore = yield* MobilePreferencesStore;
     const [deviceId, storedPreferences] = yield* Effect.all([
-      Effect.tryPromise({
-        try: () => loadOrCreateAgentAwarenessDeviceId(),
-        catch: (cause) =>
-          new AgentAwarenessOperationError({
-            operation: "load-device-registration-identifier",
-            cause,
-          }),
-      }),
-      Effect.tryPromise({
-        try: () => loadPreferences(),
-        catch: (cause) =>
-          new AgentAwarenessOperationError({
-            operation: "load-device-registration-preferences",
-            cause,
-          }),
-      }),
+      storage.loadOrCreateAgentAwarenessDeviceId.pipe(
+        Effect.mapError(
+          (cause) =>
+            new AgentAwarenessOperationError({
+              operation: "load-device-registration-identifier",
+              cause,
+            }),
+        ),
+      ),
+      preferencesStore.load.pipe(
+        Effect.mapError(
+          (cause) =>
+            new AgentAwarenessOperationError({
+              operation: "load-device-registration-preferences",
+              cause,
+            }),
+        ),
+      ),
     ]);
     const preferences = mergeAgentAwarenessRegistrationPreferences(
       storedPreferences,
@@ -955,6 +974,7 @@ function makeAccountRegistration(scopeAccountId: string | null) {
         deviceId,
         label:
           Constants.deviceName?.trim() ||
+          // oxlint-disable-next-line lecturn/no-untranslated-copy -- device label stored on the relay and shown to every client
           (Platform.OS === "android" ? "Android device" : "iOS device"),
         ...(Platform.OS === "android"
           ? {
@@ -979,7 +999,7 @@ function makeAccountRegistration(scopeAccountId: string | null) {
   function registerDeviceForCurrentUser(): Effect.Effect<
     void,
     AgentAwarenessRegistrationError,
-    ManagedRelay.ManagedRelayClient
+    AgentAwarenessRegistrationServices
   > {
     // The generation is read when the effect is built, not when it runs, so a
     // sign-out in between cancels this registration.
@@ -1056,14 +1076,15 @@ function makeAccountRegistration(scopeAccountId: string | null) {
   function refreshAgentAwarenessRegistration(): Effect.Effect<
     void,
     never,
-    ManagedRelay.ManagedRelayClient
+    AgentAwarenessRegistrationServices
   > {
+    const generation = deviceRegistrationGeneration;
     return registerDeviceForCurrentUser().pipe(
       Effect.catch((error) =>
         Effect.sync(() => {
           // Same rationale as the queued path: a failed refresh does not undo an
           // already accepted registration.
-          if (registrationStatus !== "registered") {
+          if (generation === deviceRegistrationGeneration && registrationStatus !== "registered") {
             setRegistrationStatus("failed");
           }
           logRegistrationError("device registration refresh failed", error);
@@ -1074,11 +1095,12 @@ function makeAccountRegistration(scopeAccountId: string | null) {
 
   function updateAgentAwarenessRegistrationPreferences(
     preferencesOverride: Partial<Preferences>,
-  ): Effect.Effect<void, AgentAwarenessRegistrationError, ManagedRelay.ManagedRelayClient> {
-    return registerDevice({ preferencesOverride }, deviceRegistrationGeneration).pipe(
+  ): Effect.Effect<void, AgentAwarenessRegistrationError, AgentAwarenessRegistrationServices> {
+    const generation = deviceRegistrationGeneration;
+    return registerDevice({ preferencesOverride }, generation).pipe(
       Effect.tapError((error) =>
         Effect.sync(() => {
-          if (registrationStatus !== "registered") {
+          if (generation === deviceRegistrationGeneration && registrationStatus !== "registered") {
             setRegistrationStatus("failed");
           }
           logRegistrationError("device preference registration refresh failed", error);
@@ -1116,15 +1138,17 @@ function makeAccountRegistration(scopeAccountId: string | null) {
     "remoteRegistration.unregisterAgentAwarenessDeviceStrict",
   )(function* (
     tokenProvider: () => Promise<string | null>,
-  ): Effect.fn.Return<void, AgentAwarenessRegistrationError, ManagedRelay.ManagedRelayClient> {
-    const deviceId = yield* Effect.tryPromise({
-      try: () => loadAgentAwarenessDeviceId(),
-      catch: (cause) =>
-        new AgentAwarenessOperationError({
-          operation: "load-device-unregistration-identifier",
-          cause,
-        }),
-    });
+  ): Effect.fn.Return<void, AgentAwarenessRegistrationError, AgentAwarenessRegistrationServices> {
+    const storage = yield* MobileStorage.MobileStorage;
+    const deviceId = yield* storage.loadAgentAwarenessDeviceId.pipe(
+      Effect.mapError(
+        (cause) =>
+          new AgentAwarenessOperationError({
+            operation: "load-device-unregistration-identifier",
+            cause,
+          }),
+      ),
+    );
     if (!deviceId) {
       return;
     }
@@ -1133,7 +1157,7 @@ function makeAccountRegistration(scopeAccountId: string | null) {
 
   function unregisterAgentAwarenessDeviceForCurrentUser(
     tokenProvider: () => Promise<string | null>,
-  ): Effect.Effect<void, never, ManagedRelay.ManagedRelayClient> {
+  ): Effect.Effect<void, never, AgentAwarenessRegistrationServices> {
     return unregisterAgentAwarenessDeviceStrict(tokenProvider).pipe(
       Effect.catch((error) =>
         Effect.sync(() => {
@@ -1147,7 +1171,11 @@ function makeAccountRegistration(scopeAccountId: string | null) {
     "remoteRegistration.registerLiveActivityPushToken",
   )(function* (input: {
     readonly activity: LiveActivity<AgentActivityProps>;
-  }): Effect.fn.Return<boolean, AgentAwarenessRegistrationError, ManagedRelay.ManagedRelayClient> {
+  }): Effect.fn.Return<
+    boolean,
+    AgentAwarenessRegistrationError,
+    AgentAwarenessRegistrationServices
+  > {
     if (!canRegisterRemoteLiveActivities()) {
       return false;
     }
@@ -1202,7 +1230,11 @@ function makeAccountRegistration(scopeAccountId: string | null) {
     "remoteRegistration.registerLiveActivityPushTokenValue",
   )(function* (input: {
     readonly activityPushToken: string;
-  }): Effect.fn.Return<boolean, AgentAwarenessRegistrationError, ManagedRelay.ManagedRelayClient> {
+  }): Effect.fn.Return<
+    boolean,
+    AgentAwarenessRegistrationError,
+    AgentAwarenessRegistrationServices
+  > {
     const generation = deviceRegistrationGeneration;
     if (!relayTokenProvider) return false;
     const acceptedAt = registeredActivityPushTokens.get(input.activityPushToken);
@@ -1212,14 +1244,16 @@ function makeAccountRegistration(scopeAccountId: string | null) {
     ) {
       return true;
     }
-    const deviceId = yield* Effect.tryPromise({
-      try: () => loadOrCreateAgentAwarenessDeviceId(),
-      catch: (cause) =>
-        new AgentAwarenessOperationError({
-          operation: "load-live-activity-registration-identifier",
-          cause,
-        }),
-    });
+    const storage = yield* MobileStorage.MobileStorage;
+    const deviceId = yield* storage.loadOrCreateAgentAwarenessDeviceId.pipe(
+      Effect.mapError(
+        (cause) =>
+          new AgentAwarenessOperationError({
+            operation: "load-live-activity-registration-identifier",
+            cause,
+          }),
+      ),
+    );
     const registered = yield* registerLiveActivityWithRelay({
       deviceId,
       activityPushToken: input.activityPushToken,
@@ -1248,7 +1282,7 @@ function makeAccountRegistration(scopeAccountId: string | null) {
 
   const refreshActiveLiveActivityRemoteRegistration = Effect.fn(
     "remoteRegistration.refreshActiveLiveActivityRemoteRegistration",
-  )(function* (): Effect.fn.Return<void, never, ManagedRelay.ManagedRelayClient> {
+  )(function* (): Effect.fn.Return<void, never, AgentAwarenessRegistrationServices> {
     if (!canRegisterRemoteLiveActivities() || !relayTokenProvider) {
       return;
     }
@@ -1322,14 +1356,17 @@ function makeAccountRegistration(scopeAccountId: string | null) {
         return;
       }
       const { snapshot } = widgetRead;
-      const preferences = yield* Effect.tryPromise({
-        try: () => loadPreferences(),
-        catch: (cause) =>
-          new AgentAwarenessOperationError({
-            operation: "load-live-activity-prime-preferences",
-            cause,
-          }),
-      }).pipe(Effect.orElseSucceed(() => null));
+      const preferencesStore = yield* MobilePreferencesStore;
+      const preferences = yield* preferencesStore.load.pipe(
+        Effect.mapError(
+          (cause) =>
+            new AgentAwarenessOperationError({
+              operation: "load-live-activity-prime-preferences",
+              cause,
+            }),
+        ),
+        Effect.orElseSucceed(() => null),
+      );
       // A sign-out, account switch, or newer read during the preference read
       // makes this snapshot stale; priming now could bring old rows back.
       if (!isNewestRead()) {

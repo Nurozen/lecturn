@@ -1,3 +1,4 @@
+import { isHiddenInProjectsMode } from "@lecturn/client-runtime/state/app-projects";
 import type { EnvironmentProject } from "@lecturn/client-runtime/state/models";
 import type { EnvironmentConnectionSummary } from "@lecturn/client-runtime/state/presentation";
 
@@ -43,6 +44,7 @@ export function pullRequestFallbackEnvironment(
     (project) =>
       project.environmentId !== target.environmentId &&
       connectedEnvironmentIds.has(project.environmentId) &&
+      !isHiddenInProjectsMode(project) &&
       project.repositoryIdentity?.canonicalKey.toLowerCase() === key,
   );
   return copy ? { environmentId: String(copy.environmentId), projectId: String(copy.id) } : null;

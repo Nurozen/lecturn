@@ -58,6 +58,22 @@ describe("semantic activity changes", () => {
     expect(activityChanges([], [running])).toMatchObject({ rowId: running.id, state: "active" });
     expect(activityChanges([], [row(), row({ id: "settled", status: "Settled" })])).toBeUndefined();
   });
+  it("labels every announced state in plain English, with the row's title in it", () => {
+    const labels = (["active", "attention", "failed", "complete", "idle", "offline"] as const).map(
+      (visualState) => {
+        const prior = row({ visualState: visualState === "active" ? "idle" : "active" });
+        return activityChanges([prior], [row({ title: "Fix {count} tests", visualState })])?.label;
+      },
+    );
+    expect(labels).toEqual([
+      "Fix {count} tests · In progress",
+      "Fix {count} tests · Needs attention",
+      "Fix {count} tests · Failed",
+      "Fix {count} tests · Complete",
+      "Fix {count} tests · Idle",
+      "Fix {count} tests · Offline",
+    ]);
+  });
   it("ignores streamed prose, metadata, actions, ordering and removal", () => {
     const first = row({ status: "Working" });
     const second = row({ id: "second" });

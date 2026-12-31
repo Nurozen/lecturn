@@ -48,6 +48,7 @@ const seed = Effect.gen(function* () {
     ["completed", "provider-turn.updated", { id: "turn-1", status: "completed" }],
     ["running", "provider-turn.updated", { id: "turn-2", status: "running" }],
     ["visited", "thread.visited", {}],
+    ["issue", "thread.issue-synced", {}],
     ["renamed", "thread.metadata-updated", {}],
   ] as const;
   for (const threadId of [appThreadId, plainThreadId]) {
@@ -104,7 +105,7 @@ it.effect("deletes only superseded events and publishes no pruned mark by defaul
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* seed;
-    // A later visit or rename supersedes an earlier visit; everything else stays.
+    // A later rename supersedes an earlier visit and issue sync; everything else stays.
     const kept = ["message", "completed", "running", "renamed"];
     assert.deepEqual(yield* pruneAndList, [
       ...kept.map((id) => `${appThreadId}:${id}`),
@@ -136,13 +137,14 @@ it.effect("keeps an app thread's newest history event, so its Lecturn Apps revis
 it.effect("keeps every event above the compaction floor", () =>
   Effect.gen(function* () {
     yield* seed;
-    // The floor sits at the plain thread's completed turn (sequence 7).
+    // The floor sits at the plain thread's completed turn (sequence 8).
     assert.deepEqual(yield* pruneAndList, [
       `${appThreadId}:completed`,
       `${appThreadId}:renamed`,
       `${plainThreadId}:running`,
       `${plainThreadId}:visited`,
+      `${plainThreadId}:issue`,
       `${plainThreadId}:renamed`,
     ]);
-  }).pipe(Effect.provide(layer(Option.some(7)))),
+  }).pipe(Effect.provide(layer(Option.some(8)))),
 );

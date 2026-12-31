@@ -8,16 +8,17 @@ import {
   type AuthCreatePairingCredentialInput,
   type AuthMcpClientAccess,
   type AuthPairingCredentialResult,
-  mcpClientScopes,
 } from "@lecturn/contracts";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import type * as HttpClient from "effect/http/HttpClient";
 import * as Option from "effect/Option";
 import type { Atom } from "effect/reactivity";
+import { msg } from "gt-i18n";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
+import { type MarkedText, markedTextEnglish } from "../errors/translatable.ts";
 import type { PreparedConnection } from "../connection/model.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
@@ -28,19 +29,31 @@ import { createEnvironmentCommand } from "./runtime.ts";
 const MINT_TIMEOUT_MS = 8_000;
 const PEER_PAIRING_CODE_LABEL = "Lecturn link";
 const MCP_APPROVAL_CODE_LABEL = "App sign-in";
+const OUTDATED_TEXT = msg(
+  "That environment runs an older version of Lecturn. Update it, then link it again.",
+);
 
 /** Minting failed; the user can still paste a code from the other environment. */
 export class PeerPairingCodeError extends Schema.TaggedError<PeerPairingCodeError>()(
   "PeerPairingCodeError",
   {
-    reason: Schema.Literals(["not_allowed", "unavailable"]),
+    reason: Schema.Literals(["not_allowed", "outdated", "unavailable"]),
     cause: Schema.Defect(),
   },
 ) {
   override get message(): string {
-    return this.reason === "not_allowed"
-      ? "Your session there cannot create pairing codes. Paste a code from there instead."
-      : "Could not get a pairing code from there. Paste a code from there instead.";
+    switch (this.reason) {
+      case "not_allowed":
+        return "Your session there cannot create pairing codes. Paste a code from there instead.";
+      case "outdated":
+        return markedTextEnglish([OUTDATED_TEXT]);
+      case "unavailable":
+        return "Could not get a pairing code from there. Paste a code from there instead.";
+    }
+  }
+
+  get i18nMessage(): MarkedText | undefined {
+    return this.reason === "outdated" ? [OUTDATED_TEXT] : undefined;
   }
 }
 
@@ -87,6 +100,15 @@ const mintOnEnvironment = Effect.fnUntraced(function* (payload: AuthCreatePairin
       cause: "The environment is not connected.",
     });
   }
+  if (
+    payload.purpose === "peer-link" &&
+    prepared.value.descriptor?.capabilities.peerLinkPairingCodes !== true
+  ) {
+    return yield* new PeerPairingCodeError({
+      reason: "outdated",
+      cause: "The environment does not support peer-link pairing codes.",
+    });
+  }
   return yield* mintPairingCredential(prepared.value, payload);
 });
 
@@ -100,7 +122,19 @@ export function createPeerPairingCodeCommand<R, E>(
   return createEnvironmentCommand(runtime, {
     label: "environment-data:peer-pairing-code:mint",
     execute: (access: AuthMcpClientAccess) =>
-      mintOnEnvironment({ label: PEER_PAIRING_CODE_LABEL, scopes: mcpClientScopes(access) }).pipe(
+      mintOnEnvironment({
+        label: PEER_PAIRING_CODE_LABEL,
+        access,
+        purpose: "peer-link",
+      }).pipe(
+        Effect.filterOrFail(
+          (minted) => minted.purpose === "peer-link" && minted.access === access,
+          () =>
+            new PeerPairingCodeError({
+              reason: "unavailable",
+              cause: "The environment did not issue a peer-link code.",
+            }),
+        ),
         Effect.map((minted) => minted.credential),
       ),
   });

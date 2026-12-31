@@ -94,4 +94,34 @@ it("acts at an administrator's ceiling for a client approved above it", () => {
   ).toEqual({ runtimeMode: "approval-required", interactionMode: "plan" });
   expect(modes(scope("auto-accept-edits"), "auto").runtimeMode).toBe("auto-accept-edits");
   expect(modes(scope("full-access")).runtimeMode).toBe("full-access");
+  // The scope says what the ceiling is, for a thread caller too.
+  expect(
+    McpInvocationContext.withRuntimeModeCeiling(scope("full-access"), "auto").runtimeModeCeiling,
+  ).toBe("auto");
+  expect(
+    McpInvocationContext.withRuntimeModeCeiling(
+      { ...scope("full-access"), client: undefined },
+      "auto",
+    ).runtimeModeCeiling,
+  ).toBe("auto");
+});
+
+it.effect("lists workflow events for outside clients, never for a linked environment", () => {
+  const listedFor = (linked: boolean) =>
+    Effect.sync(McpInvocationContext.hiddenUnlessWorkflowEvents).pipe(
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        environmentId: EnvironmentId.make("environment-1"),
+        requestNamespace: "client:session-1",
+        thread: undefined,
+        client: { sessionId: "session-1", label: "Box", access: "full-access", linked },
+        capabilities: new Set(["orchestration"] as const),
+        issuedAt: 1,
+        workflows: true,
+      }),
+    );
+
+  return Effect.gen(function* () {
+    expect(yield* listedFor(false)).toBe(true);
+    expect(yield* listedFor(true)).toBe(false);
+  });
 });

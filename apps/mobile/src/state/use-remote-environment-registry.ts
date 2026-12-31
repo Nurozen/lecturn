@@ -1,13 +1,17 @@
 import * as Dialog from "../components/ui/Dialog";
+import { errorDisplayMessage } from "@lecturn/client-runtime/errors";
 import { useAtomValue } from "@effect/atom-react";
 import { Discovery } from "@lecturn/client-runtime/relay";
 import type { EnvironmentId } from "@lecturn/contracts";
 import * as Cause from "effect/Cause";
+import { msg } from "gt-react-native";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { runAtomCommand } from "@lecturn/client-runtime/state/runtime";
+import { m } from "../i18n/messages";
 
 import { useConnectionController } from "../features/connection/useConnectionController";
 import { useAdaptiveWorkspaceLayout } from "../features/layout/adaptive-workspace-context";
+import { useRetryEnvironment } from "../features/connection/useRetryEnvironment";
 import { environmentPresentations } from "./presentation";
 import { useWorkspaceConnectionState, useWorkspaceEnvironments } from "./workspace";
 import type { SavedRemoteConnection } from "../lib/connection";
@@ -21,11 +25,15 @@ import { relayEnvironmentDiscovery } from "./relay";
 import { connectPairingUrl as connectPairingUrlCommand } from "../connection/onboarding";
 
 const RELAY_REMOVAL_ACCOUNT_NOTE: Record<Discovery.RelayEnvironmentRegistration, string> = {
-  registered:
-    "It stays on your Lecturn Connect account and keeps its host space. Deregister it under Settings → Manage account → Lecturn Connect to free it.",
-  unregistered: "It's no longer on your Lecturn Connect account.",
-  unknown:
-    "This doesn't change your Lecturn Connect account. To deregister it there, use Settings → Manage account → Lecturn Connect.",
+  registered: msg(
+    "It stays on your {connect} account and keeps using a host space. To free that space, deregister it under Settings → Manage account → {connect}.",
+    { connect: "Lecturn Connect" },
+  ),
+  unregistered: msg("It's no longer on your {connect} account.", { connect: "Lecturn Connect" }),
+  unknown: msg(
+    "This doesn't change your {connect} account. To deregister it there, use Settings → Manage account → {connect}.",
+    { connect: "Lecturn Connect" },
+  ),
 };
 
 const connectionPairingUrlAtom = Atom.make("").pipe(
@@ -64,14 +72,14 @@ export async function pairEnvironment(
     return { ok: true, error: null };
   }
   const error = Cause.squash(result.cause);
-  const message = error instanceof Error ? error.message : "Failed to pair with the environment.";
+  const message = errorDisplayMessage(error, m) ?? m(msg("Failed to pair with the environment."));
   if (
     error !== null &&
     typeof error === "object" &&
     "reason" in error &&
     error.reason === "unsupported"
   ) {
-    Dialog.alert("Client not supported", message);
+    Dialog.alert(m(msg("Client not supported")), message);
     return { ok: false, error: null };
   }
   return { ok: false, error: message };
@@ -165,8 +173,7 @@ export function useRemoteConnections() {
   const onConnectPress = (pairingUrl?: string, expectedEnvironmentId?: EnvironmentId) =>
     pairEnvironment(pairingUrl ?? connectionPairingUrl, expectedEnvironmentId);
 
-  const onReconnectEnvironment = (environmentId: EnvironmentId) =>
-    controller.retryEnvironment(environmentId);
+  const onReconnectEnvironment = useRetryEnvironment();
   const onSetEnvironmentEnabled = (environmentId: EnvironmentId, enabled: boolean) =>
     controller.setEnvironmentEnabled(environmentId, enabled);
   const onUpdateEnvironment = (
@@ -182,7 +189,7 @@ export function useRemoteConnections() {
       return;
     }
     const remove = {
-      text: "Remove",
+      text: m(msg("Remove")),
       style: "destructive",
       onPress: () => {
         void controller.removeEnvironment(environmentId);
@@ -196,23 +203,31 @@ export function useRemoteConnections() {
         environmentId,
       );
       const openSettings = {
-        text: "Open Settings",
+        text: m(msg("Open Settings")),
         // From the Connections sheet, Settings would otherwise open under it.
         onPress: () => openWorkspaceTab("settings", { closeSheets: true }),
       };
+      const cancel = { text: m(msg("Cancel")), style: "cancel" } as const;
       Dialog.alert(
-        "Remove from this device?",
-        `Forget ${environment.environmentLabel} and its cached threads on this device.\n\n${RELAY_REMOVAL_ACCOUNT_NOTE[registration]}`,
-        registration === "unregistered"
-          ? [{ text: "Cancel", style: "cancel" }, remove]
-          : [{ text: "Cancel", style: "cancel" }, openSettings, remove],
+        m(msg("Remove from this device?")),
+        `${m(
+          msg("Forget {name} and its cached threads on this device.", {
+            name: environment.environmentLabel,
+          }),
+        )}\n\n${m(RELAY_REMOVAL_ACCOUNT_NOTE[registration])}`,
+        registration === "unregistered" ? [cancel, remove] : [cancel, openSettings, remove],
       );
       return;
     }
     Dialog.alert(
-      "Remove from this device?",
-      `Forget ${environment.environmentLabel} and its cached threads on this device. Switch it off instead to keep it saved.`,
-      [{ text: "Cancel", style: "cancel" }, remove],
+      m(msg("Remove from this device?")),
+      m(
+        msg(
+          "Forget {name} and its cached threads on this device. Switch it off instead to keep it saved.",
+          { name: environment.environmentLabel },
+        ),
+      ),
+      [{ text: m(msg("Cancel")), style: "cancel" }, remove],
     );
   };
 

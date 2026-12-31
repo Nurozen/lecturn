@@ -29,18 +29,21 @@ const LISTED_OVERLAY_ROUTES: ReadonlySet<string> = new Set([
   "NewTaskEnvironment",
   "NewTaskBranch",
   "NewTaskImportSession",
+  "NewTaskRepositories",
   "SettingsLegal",
   "SettingsAuth",
   "SettingsAddAccount",
   "SettingsWaitlist",
   "ThreadAgents",
   "ThreadBackgroundWork",
+  "ThreadGuestShare",
   "ThreadPullRequests",
   "ThreadQueue",
   "ThreadReviewComment",
   "ThreadDevicePreview",
   "ThreadBrowserPreview",
   "ThreadSettingsSheet",
+  "WorkflowStep",
 ]);
 
 // Every route whose `presentation` is a sheet or modal, read from the root stack's config once.

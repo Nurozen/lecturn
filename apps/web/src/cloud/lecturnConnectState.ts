@@ -3,6 +3,7 @@ import type {
   RelayManagedEndpoint,
   RelayManagedEndpointProviderKind,
 } from "@lecturn/contracts/relay";
+import { parseUrl } from "@lecturn/shared/url";
 
 // Require managed discovery: stale tunnel config after a publish-only switch causes endpoint_provider_not_managed.
 export function isManagedTunnelActive(
@@ -14,6 +15,23 @@ export function isManagedTunnelActive(
     linkState.linkRevoked !== true &&
     localManagedTunnel &&
     (relayProviderKind === undefined || relayProviderKind === "cloudflare_tunnel")
+  );
+}
+
+/**
+ * Whether reaching `desired` links or relinks the environment, which needs `relay:configure`.
+ * Unlinking and preference changes on the current link only need `relay:write`.
+ */
+export function cloudChangeReplacesLink(
+  linkState: EnvironmentCloudLinkStateResult,
+  relayProviderKind: RelayManagedEndpointProviderKind | undefined,
+  desired: { readonly managedTunnel: boolean; readonly publish: boolean },
+) {
+  return (
+    (desired.managedTunnel || desired.publish) &&
+    (!linkState.linked ||
+      linkState.linkRevoked === true ||
+      isManagedTunnelActive(linkState, relayProviderKind) !== desired.managedTunnel)
   );
 }
 
@@ -31,9 +49,9 @@ export function lecturnConnectMcpUrl(input: {
   readonly relayEndpoint: RelayManagedEndpoint | undefined;
 }): string | null {
   const url = input.thisMachine
-    ? URL.parse(`https://${input.tunnelHostname ?? ""}`)
+    ? parseUrl(`https://${input.tunnelHostname ?? ""}`)
     : input.relayEndpoint?.providerKind === "cloudflare_tunnel"
-      ? URL.parse(input.relayEndpoint.httpBaseUrl)
+      ? parseUrl(input.relayEndpoint.httpBaseUrl)
       : null;
   return url?.protocol === "https:" && TUNNEL_HOSTNAME.test(url.hostname)
     ? `${url.origin}/mcp`
@@ -48,24 +66,17 @@ export type LecturnConnectTurnOn =
 
 /**
  * Settings and the MCP wizard share this, so a Turn on control shows only where linking works.
- * `linkableHere` is the environment's own answer for the desktop app's session (its link state). It
- * is false over SSH: a link made there would point the tunnel at the forwarded port on this computer.
- * `localBrowser` is a browser on the host itself: the server signs link proofs for that address too.
+ * `linkableHere` is the environment's own answer for this session (its link state).
  */
 export function resolveLecturnConnectTurnOn(input: {
-  readonly desktopApp: boolean;
   readonly linkableHere: boolean;
-  readonly localBrowser: boolean;
   readonly cloudConfigured: boolean;
   readonly canReadRelay: boolean;
   readonly canWriteRelay: boolean;
   readonly connectDenial: string | undefined;
 }): LecturnConnectTurnOn {
   if (input.connectDenial !== undefined) return { kind: "policy", reason: input.connectDenial };
-  return (input.desktopApp ? input.linkableHere : input.localBrowser) &&
-    input.cloudConfigured &&
-    input.canReadRelay &&
-    input.canWriteRelay
+  return input.linkableHere && input.cloudConfigured && input.canReadRelay && input.canWriteRelay
     ? { kind: "here" }
     : { kind: "on-host" };
 }

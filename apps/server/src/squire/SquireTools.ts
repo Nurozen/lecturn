@@ -34,6 +34,7 @@ import {
   mergeSquireSummaryOverlay,
   renderSquireTurnSummary,
 } from "@lecturn/contracts";
+import { cutText } from "@lecturn/shared/String";
 import type { ProviderInstance } from "@lecturn/provider-core/server/driver";
 import { stableStringify } from "@lecturn/shared/relaySigning";
 import { threadPullRequestKeyOf } from "../sourceControl/threadPullRequests.ts";
@@ -465,7 +466,8 @@ const squireDetailExcerpt = (text: string, max = SQUIRE_DETAIL_MAX_CHARS) => {
   if (text.length <= max) return text;
   const marker = "\n…\n";
   const head = Math.floor(max / 4);
-  return `${text.slice(0, head)}${marker}${text.slice(text.length - (max - head - marker.length))}`;
+  const tail = text.slice(text.length - (max - head - marker.length));
+  return `${cutText(text, head)}${marker}${tail.replace(/^[\uDC00-\uDFFF]/, "")}`;
 };
 
 // ── Service ───────────────────────────────────────────────────

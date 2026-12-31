@@ -46,6 +46,7 @@ import { makeProviderFailure } from "@lecturn/provider-core/server/failure";
 import * as ProjectStore from "../ProjectStore.ts";
 import * as McpProviderSessions from "@lecturn/provider-core/server/McpProviderSessions";
 import * as RuntimeLayer from "../runtimeLayer.ts";
+import { layerRuntimeNeeds } from "../ProviderTurnStartService.testkit.ts";
 
 const driver = ProviderDriverKind.make("codex");
 const instanceId = ProviderInstanceId.make("codex");
@@ -93,6 +94,7 @@ const TestLayer = Layer.mergeAll(
   Layer.provide(
     ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-orchestration-v2-fork-" }),
   ),
+  Layer.provide(layerRuntimeNeeds),
   Layer.provide(ServerSettings.layerTest()),
   Layer.provide(
     Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {

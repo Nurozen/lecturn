@@ -1,6 +1,6 @@
 import { useSettingsAccountGlass } from "../settings/useSettingsAccountGlass";
 import { useAtomValue } from "@effect/atom-react";
-import { staveRpcErrorMessage } from "@lecturn/client-runtime/errors";
+import { staveRpcErrorMessage, thrownErrorMessage } from "@lecturn/client-runtime/errors";
 import { squashAtomCommandFailure } from "@lecturn/client-runtime/state/runtime";
 import type {
   EnvironmentId,
@@ -8,12 +8,17 @@ import type {
   StaveSagaMembership,
   StaveSagaReview,
 } from "@lecturn/contracts";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { useEffect, useRef, useState } from "react";
 
+import { m } from "../../i18n/messages";
 import { notifyStaveMutation } from "../../staveMutation";
 import { staveSagaReviewLines } from "../../lib/staveProjectDeletion.logic";
 import { randomUUID } from "../../lib/utils";
-import { staveOperationUnavailableReason } from "./staveCompatibility.logic";
+import {
+  staveOperationUnavailableReason,
+  staveUnsupportedOperation,
+} from "./staveCompatibility.logic";
 import { staveDryRun, staveSpaceStatusRead, useStaveStatus } from "../../state/stave";
 import { staveOperations } from "../../state/staveOperations";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -38,6 +43,12 @@ import {
   staveOperationLossCopy,
   staveRefusalCode,
 } from "./staveConfirm.logic";
+
+const MEMORY_FATE_LABELS = {
+  keep: msg("keep", { $context: "what happens to the memory of a Stave space" }),
+  contribute: msg("contribute", { $context: "what happens to the memory of a Stave space" }),
+  destroy: msg("destroy", { $context: "what happens to the memory of a Stave space" }),
+};
 
 type Preview = {
   key: string;
@@ -72,6 +83,8 @@ export function StaveConfirmDialog({
   membershipWorkspaceRoot?: string | undefined;
   lifecycleIsSaga?: boolean | undefined;
 }) {
+  const gt = useGT();
+  const messages = useMessages();
   const glass = useSettingsAccountGlass(environmentId);
   const [forced, setForced] = useState("force" in initial && initial.force);
   const [sagaConfirmed, setSagaConfirmed] = useState(false);
@@ -115,12 +128,14 @@ export function StaveConfirmDialog({
     return forced ? forceStaveOperation(next) : next;
   })();
   const status = useStaveStatus(environmentId);
+  const unsupported = staveUnsupportedOperation(status.data, operation, lifecycleIsSaga);
   const unavailableReason = staveOperationUnavailableReason(
     status.data,
     operation,
+    messages,
     lifecycleIsSaga,
   );
-  const key = JSON.stringify([environmentId, operation, attempt, unavailableReason]);
+  const key = JSON.stringify([environmentId, operation, attempt, unsupported]);
   const state = useAtomValue(staveOperations.stateAtom(operationId));
   const dryRun = useAtomCommand(staveDryRun, { reportFailure: false });
   const run = useAtomCommand(staveOperations.run, { reportFailure: false });
@@ -139,7 +154,7 @@ export function StaveConfirmDialog({
   useEffect(() => {
     let stale = false;
     if (started) return;
-    if (unavailableReason) return;
+    if (unsupported !== null) return;
     void dryRun({ environmentId, input: { operation } }).then((result) => {
       if (stale) return;
       if (result._tag === "Success")
@@ -149,8 +164,9 @@ export function StaveConfirmDialog({
         setPreview({
           key,
           error:
-            staveRpcErrorMessage(error) ??
-            (error instanceof Error ? error.message : "The dry run failed."),
+            staveRpcErrorMessage(error, m) ??
+            thrownErrorMessage(error, m) ??
+            m(msg("The dry run failed.")),
           code: staveRefusalCode(error),
         });
       }
@@ -158,7 +174,7 @@ export function StaveConfirmDialog({
     return () => {
       stale = true;
     };
-  }, [environmentId, operation, key, dryRun, started, unavailableReason]);
+  }, [environmentId, operation, key, dryRun, started, unsupported]);
 
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- notifies the Stave mutation bus and the dialog's owner once the streamed operation reaches a terminal state
   useEffect(() => {
@@ -238,12 +254,14 @@ export function StaveConfirmDialog({
       <AlertDialogPopup {...glass} surface="glass" className="max-w-xl">
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
-          <AlertDialogDescription>{staveOperationLossCopy(operation)}</AlertDialogDescription>
+          <AlertDialogDescription>
+            {staveOperationLossCopy(operation, messages)}
+          </AlertDialogDescription>
         </AlertDialogHeader>
         <div className="flex max-h-[60vh] flex-col gap-4 overflow-y-auto px-6 pb-6">
           {changesMemory && !started ? (
             <Label className="flex items-center justify-between">
-              Memory fate
+              <T>Memory fate</T>
               <Select
                 value={memory}
                 onValueChange={(value) => {
@@ -256,18 +274,18 @@ export function StaveConfirmDialog({
                 }}
               >
                 <SelectTrigger data-lecturn-hover className="ms-1 w-44">
-                  <SelectValue />
+                  <SelectValue>{() => messages(MEMORY_FATE_LABELS[memory])}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
                   <SelectItem data-lecturn-hover value="keep">
-                    Keep
+                    {gt("Keep", { $context: "keep the memory of a Stave space" })}
                   </SelectItem>
                   <SelectItem data-lecturn-hover value="contribute">
-                    Contribute and keep
+                    <T>Contribute and keep</T>
                   </SelectItem>
                   {canDestroyMemory ? (
                     <SelectItem data-lecturn-hover value="destroy">
-                      Destroy owned memory
+                      <T>Destroy owned memory</T>
                     </SelectItem>
                   ) : null}
                 </SelectPopup>
@@ -276,54 +294,61 @@ export function StaveConfirmDialog({
           ) : null}
           {memory === "destroy" && changesMemory ? (
             <p className="text-sm text-destructive-foreground">
-              Owned memory stores will be permanently destroyed.
+              <T>Owned memory stores will be permanently destroyed.</T>
             </p>
           ) : null}
           {operation.kind === "removePartialSpace" ? (
             <p className="text-sm text-destructive-foreground">
-              Owned memory created for this partial space will be destroyed. Stores owned elsewhere
-              are kept.
+              <T>
+                Owned memory created for this partial space will be destroyed. Stores owned
+                elsewhere are kept.
+              </T>
             </p>
           ) : null}
           {forced ? (
             <p className="text-sm font-medium text-destructive-foreground">
-              Force may discard uncommitted changes and affect dependent spaces. Memory-in-use
-              guards still apply.
+              <T>
+                Force may discard uncommitted changes and affect dependent spaces. Memory-in-use
+                guards still apply.
+              </T>
             </p>
           ) : null}
           {membership && (refusal === "saga_member" || sagaConfirmed) ? (
             <p className="text-sm text-destructive-foreground">
-              This space belongs to saga {membership.sagaId}. Removing it also drops{" "}
-              {membership.dependentEdges.length} dependent ordering edges. If destruction fails, use
-              the reported edges to repair membership manually.
+              {gt(
+                "{count, plural, one {This space belongs to saga {saga}. Removing it also drops {count} dependent ordering edge. If destruction fails, use the reported edge to repair membership manually.} other {This space belongs to saga {saga}. Removing it also drops {count} dependent ordering edges. If destruction fails, use the reported edges to repair membership manually.}}",
+                { count: membership.dependentEdges.length, saga: membership.sagaId },
+              )}
             </p>
           ) : null}
           {!started && currentPreview?.sagaReview ? (
             <div className="whitespace-pre-wrap text-sm">
-              {staveSagaReviewLines(currentPreview.sagaReview).join("\n")}
+              {staveSagaReviewLines(currentPreview.sagaReview, messages).join("\n")}
             </div>
           ) : null}
           {!started && currentPreview?.plan && reviewedOperation === null ? (
             <p role="alert" className="text-sm text-destructive-foreground">
-              A matching saga review is required. Refresh the plan before confirming.
+              <T>A matching saga review is required. Refresh the plan before confirming.</T>
             </p>
           ) : null}
           {!started ? (
             currentPreview === null ? (
-              <p className="text-sm text-muted-foreground">Preparing the dry-run plan…</p>
+              <p className="text-sm text-muted-foreground">
+                <T>Preparing the dry-run plan…</T>
+              </p>
             ) : currentPreview.error ? (
               <p role="alert" className="whitespace-pre-wrap text-sm text-destructive-foreground">
                 {currentPreview.error}
               </p>
             ) : (
               <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-lg border bg-muted/35 p-3 text-xs">
-                {currentPreview.plan?.join("\n") || "Stave reported no planned changes."}
+                {currentPreview.plan?.join("\n") || gt("Stave reported no planned changes.")}
               </pre>
             )
           ) : state.status === "idle" ? (
             <p aria-live="polite" className="flex items-center gap-3 text-sm font-medium">
               <GoldThreadSpinner />
-              Starting…
+              <T>Starting…</T>
             </p>
           ) : (
             <StaveOperationProgress environmentId={environmentId} operationId={operationId} />
@@ -331,7 +356,7 @@ export function StaveConfirmDialog({
         </div>
         <AlertDialogFooter>
           <Button variant="outline" disabled={busy} onClick={onClose}>
-            {state.status === "finished" ? "Done" : started ? "Close" : "Cancel"}
+            {state.status === "finished" ? gt("Done") : started ? gt("Close") : gt("Cancel")}
           </Button>
           {forceAvailable ? (
             <Button
@@ -342,7 +367,7 @@ export function StaveConfirmDialog({
                 setOperationId(randomUUID());
               }}
             >
-              Review forced operation
+              <T>Review forced operation</T>
             </Button>
           ) : null}
           {refusal === "saga_member" && membership && !sagaConfirmed ? (
@@ -354,12 +379,12 @@ export function StaveConfirmDialog({
                 setOperationId(randomUUID());
               }}
             >
-              Review removal from saga and destroy
+              <T>Review removal from saga and destroy</T>
             </Button>
           ) : null}
           {!started && currentPreview?.error ? (
             <Button variant="outline" onClick={() => setAttempt((value) => value + 1)}>
-              Retry dry run
+              <T>Retry dry run</T>
             </Button>
           ) : null}
           {!started ? (
@@ -390,7 +415,7 @@ export function StaveConfirmDialog({
                 );
               }}
             >
-              {forced ? "Confirm force" : "Confirm"}
+              {forced ? gt("Confirm force") : gt("Confirm")}
             </Button>
           ) : null}
         </AlertDialogFooter>

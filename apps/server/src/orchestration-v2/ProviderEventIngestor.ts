@@ -15,6 +15,7 @@ import {
   RawEventId,
   RunAttemptId,
   RunId,
+  type RuntimeRequestId,
   ThreadId,
 } from "@lecturn/contracts";
 import * as Context from "effect/Context";
@@ -39,6 +40,7 @@ import * as IdAllocator from "@lecturn/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@lecturn/provider-core/server/ProviderAdapter";
 import { makeProviderFailureTurnItem } from "@lecturn/provider-core/server/failure";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import { unconfirmedSteerEvents } from "./UnconfirmedSteer.ts";
 import { stripUnservedToolOutputImageBytes } from "./toolOutputImageBytes.ts";
 import { boundFileChangeForStorage } from "./WireProjection.ts";
 
@@ -300,11 +302,14 @@ export const layer: Layer.Layer<
         input: ProviderEventIngestInput,
         providerTurnId: ProviderTurnId,
         threadId = input.threadId,
+        retained: ReadonlyArray<RuntimeRequestId> = [],
       ) {
         const pending = yield* projections.getPendingNativeUserInputs(threadId, providerTurnId);
         const now = yield* DateTime.now;
         const events: Array<OrchestrationV2DomainEvent> = [];
+        const kept = new Set(retained);
         for (const request of pending.runtimeRequests) {
+          if (kept.has(request.id)) continue;
           events.push(
             yield* makeDomainEvent(input, {
               type: "runtime-request.updated",
@@ -315,6 +320,7 @@ export const layer: Layer.Layer<
           );
         }
         for (const node of pending.nodes) {
+          if (node.runtimeRequestId !== null && kept.has(node.runtimeRequestId)) continue;
           events.push(
             yield* makeDomainEvent(input, {
               type: "node.updated",
@@ -326,6 +332,7 @@ export const layer: Layer.Layer<
           );
         }
         for (const item of pending.turnItems) {
+          if (item.type === "user_input_request" && kept.has(item.requestId)) continue;
           events.push(
             yield* makeDomainEvent(input, {
               type: "turn-item.updated",
@@ -464,12 +471,19 @@ export const layer: Layer.Layer<
         function* (input) {
           switch (input.event.type) {
             case "app_thread.created": {
-              const offered = input.event.appThread;
-              const existing = yield* projections.getThread(offered.id).pipe(
-                Effect.catchTags({
-                  ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
-                }),
-              );
+              const existing = yield* projections.findThread(input.event.appThread.id);
+              // Lecturn: a session that offers its own thread (Claude's /rename) sends the copy its
+              // turn started with. Only the title is news, and Squire alone names a Squire thread.
+              const offered =
+                existing === null || existing.id !== input.threadId
+                  ? input.event.appThread
+                  : {
+                      ...existing,
+                      title:
+                        existing.squire === undefined
+                          ? input.event.appThread.title
+                          : existing.title,
+                    };
               if (
                 existing !== null &&
                 (input.event.createOnly === true ||
@@ -491,6 +505,37 @@ export const layer: Layer.Layer<
                           modelSelection: offered.modelSelection,
                           updatedAt: now,
                         },
+                  occurredAt: now,
+                }),
+              ];
+            }
+            case "thread_model_selection.updated": {
+              const { instanceId, changes } = input.event;
+              const thread = yield* projections.getThread(input.event.threadId).pipe(
+                Effect.catchTags({
+                  ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
+                }),
+              );
+              const current = thread?.modelSelection;
+              if (thread === null || current?.instanceId !== instanceId || !current.options) {
+                return [];
+              }
+              let changed = false;
+              const options = current.options.map((option) => {
+                const change = changes.find(
+                  (candidate) => candidate.id === option.id && candidate.from === option.value,
+                );
+                if (change === undefined) return option;
+                changed = true;
+                return { ...option, value: change.to };
+              });
+              if (!changed) return [];
+              const now = yield* DateTime.now;
+              return [
+                yield* makeDomainEvent(input, {
+                  type: "thread.model-selection-updated",
+                  threadId: thread.id,
+                  payload: { ...thread, modelSelection: { ...current, options }, updatedAt: now },
                   occurredAt: now,
                 }),
               ];
@@ -529,6 +574,7 @@ export const layer: Layer.Layer<
                       input,
                       input.event.providerTurn.id,
                       input.event.threadId,
+                      input.event.retainedRuntimeRequestIds,
                     )
                   : []),
                 yield* makeDomainEvent(input, {
@@ -625,20 +671,47 @@ export const layer: Layer.Layer<
               });
               if (
                 item?.type !== "user_message" ||
+                // A late report on a message that has since gone back to the queue.
+                item.runId !== input.event.runId ||
                 item.status === input.event.status ||
                 (item.status !== "pending" && item.status !== "completed")
               ) {
                 return [];
               }
               const occurredAt = yield* DateTime.now;
+              if (input.event.status === "unconfirmed") {
+                const { runs, messages } = yield* projections.getThreadRecords(
+                  item.threadId,
+                  ["runs", "messages"],
+                  { runIds: [input.event.runId], messageIds: [item.messageId] },
+                );
+                const run = runs[0];
+                const message = messages[0];
+                if (run === undefined || message === undefined) return [];
+                return yield* Effect.forEach(
+                  unconfirmedSteerEvents({ idAllocator, run, item, message, now: occurredAt }),
+                  ({ type, payload }) =>
+                    makeDomainEvent(input, {
+                      type,
+                      payload,
+                      threadId: item.threadId,
+                      runId: item.runId,
+                      nodeId: item.nodeId,
+                      occurredAt,
+                    }),
+                );
+              }
+              const refused = input.event.status === "refused";
+              const status = input.event.status === "refused" ? "pending" : input.event.status;
               return [
                 yield* makeDomainEvent(input, {
                   type: "turn-item.updated",
                   threadId: item.threadId,
                   payload: {
                     ...item,
-                    status: input.event.status,
-                    completedAt: input.event.status === "pending" ? null : occurredAt,
+                    status,
+                    ...(refused ? { providerTurnId: null } : {}),
+                    completedAt: status === "pending" ? null : occurredAt,
                     updatedAt: occurredAt,
                   },
                   runId: item.runId,
@@ -649,12 +722,18 @@ export const layer: Layer.Layer<
             }
             case "background_work.updated":
               return [];
+            case "background_work.lost":
             case "command_output.delta":
             case "prompt_suggestion.updated":
-              // The session manager serves these to clients before ingestion.
+              // The session manager handles these before ingestion.
               return [];
             case "turn.terminal":
-              const dismissed = yield* dismissNativeUserInputs(input, input.event.providerTurnId);
+              const dismissed = yield* dismissNativeUserInputs(
+                input,
+                input.event.providerTurnId,
+                undefined,
+                input.event.retainedRuntimeRequestIds,
+              );
               if (input.event.status !== "failed") {
                 return dismissed;
               }
@@ -697,6 +776,9 @@ export const layer: Layer.Layer<
                 yield* makeDomainEvent(input, {
                   type: "turn-item.updated",
                   payload: makeProviderFailureTurnItem({
+                    ...(input.event.failureItemId === undefined
+                      ? {}
+                      : { id: input.event.failureItemId }),
                     driver: input.event.driver,
                     threadId: input.threadId,
                     runId: input.runId ?? null,
@@ -876,7 +958,9 @@ export const layer: Layer.Layer<
               (effect) =>
                 input.event.type === "app_thread.created"
                   ? threadCommands.withLock(input.event.appThread.id, effect)
-                  : effect,
+                  : input.event.type === "thread_model_selection.updated"
+                    ? threadCommands.withLock(input.event.threadId, effect)
+                    : effect,
             ),
         ),
     });

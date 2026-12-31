@@ -1,6 +1,7 @@
 import type { SquireCardRow, SquirePermissions } from "@lecturn/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { m } from "../../i18n/messages";
 import {
   squireCiUnavailableText,
   squireProposalScopeLabels,
@@ -20,10 +21,10 @@ describe("rows", () => {
       ...base,
       proposalProvider: { provider: "codex" as never, providerInstanceId: null },
     };
-    expect(squireRowTargetName(thread, { threadTitle: null, projectTitle: "web" })).toBe(
+    expect(squireRowTargetName(thread, { threadTitle: null, projectTitle: "web" }, m)).toBe(
       "New thread · web",
     );
-    expect(squireRowTargetName(base, { threadTitle: null, projectTitle: "web" })).toBe(
+    expect(squireRowTargetName(base, { threadTitle: null, projectTitle: "web" }, m)).toBe(
       "New Squire · web",
     );
     expect(
@@ -34,14 +35,17 @@ describe("rows", () => {
           overlapProviders: ["codex", "claudeAgent"] as never,
         },
         { threadTitle: null, projectTitle: null },
+        m,
       ),
     ).toBe("2 threads");
   });
 
   it("names a thread's row Thread until its title loads", () => {
     const steer = { kind: "steer" as const, targetThreadId: "t1" as never };
-    expect(squireRowTargetName(steer, { threadTitle: null, projectTitle: "web" })).toBe("Thread");
-    expect(squireRowTargetName(steer, { threadTitle: "Fix login", projectTitle: "web" })).toBe(
+    expect(squireRowTargetName(steer, { threadTitle: null, projectTitle: "web" }, m)).toBe(
+      "Thread",
+    );
+    expect(squireRowTargetName(steer, { threadTitle: "Fix login", projectTitle: "web" }, m)).toBe(
       "Fix login",
     );
   });
@@ -76,10 +80,10 @@ describe("evidence", () => {
       jobs: [{ name: "api-e2e", url: null }],
       truncated: false,
     };
-    expect(squireCiUnavailableText(ciLog)).toBe(
+    expect(squireCiUnavailableText(ciLog, m)).toBe(
       "The failing job's log could not be read; see api-e2e.",
     );
-    expect(squireCiUnavailableText({ ...ciLog, status: "log" })).toBeNull();
+    expect(squireCiUnavailableText({ ...ciLog, status: "log" }, m)).toBeNull();
   });
 });
 
@@ -94,6 +98,7 @@ describe("Lead items", () => {
         { kind: "exclusion", targetId: "t2" },
       ],
       (id) => (id === "p1" ? "lecturn" : null),
+      m,
     );
     expect(labels).toEqual(["lecturn", "A project", "Space plaudio", "2 threads excluded"]);
   });
@@ -118,6 +123,7 @@ describe("Lead items", () => {
         } as never,
       },
       () => null,
+      m,
     );
     expect(text).toEqual({
       name: "Release",

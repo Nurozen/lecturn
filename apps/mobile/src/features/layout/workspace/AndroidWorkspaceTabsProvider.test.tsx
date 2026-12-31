@@ -7,14 +7,21 @@ import { expect, it, vi } from "vite-plus/test";
 
 const harness = vi.hoisted(() => ({
   thread: null as { environmentId: string; projectId: string } | null,
+  saved: [] as unknown[],
 }));
 
 vi.mock("react-native", () => ({ Platform: { OS: "android" } }));
 vi.mock("./android-workspace-tabs", () => ({ androidWorkspaceSettingsOpen: () => false }));
 vi.mock("../../../state/preferences", async () => {
   const { AsyncResult, Atom } = await import("effect/reactivity");
-  return { mobilePreferencesAtom: Atom.make(AsyncResult.success({})) };
+  return {
+    mobilePreferencesAtom: Atom.make(AsyncResult.success({})),
+    saveMobilePreferences: {},
+  };
 });
+vi.mock("../../../state/use-atom-command", () => ({
+  useAtomCommand: () => async (patch: unknown) => void harness.saved.push(patch),
+}));
 vi.mock("../../../state/entities", () => ({
   useThreadShell: () => harness.thread,
   useProject: (ref: unknown) => (ref === null ? null : { appBinding: { appId: "app" } }),
@@ -52,6 +59,7 @@ it.each([
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     using _globals = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
     harness.thread = null;
+    harness.saved = [];
     const registry = AtomRegistry.make();
     const container = document.createElement("div");
     const root = createRoot(container);
@@ -74,5 +82,6 @@ it.each([
     harness.thread = { environmentId: "env-1", projectId: "project-1" };
     await show();
     expect(button.textContent).toBe(row.tab);
+    expect(harness.saved).toEqual(row.choosesTab ? [{ sharedSlotTab: "pullRequests" }] : []);
   },
 );

@@ -6,6 +6,16 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Ref from "effect/Ref";
+import * as Logger from "effect/Logger";
+import * as Console from "effect/Console";
+import * as NodeUtil from "node:util";
+import type { DatabaseMigrationProgress as Progress } from "@lecturn/contracts";
+import {
+  databaseMigrationProgress,
+  DATABASE_MIGRATION_PROGRESS_MESSAGE,
+} from "@lecturn/shared/databaseMigrationLog";
+import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 
 import { migrationManifest, runMigrations } from "./Migrations.ts";
 import UpstreamWebhookDedupe from "./Migrations/067_WebhookDedupe.ts";
@@ -32,6 +42,33 @@ import UpstreamTurnItemTypeStatusIndex from "./Migrations/088_TurnItemTypeStatus
 import UpstreamShellThreadReadIndexes from "./Migrations/089_ShellThreadReadIndexes.ts";
 import UpstreamAuthConnectDevices from "./Migrations/090_AuthConnectDevices.ts";
 import UpstreamAuthConnectDeniedRequests from "./Migrations/091_AuthConnectDeniedRequests.ts";
+import UpstreamQueuedTurnInputIndexJsonValid from "./Migrations/092_QueuedTurnInputIndexJsonValid.ts";
+import UpstreamProviderTurnAttemptIndex from "./Migrations/093_ProviderTurnAttemptIndex.ts";
+import UpstreamTurnItemMessageOrdinalIndex from "./Migrations/094_TurnItemMessageOrdinalIndex.ts";
+import UpstreamTurnItemInlineWorkOutput from "./Migrations/095_TurnItemInlineWorkOutput.ts";
+import UpstreamRepairStaleTitleRegeneration from "./Migrations/096_RepairStaleTitleRegeneration.ts";
+import UpstreamIssueTrackerBindings from "./Migrations/097_IssueTrackerBindings.ts";
+import UpstreamActiveShellIndexIndexes from "./Migrations/098_ActiveShellIndexIndexes.ts";
+import UpstreamBackgroundRecoveryIndexes from "./Migrations/099_BackgroundRecoveryIndexes.ts";
+import UpstreamTurnStartReadIndexes from "./Migrations/100_TurnStartReadIndexes.ts";
+import UpstreamDelegatedTaskReadIndexes from "./Migrations/101_DelegatedTaskReadIndexes.ts";
+import UpstreamThreadItemCounts from "./Migrations/102_ThreadItemCounts.ts";
+import UpstreamIssueTrackerAdditionalScopes from "./Migrations/103_IssueTrackerAdditionalScopes.ts";
+import UpstreamProjectionProjectsTrackedFolders from "./Migrations/104_ProjectionProjectsTrackedFolders.ts";
+import UpstreamTaskFolders from "./Migrations/105_TaskFolders.ts";
+import UpstreamWorktreePathKeyIndex from "./Migrations/106_WorktreePathKeyIndex.ts";
+import UpstreamDeferredSlashCommandIndex from "./Migrations/107_DeferredSlashCommandIndex.ts";
+import UpstreamAgentFeedback from "./Migrations/108_AgentFeedback.ts";
+import UpstreamIssueTrackerAccounts from "./Migrations/109_IssueTrackerAccounts.ts";
+import UpstreamWorkflows from "./Migrations/110_Workflows.ts";
+import UpstreamSupersededRunAttemptIndex from "./Migrations/111_SupersededRunAttemptIndex.ts";
+import UpstreamLayoutCommandApprovals from "./Migrations/112_LayoutCommandApprovals.ts";
+import UpstreamWorkflowSkippedRuns from "./Migrations/113_WorkflowSkippedRuns.ts";
+import UpstreamWorkflowRunIndexes from "./Migrations/114_WorkflowRunIndexes.ts";
+import UpstreamWorkflowRunTags from "./Migrations/115_WorkflowRunTags.ts";
+import UpstreamForkHistoryMembership from "./Migrations/116_ForkHistoryMembership.ts";
+import UpstreamWorkflowMailSender from "./Migrations/117_WorkflowMailSender.ts";
+import UpstreamWorkflowPools from "./Migrations/118_WorkflowPools.ts";
 import Squire from "./Migrations/082_Squire.ts";
 
 // Lecturn's ledger runs upstream's V2 migrations (published from 55) from 70.
@@ -148,13 +185,58 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
-  it.effect("upgrades a database at exactly the last pre-V2 id", () =>
-    Effect.gen(function* () {
-      yield* runMigrations({ toMigrationInclusive: LAST_PRE_V2_ID });
-      assert.deepStrictEqual(yield* runMigrations(), v2Migrations);
-      assert.deepStrictEqual(yield* history, migrationManifest);
-      assert.isAbove(yield* v2TableCount, 0);
-    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  it.effect(
+    "upgrades a database at exactly the last pre-V2 id, then rechecks it without a write lock",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations({ toMigrationInclusive: LAST_PRE_V2_ID });
+        const current = yield* Ref.make<Progress | null>(null);
+        const steps: Array<Progress | null> = [];
+        const loggedSteps: Array<Progress | null> = [];
+        let output = "";
+        const pretty = Logger.consolePretty({ mode: "tty", colors: false });
+        const logger = Logger.make((options) => {
+          pretty.log(options);
+          if (String(options.message).startsWith(DATABASE_MIGRATION_PROGRESS_MESSAGE)) {
+            steps.push(Ref.getUnsafe(current));
+            loggedSteps.push(databaseMigrationProgress(output.slice(-4_000)));
+          }
+        });
+        assert.deepStrictEqual(
+          yield* runMigrations().pipe(
+            Effect.provideService(DatabaseMigrationProgress.DatabaseMigrationProgress, { current }),
+            Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
+            Effect.provideService(Console.Console, {
+              ...globalThis.console,
+              log: (...args) => {
+                output += `${NodeUtil.format(...args)}\n`;
+              },
+            }),
+          ),
+          v2Migrations,
+        );
+        assert.deepStrictEqual(
+          steps,
+          v2Migrations.map((_, index) => ({ current: index + 1, total: v2Migrations.length })),
+        );
+        assert.deepStrictEqual(loggedSteps, steps);
+        assert.isNull(yield* Ref.get(current));
+        assert.deepStrictEqual(
+          yield* runMigrations().pipe(
+            Effect.provideService(DatabaseMigrationProgress.DatabaseMigrationProgress, { current }),
+          ),
+          [],
+        );
+        assert.isNull(yield* Ref.get(current));
+        assert.deepStrictEqual(yield* history, migrationManifest);
+        assert.isAbove(yield* v2TableCount, 0);
+
+        // query_only rejects BEGIN IMMEDIATE, which CLI startup would otherwise take on the live database.
+        yield* sql`PRAGMA query_only = ON`;
+        assert.deepStrictEqual(yield* runMigrations(), []);
+        assert.deepStrictEqual(yield* history, migrationManifest);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
   it.effect("drops the unused correlation index and keeps correlation values", () =>
@@ -236,9 +318,15 @@ describe("runMigrations", () => {
       yield* runMigrations({ toMigrationInclusive: 100 });
       yield* sql`CREATE INDEX auth_connect_devices ON auth_sessions(session_id)`;
 
-      const exit = yield* Effect.exit(runMigrations());
+      const current = yield* Ref.make<Progress | null>(null);
+      const exit = yield* Effect.exit(
+        runMigrations().pipe(
+          Effect.provideService(DatabaseMigrationProgress.DatabaseMigrationProgress, { current }),
+        ),
+      );
 
       assert.isTrue(Exit.isFailure(exit));
+      assert.isNull(yield* Ref.get(current));
       assert.deepStrictEqual(
         yield* history,
         migrationManifest.filter(([id]) => id <= 108),
@@ -322,6 +410,33 @@ describe("runMigrations", () => {
         [108, "ShellThreadReadIndexes"],
         [109, "AuthConnectDevices"],
         [110, "AuthConnectDeniedRequests"],
+        [111, "QueuedTurnInputIndexJsonValid"],
+        [112, "ProviderTurnAttemptIndex"],
+        [113, "TurnItemMessageOrdinalIndex"],
+        [114, "TurnItemInlineWorkOutput"],
+        [115, "RepairStaleTitleRegeneration"],
+        [116, "IssueTrackerBindings"],
+        [117, "ActiveShellIndexIndexes"],
+        [118, "BackgroundRecoveryIndexes"],
+        [119, "TurnStartReadIndexes"],
+        [120, "DelegatedTaskReadIndexes"],
+        [121, "ThreadItemCounts"],
+        [122, "IssueTrackerAdditionalScopes"],
+        [123, "ProjectionProjectsTrackedFolders"],
+        [124, "TaskFolders"],
+        [125, "WorktreePathKeyIndex"],
+        [126, "DeferredSlashCommandIndex"],
+        [127, "AgentFeedback"],
+        [128, "IssueTrackerAccounts"],
+        [129, "Workflows"],
+        [130, "SupersededRunAttemptIndex"],
+        [131, "LayoutCommandApprovals"],
+        [132, "WorkflowSkippedRuns"],
+        [133, "WorkflowRunIndexes"],
+        [134, "WorkflowRunTags"],
+        [135, "ForkHistoryMembership"],
+        [136, "WorkflowMailSender"],
+        [137, "WorkflowPools"],
       ]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -369,6 +484,33 @@ describe("runMigrations", () => {
         [108, "ShellThreadReadIndexes"],
         [109, "AuthConnectDevices"],
         [110, "AuthConnectDeniedRequests"],
+        [111, "QueuedTurnInputIndexJsonValid"],
+        [112, "ProviderTurnAttemptIndex"],
+        [113, "TurnItemMessageOrdinalIndex"],
+        [114, "TurnItemInlineWorkOutput"],
+        [115, "RepairStaleTitleRegeneration"],
+        [116, "IssueTrackerBindings"],
+        [117, "ActiveShellIndexIndexes"],
+        [118, "BackgroundRecoveryIndexes"],
+        [119, "TurnStartReadIndexes"],
+        [120, "DelegatedTaskReadIndexes"],
+        [121, "ThreadItemCounts"],
+        [122, "IssueTrackerAdditionalScopes"],
+        [123, "ProjectionProjectsTrackedFolders"],
+        [124, "TaskFolders"],
+        [125, "WorktreePathKeyIndex"],
+        [126, "DeferredSlashCommandIndex"],
+        [127, "AgentFeedback"],
+        [128, "IssueTrackerAccounts"],
+        [129, "Workflows"],
+        [130, "SupersededRunAttemptIndex"],
+        [131, "LayoutCommandApprovals"],
+        [132, "WorkflowSkippedRuns"],
+        [133, "WorkflowRunIndexes"],
+        [134, "WorkflowRunTags"],
+        [135, "ForkHistoryMembership"],
+        [136, "WorkflowMailSender"],
+        [137, "WorkflowPools"],
       ]);
       assert.deepStrictEqual(yield* sql`SELECT delivery_id FROM scheduled_task_webhook_pending`, [
         { delivery_id: "delivery-1" },
@@ -409,6 +551,33 @@ describe("runMigrations", () => {
         [108, "ShellThreadReadIndexes"],
         [109, "AuthConnectDevices"],
         [110, "AuthConnectDeniedRequests"],
+        [111, "QueuedTurnInputIndexJsonValid"],
+        [112, "ProviderTurnAttemptIndex"],
+        [113, "TurnItemMessageOrdinalIndex"],
+        [114, "TurnItemInlineWorkOutput"],
+        [115, "RepairStaleTitleRegeneration"],
+        [116, "IssueTrackerBindings"],
+        [117, "ActiveShellIndexIndexes"],
+        [118, "BackgroundRecoveryIndexes"],
+        [119, "TurnStartReadIndexes"],
+        [120, "DelegatedTaskReadIndexes"],
+        [121, "ThreadItemCounts"],
+        [122, "IssueTrackerAdditionalScopes"],
+        [123, "ProjectionProjectsTrackedFolders"],
+        [124, "TaskFolders"],
+        [125, "WorktreePathKeyIndex"],
+        [126, "DeferredSlashCommandIndex"],
+        [127, "AgentFeedback"],
+        [128, "IssueTrackerAccounts"],
+        [129, "Workflows"],
+        [130, "SupersededRunAttemptIndex"],
+        [131, "LayoutCommandApprovals"],
+        [132, "WorkflowSkippedRuns"],
+        [133, "WorkflowRunIndexes"],
+        [134, "WorkflowRunTags"],
+        [135, "ForkHistoryMembership"],
+        [136, "WorkflowMailSender"],
+        [137, "WorkflowPools"],
       ]);
       yield* insertSearchMessage("after-upgrade");
 
@@ -458,6 +627,33 @@ describe("runMigrations", () => {
         [108, "ShellThreadReadIndexes"],
         [109, "AuthConnectDevices"],
         [110, "AuthConnectDeniedRequests"],
+        [111, "QueuedTurnInputIndexJsonValid"],
+        [112, "ProviderTurnAttemptIndex"],
+        [113, "TurnItemMessageOrdinalIndex"],
+        [114, "TurnItemInlineWorkOutput"],
+        [115, "RepairStaleTitleRegeneration"],
+        [116, "IssueTrackerBindings"],
+        [117, "ActiveShellIndexIndexes"],
+        [118, "BackgroundRecoveryIndexes"],
+        [119, "TurnStartReadIndexes"],
+        [120, "DelegatedTaskReadIndexes"],
+        [121, "ThreadItemCounts"],
+        [122, "IssueTrackerAdditionalScopes"],
+        [123, "ProjectionProjectsTrackedFolders"],
+        [124, "TaskFolders"],
+        [125, "WorktreePathKeyIndex"],
+        [126, "DeferredSlashCommandIndex"],
+        [127, "AgentFeedback"],
+        [128, "IssueTrackerAccounts"],
+        [129, "Workflows"],
+        [130, "SupersededRunAttemptIndex"],
+        [131, "LayoutCommandApprovals"],
+        [132, "WorkflowSkippedRuns"],
+        [133, "WorkflowRunIndexes"],
+        [134, "WorkflowRunTags"],
+        [135, "ForkHistoryMembership"],
+        [136, "WorkflowMailSender"],
+        [137, "WorkflowPools"],
       ]);
 
       assert.deepStrictEqual(yield* searchedMessageIds, ["under-upstream-id"]);
@@ -497,6 +693,33 @@ describe("runMigrations", () => {
         [108, "ShellThreadReadIndexes"],
         [109, "AuthConnectDevices"],
         [110, "AuthConnectDeniedRequests"],
+        [111, "QueuedTurnInputIndexJsonValid"],
+        [112, "ProviderTurnAttemptIndex"],
+        [113, "TurnItemMessageOrdinalIndex"],
+        [114, "TurnItemInlineWorkOutput"],
+        [115, "RepairStaleTitleRegeneration"],
+        [116, "IssueTrackerBindings"],
+        [117, "ActiveShellIndexIndexes"],
+        [118, "BackgroundRecoveryIndexes"],
+        [119, "TurnStartReadIndexes"],
+        [120, "DelegatedTaskReadIndexes"],
+        [121, "ThreadItemCounts"],
+        [122, "IssueTrackerAdditionalScopes"],
+        [123, "ProjectionProjectsTrackedFolders"],
+        [124, "TaskFolders"],
+        [125, "WorktreePathKeyIndex"],
+        [126, "DeferredSlashCommandIndex"],
+        [127, "AgentFeedback"],
+        [128, "IssueTrackerAccounts"],
+        [129, "Workflows"],
+        [130, "SupersededRunAttemptIndex"],
+        [131, "LayoutCommandApprovals"],
+        [132, "WorkflowSkippedRuns"],
+        [133, "WorkflowRunIndexes"],
+        [134, "WorkflowRunTags"],
+        [135, "ForkHistoryMembership"],
+        [136, "WorkflowMailSender"],
+        [137, "WorkflowPools"],
       ]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -528,6 +751,33 @@ describe("runMigrations", () => {
         [108, "ShellThreadReadIndexes"],
         [109, "AuthConnectDevices"],
         [110, "AuthConnectDeniedRequests"],
+        [111, "QueuedTurnInputIndexJsonValid"],
+        [112, "ProviderTurnAttemptIndex"],
+        [113, "TurnItemMessageOrdinalIndex"],
+        [114, "TurnItemInlineWorkOutput"],
+        [115, "RepairStaleTitleRegeneration"],
+        [116, "IssueTrackerBindings"],
+        [117, "ActiveShellIndexIndexes"],
+        [118, "BackgroundRecoveryIndexes"],
+        [119, "TurnStartReadIndexes"],
+        [120, "DelegatedTaskReadIndexes"],
+        [121, "ThreadItemCounts"],
+        [122, "IssueTrackerAdditionalScopes"],
+        [123, "ProjectionProjectsTrackedFolders"],
+        [124, "TaskFolders"],
+        [125, "WorktreePathKeyIndex"],
+        [126, "DeferredSlashCommandIndex"],
+        [127, "AgentFeedback"],
+        [128, "IssueTrackerAccounts"],
+        [129, "Workflows"],
+        [130, "SupersededRunAttemptIndex"],
+        [131, "LayoutCommandApprovals"],
+        [132, "WorkflowSkippedRuns"],
+        [133, "WorkflowRunIndexes"],
+        [134, "WorkflowRunTags"],
+        [135, "ForkHistoryMembership"],
+        [136, "WorkflowMailSender"],
+        [137, "WorkflowPools"],
       ]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -557,6 +807,33 @@ describe("runMigrations", () => {
         [108, "ShellThreadReadIndexes"],
         [109, "AuthConnectDevices"],
         [110, "AuthConnectDeniedRequests"],
+        [111, "QueuedTurnInputIndexJsonValid"],
+        [112, "ProviderTurnAttemptIndex"],
+        [113, "TurnItemMessageOrdinalIndex"],
+        [114, "TurnItemInlineWorkOutput"],
+        [115, "RepairStaleTitleRegeneration"],
+        [116, "IssueTrackerBindings"],
+        [117, "ActiveShellIndexIndexes"],
+        [118, "BackgroundRecoveryIndexes"],
+        [119, "TurnStartReadIndexes"],
+        [120, "DelegatedTaskReadIndexes"],
+        [121, "ThreadItemCounts"],
+        [122, "IssueTrackerAdditionalScopes"],
+        [123, "ProjectionProjectsTrackedFolders"],
+        [124, "TaskFolders"],
+        [125, "WorktreePathKeyIndex"],
+        [126, "DeferredSlashCommandIndex"],
+        [127, "AgentFeedback"],
+        [128, "IssueTrackerAccounts"],
+        [129, "Workflows"],
+        [130, "SupersededRunAttemptIndex"],
+        [131, "LayoutCommandApprovals"],
+        [132, "WorkflowSkippedRuns"],
+        [133, "WorkflowRunIndexes"],
+        [134, "WorkflowRunTags"],
+        [135, "ForkHistoryMembership"],
+        [136, "WorkflowMailSender"],
+        [137, "WorkflowPools"],
       ]);
       const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(projection_projects)`;
       assert.deepStrictEqual(
@@ -589,6 +866,33 @@ describe("runMigrations", () => {
         [108, "ShellThreadReadIndexes"],
         [109, "AuthConnectDevices"],
         [110, "AuthConnectDeniedRequests"],
+        [111, "QueuedTurnInputIndexJsonValid"],
+        [112, "ProviderTurnAttemptIndex"],
+        [113, "TurnItemMessageOrdinalIndex"],
+        [114, "TurnItemInlineWorkOutput"],
+        [115, "RepairStaleTitleRegeneration"],
+        [116, "IssueTrackerBindings"],
+        [117, "ActiveShellIndexIndexes"],
+        [118, "BackgroundRecoveryIndexes"],
+        [119, "TurnStartReadIndexes"],
+        [120, "DelegatedTaskReadIndexes"],
+        [121, "ThreadItemCounts"],
+        [122, "IssueTrackerAdditionalScopes"],
+        [123, "ProjectionProjectsTrackedFolders"],
+        [124, "TaskFolders"],
+        [125, "WorktreePathKeyIndex"],
+        [126, "DeferredSlashCommandIndex"],
+        [127, "AgentFeedback"],
+        [128, "IssueTrackerAccounts"],
+        [129, "Workflows"],
+        [130, "SupersededRunAttemptIndex"],
+        [131, "LayoutCommandApprovals"],
+        [132, "WorkflowSkippedRuns"],
+        [133, "WorkflowRunIndexes"],
+        [134, "WorkflowRunTags"],
+        [135, "ForkHistoryMembership"],
+        [136, "WorkflowMailSender"],
+        [137, "WorkflowPools"],
       ]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -625,6 +929,33 @@ describe("runMigrations", () => {
         [108, "ShellThreadReadIndexes"],
         [109, "AuthConnectDevices"],
         [110, "AuthConnectDeniedRequests"],
+        [111, "QueuedTurnInputIndexJsonValid"],
+        [112, "ProviderTurnAttemptIndex"],
+        [113, "TurnItemMessageOrdinalIndex"],
+        [114, "TurnItemInlineWorkOutput"],
+        [115, "RepairStaleTitleRegeneration"],
+        [116, "IssueTrackerBindings"],
+        [117, "ActiveShellIndexIndexes"],
+        [118, "BackgroundRecoveryIndexes"],
+        [119, "TurnStartReadIndexes"],
+        [120, "DelegatedTaskReadIndexes"],
+        [121, "ThreadItemCounts"],
+        [122, "IssueTrackerAdditionalScopes"],
+        [123, "ProjectionProjectsTrackedFolders"],
+        [124, "TaskFolders"],
+        [125, "WorktreePathKeyIndex"],
+        [126, "DeferredSlashCommandIndex"],
+        [127, "AgentFeedback"],
+        [128, "IssueTrackerAccounts"],
+        [129, "Workflows"],
+        [130, "SupersededRunAttemptIndex"],
+        [131, "LayoutCommandApprovals"],
+        [132, "WorkflowSkippedRuns"],
+        [133, "WorkflowRunIndexes"],
+        [134, "WorkflowRunTags"],
+        [135, "ForkHistoryMembership"],
+        [136, "WorkflowMailSender"],
+        [137, "WorkflowPools"],
       ]);
       assert.deepStrictEqual(
         (yield* indexNames).map((row) => row.name),
@@ -660,6 +991,33 @@ describe("runMigrations", () => {
         [108, "ShellThreadReadIndexes"],
         [109, "AuthConnectDevices"],
         [110, "AuthConnectDeniedRequests"],
+        [111, "QueuedTurnInputIndexJsonValid"],
+        [112, "ProviderTurnAttemptIndex"],
+        [113, "TurnItemMessageOrdinalIndex"],
+        [114, "TurnItemInlineWorkOutput"],
+        [115, "RepairStaleTitleRegeneration"],
+        [116, "IssueTrackerBindings"],
+        [117, "ActiveShellIndexIndexes"],
+        [118, "BackgroundRecoveryIndexes"],
+        [119, "TurnStartReadIndexes"],
+        [120, "DelegatedTaskReadIndexes"],
+        [121, "ThreadItemCounts"],
+        [122, "IssueTrackerAdditionalScopes"],
+        [123, "ProjectionProjectsTrackedFolders"],
+        [124, "TaskFolders"],
+        [125, "WorktreePathKeyIndex"],
+        [126, "DeferredSlashCommandIndex"],
+        [127, "AgentFeedback"],
+        [128, "IssueTrackerAccounts"],
+        [129, "Workflows"],
+        [130, "SupersededRunAttemptIndex"],
+        [131, "LayoutCommandApprovals"],
+        [132, "WorkflowSkippedRuns"],
+        [133, "WorkflowRunIndexes"],
+        [134, "WorkflowRunTags"],
+        [135, "ForkHistoryMembership"],
+        [136, "WorkflowMailSender"],
+        [137, "WorkflowPools"],
       ]);
       assert.deepStrictEqual(yield* history, migrationManifest);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
@@ -685,6 +1043,33 @@ describe("runMigrations", () => {
         [108, "ShellThreadReadIndexes"],
         [109, "AuthConnectDevices"],
         [110, "AuthConnectDeniedRequests"],
+        [111, "QueuedTurnInputIndexJsonValid"],
+        [112, "ProviderTurnAttemptIndex"],
+        [113, "TurnItemMessageOrdinalIndex"],
+        [114, "TurnItemInlineWorkOutput"],
+        [115, "RepairStaleTitleRegeneration"],
+        [116, "IssueTrackerBindings"],
+        [117, "ActiveShellIndexIndexes"],
+        [118, "BackgroundRecoveryIndexes"],
+        [119, "TurnStartReadIndexes"],
+        [120, "DelegatedTaskReadIndexes"],
+        [121, "ThreadItemCounts"],
+        [122, "IssueTrackerAdditionalScopes"],
+        [123, "ProjectionProjectsTrackedFolders"],
+        [124, "TaskFolders"],
+        [125, "WorktreePathKeyIndex"],
+        [126, "DeferredSlashCommandIndex"],
+        [127, "AgentFeedback"],
+        [128, "IssueTrackerAccounts"],
+        [129, "Workflows"],
+        [130, "SupersededRunAttemptIndex"],
+        [131, "LayoutCommandApprovals"],
+        [132, "WorkflowSkippedRuns"],
+        [133, "WorkflowRunIndexes"],
+        [134, "WorkflowRunTags"],
+        [135, "ForkHistoryMembership"],
+        [136, "WorkflowMailSender"],
+        [137, "WorkflowPools"],
       ]);
       assert.deepStrictEqual(
         yield* sql`SELECT task_id, thread_mode FROM scheduled_tasks ORDER BY task_id`,
@@ -719,6 +1104,33 @@ describe("runMigrations", () => {
         [108, "ShellThreadReadIndexes"],
         [109, "AuthConnectDevices"],
         [110, "AuthConnectDeniedRequests"],
+        [111, "QueuedTurnInputIndexJsonValid"],
+        [112, "ProviderTurnAttemptIndex"],
+        [113, "TurnItemMessageOrdinalIndex"],
+        [114, "TurnItemInlineWorkOutput"],
+        [115, "RepairStaleTitleRegeneration"],
+        [116, "IssueTrackerBindings"],
+        [117, "ActiveShellIndexIndexes"],
+        [118, "BackgroundRecoveryIndexes"],
+        [119, "TurnStartReadIndexes"],
+        [120, "DelegatedTaskReadIndexes"],
+        [121, "ThreadItemCounts"],
+        [122, "IssueTrackerAdditionalScopes"],
+        [123, "ProjectionProjectsTrackedFolders"],
+        [124, "TaskFolders"],
+        [125, "WorktreePathKeyIndex"],
+        [126, "DeferredSlashCommandIndex"],
+        [127, "AgentFeedback"],
+        [128, "IssueTrackerAccounts"],
+        [129, "Workflows"],
+        [130, "SupersededRunAttemptIndex"],
+        [131, "LayoutCommandApprovals"],
+        [132, "WorkflowSkippedRuns"],
+        [133, "WorkflowRunIndexes"],
+        [134, "WorkflowRunTags"],
+        [135, "ForkHistoryMembership"],
+        [136, "WorkflowMailSender"],
+        [137, "WorkflowPools"],
       ]);
       assert.deepStrictEqual(yield* sql`SELECT thread_mode FROM scheduled_tasks`, [
         { thread_mode: "fresh_session" },
@@ -799,6 +1211,139 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect("keeps issue bindings a database built under upstream's ids, and flags old cards", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 110 });
+      // Upstream published these as migrations 92 to 98.
+      yield* UpstreamQueuedTurnInputIndexJsonValid;
+      yield* UpstreamProviderTurnAttemptIndex;
+      yield* UpstreamTurnItemMessageOrdinalIndex;
+      yield* UpstreamTurnItemInlineWorkOutput;
+      yield* UpstreamRepairStaleTitleRegeneration;
+      yield* UpstreamIssueTrackerBindings;
+      yield* UpstreamActiveShellIndexIndexes;
+      yield* sql`INSERT INTO issue_tracker_bindings VALUES ('project-1', 'linear', 'ENG', 'now')`;
+      // Upstream's own column defaults to 0 for a card saved under Lecturn's key.
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_turn_items (
+          turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json
+        )
+        VALUES ('card-1', 'thread-1', 'run-1', 1, 'dynamic_tool', 'completed', 'now',
+          ${JSON.stringify({ output: { lecturnMcpApp: {} } })})
+      `;
+
+      assert.deepStrictEqual(
+        yield* runMigrations(),
+        migrationManifest.filter(([id]) => id >= 111),
+      );
+      assert.deepStrictEqual(yield* sql`SELECT project_id, scope FROM issue_tracker_bindings`, [
+        { project_id: "project-1", scope: "ENG" },
+      ]);
+      assert.deepStrictEqual(
+        yield* sql`SELECT inline_work_output FROM orchestration_v2_projection_turn_items`,
+        [{ inline_work_output: 1 }],
+      );
+      assert.deepStrictEqual(yield* history, migrationManifest);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("keeps the counts, workflows and forks a database built under upstream's ids", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 117 });
+      // Upstream published these as migrations 99 to 118.
+      yield* UpstreamBackgroundRecoveryIndexes;
+      yield* UpstreamTurnStartReadIndexes;
+      yield* UpstreamDelegatedTaskReadIndexes;
+      yield* UpstreamThreadItemCounts;
+      yield* UpstreamIssueTrackerAdditionalScopes;
+      yield* UpstreamProjectionProjectsTrackedFolders;
+      yield* UpstreamTaskFolders;
+      yield* UpstreamWorktreePathKeyIndex;
+      yield* UpstreamDeferredSlashCommandIndex;
+      yield* UpstreamAgentFeedback;
+      yield* UpstreamIssueTrackerAccounts;
+      yield* UpstreamWorkflows;
+      yield* UpstreamSupersededRunAttemptIndex;
+      yield* UpstreamLayoutCommandApprovals;
+      yield* UpstreamWorkflowSkippedRuns;
+      yield* UpstreamWorkflowRunIndexes;
+      yield* UpstreamWorkflowRunTags;
+      yield* UpstreamForkHistoryMembership;
+      yield* UpstreamWorkflowMailSender;
+      yield* UpstreamWorkflowPools;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_turn_items (
+          turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json
+        )
+        VALUES ('item-1', 'thread-1', NULL, 1, 'user_message', 'completed', 'now', '{}')
+      `;
+      yield* sql`
+        INSERT INTO issue_tracker_bindings
+          (project_id, tracker, scope, updated_at, additional_scopes, account_id)
+        VALUES ('project-1', 'linear', 'ENG', 'now', '["OPS"]', 'account-1')
+      `;
+      yield* sql`
+        INSERT INTO workflow_runs (
+          run_id, workflow, version, engine_tag, idempotency_key, title, status, started_at,
+          updated_at, tags_json
+        )
+        VALUES ('run-1', 'nightly', 1, 'tag', 'key', 'Nightly', 'running', 'now', 'now', '["a"]')
+      `;
+      yield* sql`
+        INSERT INTO workflow_mail (signal_id, address, value_json, expires_at, sender_json)
+        VALUES ('signal-1', 'run:run-1:wait', '1', 'later', '{"kind":"user"}')
+      `;
+      yield* sql`
+        INSERT INTO workflow_pool_places (pool, size, run_id, name, state)
+        VALUES ('pool-1', 1, 'run-1', 'place', 'held')
+      `;
+      yield* sql`
+        INSERT INTO agent_feedback
+          (id, created_at, kind, subject, expected, actual, workaround, source)
+        VALUES ('feedback-1', 'now', 'bug', 's', 'e', 'a', 'w', 'agent')
+      `;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_threads (
+          thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+          created_at, updated_at, payload_json, fork_run_ids_json
+        )
+        VALUES ('fork-1', 'project-1', 'Fork', 'codex', 'full-access', 'default', 'now', 'now',
+          '{}', '["run-1"]')
+      `;
+
+      assert.deepStrictEqual(
+        yield* runMigrations(),
+        migrationManifest.filter(([id]) => id >= 118),
+      );
+      assert.deepStrictEqual(
+        yield* sql`SELECT thread_id, item_count FROM orchestration_v2_projection_thread_item_counts`,
+        [{ thread_id: "thread-1", item_count: 1 }],
+      );
+      assert.deepStrictEqual(
+        yield* sql`SELECT additional_scopes, account_id FROM issue_tracker_bindings`,
+        [{ additional_scopes: '["OPS"]', account_id: "account-1" }],
+      );
+      assert.deepStrictEqual(yield* sql`SELECT tags_json FROM workflow_runs`, [
+        { tags_json: '["a"]' },
+      ]);
+      assert.deepStrictEqual(yield* sql`SELECT sender_json FROM workflow_mail`, [
+        { sender_json: '{"kind":"user"}' },
+      ]);
+      assert.deepStrictEqual(yield* sql`SELECT state FROM workflow_pool_places`, [
+        { state: "held" },
+      ]);
+      assert.deepStrictEqual(yield* sql`SELECT id FROM agent_feedback`, [{ id: "feedback-1" }]);
+      assert.deepStrictEqual(
+        yield* sql`SELECT fork_run_ids_json FROM orchestration_v2_projection_threads`,
+        [{ fork_run_ids_json: '["run-1"]' }],
+      );
+      assert.deepStrictEqual(yield* history, migrationManifest);
+      assert.deepStrictEqual(yield* runMigrations(), []);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("runs the Squire migration again without touching its rows", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -853,6 +1398,33 @@ describe("runMigrations", () => {
         [108, "ShellThreadReadIndexes"],
         [109, "AuthConnectDevices"],
         [110, "AuthConnectDeniedRequests"],
+        [111, "QueuedTurnInputIndexJsonValid"],
+        [112, "ProviderTurnAttemptIndex"],
+        [113, "TurnItemMessageOrdinalIndex"],
+        [114, "TurnItemInlineWorkOutput"],
+        [115, "RepairStaleTitleRegeneration"],
+        [116, "IssueTrackerBindings"],
+        [117, "ActiveShellIndexIndexes"],
+        [118, "BackgroundRecoveryIndexes"],
+        [119, "TurnStartReadIndexes"],
+        [120, "DelegatedTaskReadIndexes"],
+        [121, "ThreadItemCounts"],
+        [122, "IssueTrackerAdditionalScopes"],
+        [123, "ProjectionProjectsTrackedFolders"],
+        [124, "TaskFolders"],
+        [125, "WorktreePathKeyIndex"],
+        [126, "DeferredSlashCommandIndex"],
+        [127, "AgentFeedback"],
+        [128, "IssueTrackerAccounts"],
+        [129, "Workflows"],
+        [130, "SupersededRunAttemptIndex"],
+        [131, "LayoutCommandApprovals"],
+        [132, "WorkflowSkippedRuns"],
+        [133, "WorkflowRunIndexes"],
+        [134, "WorkflowRunTags"],
+        [135, "ForkHistoryMembership"],
+        [136, "WorkflowMailSender"],
+        [137, "WorkflowPools"],
         [82, "Squire"],
       ]);
       assert.equal(yield* squireTableCount, 13);

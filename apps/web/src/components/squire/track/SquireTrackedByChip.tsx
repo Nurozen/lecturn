@@ -1,6 +1,7 @@
 import { scopeProjectRef, scopeThreadRef } from "@lecturn/client-runtime/environment";
 import type { EnvironmentId, ThreadId } from "@lecturn/contracts";
 import { useNavigate } from "@tanstack/react-router";
+import { useGT } from "gt-react";
 import { memo } from "react";
 
 import { useProject, useQuietThreadShell } from "../../../state/entities";
@@ -18,6 +19,7 @@ export const SquireTrackedByChip = memo(function SquireTrackedByChip(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
 }) {
+  const gt = useGT();
   const { environmentId } = props;
   const navigate = useNavigate();
   const thread = useQuietThreadShell(scopeThreadRef(environmentId, props.threadId));
@@ -35,7 +37,7 @@ export const SquireTrackedByChip = memo(function SquireTrackedByChip(props: {
   return (
     <ThreadDetailsSection
       headingId="thread-details-squires-heading"
-      title="Squires"
+      title={gt("Squires")}
       showHeading={false}
     >
       {tracking.map(({ squire }) => (
@@ -58,7 +60,9 @@ export const SquireTrackedByChip = memo(function SquireTrackedByChip(props: {
             size={16}
             label={squire.name}
           />
-          <span className="min-w-0 flex-1 truncate">Tracked by {squire.name}</span>
+          <span className="min-w-0 flex-1 truncate">
+            {gt("Tracked by {name}", { name: squire.name })}
+          </span>
         </ThreadDetailsControl>
       ))}
     </ThreadDetailsSection>

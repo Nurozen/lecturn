@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, SquireId } from "@lecturn/contracts";
+import { T, useMessages } from "gt-react";
 import { SearchIcon } from "lucide-react";
 import { useState } from "react";
 
@@ -25,6 +26,7 @@ export function SquireSweepAcceptance(props: {
   readonly environmentId: EnvironmentId;
   readonly leadId: SquireId;
 }) {
+  const m = useMessages();
   const log = useEnvironmentQuery(
     squireEnvironment.actionLog({
       environmentId: props.environmentId,
@@ -34,11 +36,12 @@ export function SquireSweepAcceptance(props: {
   if (log.data === null) return null;
   // The fetch time anchors the window, so the text matches the rows it counted.
   const rate = squireSweepAcceptance(log.data.entries, log.dataUpdatedAt);
-  return <p className="text-xs text-muted-foreground">{squireSweepAcceptanceText(rate)}</p>;
+  return <p className="text-xs text-muted-foreground">{squireSweepAcceptanceText(rate, m)}</p>;
 }
 
 /** The on-request find-work sweep, in the Lead's view header. */
 export function SquireFindWorkButton(props: { readonly environmentId: EnvironmentId }) {
+  const m = useMessages();
   const { environmentId } = props;
   const state = useSquireEnvironmentState(environmentId);
   const canSweep = useAtomValue(squireEnvironment.leadSweep.permissionAtom(environmentId));
@@ -51,15 +54,17 @@ export function SquireFindWorkButton(props: { readonly environmentId: Environmen
     const result = await sweep({ environmentId, input: { requestId: randomUUID() } });
     setPending(false);
     if (result._tag !== "Success") return;
-    const title = squireLeadSweepOutcomeText(result.value, (iso) =>
-      formatDayAwareTimestamp(iso, timestampFormat),
+    const title = squireLeadSweepOutcomeText(
+      result.value,
+      (iso) => formatDayAwareTimestamp(iso, timestampFormat),
+      m,
     );
     toastManager.add({ type: result.value.outcome === "queued" ? "success" : "info", title });
   };
   return (
     <Button size="xs" variant="ghost" disabled={pending} onClick={() => void findWork()}>
       <SearchIcon />
-      Find work
+      <T>Find work</T>
     </Button>
   );
 }

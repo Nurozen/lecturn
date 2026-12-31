@@ -80,7 +80,14 @@ vi.mock(import("../../../state/server"), async (original) => {
 vi.mock(import("../../../state/projects"), async (original) => {
   const actual = await original();
   const { Atom } = await import("effect/reactivity");
-  const projects = Atom.make([{ id: "project-1", title: "Workspace" }]);
+  const projects = Atom.make([
+    {
+      id: "project-archived",
+      title: "Old space",
+      stave: { kind: "space", name: "old-space", state: "archived" },
+    },
+    { id: "project-1", title: "Workspace" },
+  ]);
   return {
     ...actual,
     environmentProjects: {
@@ -182,6 +189,17 @@ describe("SquireSetupHost", () => {
     await expect.element(sheet("New Squire")).not.toBeInTheDocument();
     await expect.element(settings()).toHaveAttribute("data-open");
     await expectClickable(page.getByRole("button", { name: "New Squire" }));
+  });
+
+  it("offers no archived Stave space as the home project", async () => {
+    await using _screen = await setup({});
+    openSquireSetup({ kind: "create", environmentId });
+
+    const home = sheet("New Squire").getByRole("combobox", { name: "Home project" });
+    await expect.element(home).toHaveTextContent("Workspace");
+    await home.click();
+    await expect.element(page.getByRole("option", { name: "Workspace" })).toBeVisible();
+    await expect.element(page.getByRole("option", { name: "Old space" })).not.toBeInTheDocument();
   });
 
   it("opens Edit over Settings, and Save returns there", async () => {

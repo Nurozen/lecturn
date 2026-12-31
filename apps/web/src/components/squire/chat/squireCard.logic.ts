@@ -12,11 +12,23 @@ import {
   buildPendingUserInputAnswers,
   type PendingUserInputDraftAnswer,
 } from "@lecturn/client-runtime/state/pending-user-input";
+import { msg } from "gt-react";
 
-export function squireSteerKindLabel(kind: SquireSteerKind | null): string | null {
-  if (kind === null || kind === "other") return null;
-  const words = kind.replaceAll("-", " ");
-  return words.charAt(0).toUpperCase() + words.slice(1);
+import type { MessageResolver } from "../../../i18n/messages";
+
+const STEER_KIND_LABELS: Readonly<Record<Exclude<SquireSteerKind, "other">, string>> = {
+  rebase: msg("Rebase", { $context: "kind of steer" }),
+  "rerun-checks": msg("Rerun checks"),
+  "fix-failing-check": msg("Fix failing check"),
+  "address-review": msg("Address review"),
+  continue: msg("Continue", { $context: "kind of steer" }),
+};
+
+export function squireSteerKindLabel(
+  kind: SquireSteerKind | null,
+  resolve: MessageResolver,
+): string | null {
+  return kind === null || kind === "other" ? null : resolve(STEER_KIND_LABELS[kind]);
 }
 
 /**
@@ -87,19 +99,22 @@ export type SquireQuestionMode =
   | { readonly type: "in-thread"; readonly reason: string };
 
 /** How a question card answers: in place with the thread's own options, or in the thread. */
-export function squireQuestionMode(payload: SquireKnownPayload): SquireQuestionMode | null {
+export function squireQuestionMode(
+  payload: SquireKnownPayload,
+  resolve: MessageResolver,
+): SquireQuestionMode | null {
   if (payload.type !== "question") return null;
   if (payload.requestKind === "secret") return { type: "secret" };
   const request = payload.request;
   if (request === undefined) {
-    return { type: "in-thread", reason: "This question is no longer waiting here." };
+    return { type: "in-thread", reason: resolve(msg("This question is no longer waiting here.")) };
   }
   if (request instanceof UnknownUnionMember) {
-    return { type: "in-thread", reason: "Answer this question in the thread." };
+    return { type: "in-thread", reason: resolve(msg("Answer this question in the thread.")) };
   }
   if (request.type === "approval") return { type: "approval" };
   // A free-text-only question needs the thread's composer.
   return request.questions.every((question) => question.options.length > 0)
     ? { type: "user-input" }
-    : { type: "in-thread", reason: "This question needs a written answer." };
+    : { type: "in-thread", reason: resolve(msg("This question needs a written answer.")) };
 }

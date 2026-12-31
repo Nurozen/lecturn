@@ -5,13 +5,14 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
+import { posixLauncherScript, RuntimeReleaseArchivesPublished } from "../cloud/pinnedRuntime.ts";
 import {
   formatCliCommand,
   resolveHostCliCommand,
   resolveRootCliCommand,
   resolveServerInstallation,
+  hostShellWord,
 } from "./invocation.ts";
-import { RuntimeReleaseArchivesPublished } from "../cloud/pinnedRuntime.ts";
 
 it("never suggests package runner commands from cache entry paths", () => {
   for (const entryPath of [
@@ -224,10 +225,44 @@ it.layer(NodeServices.layer)("host CLI commands", (it) => {
       );
     }),
   );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "names the absolute path of a lecturn found through a relative PATH entry",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const bin = yield* fs.makeTempDirectoryScoped();
+        yield* fs.writeFileString(path.join(bin, "lecturn"), "#!/bin/sh\n", { mode: 0o755 });
+        const hostCommand = (searchPath: string) =>
+          resolveHostCliCommand("doctor").pipe(
+            Effect.provideService(HostProcess.ExecutablePath, "/usr/bin/node"),
+            Effect.provideService(HostProcess.Arguments, [
+              "/usr/bin/node",
+              "/opt/lecturn/lib/node_modules/lecturn/dist/bin.mjs",
+            ]),
+            Effect.provideService(HostProcess.IsExecutable, false),
+            Effect.provideService(HostProcess.Platform, "linux"),
+            Effect.provideService(HostProcess.Environment, { PATH: searchPath }),
+          );
+
+        // A relative entry was searched from this process's directory, unlike the user's shell.
+        expect(yield* hostCommand(path.relative(process.cwd(), bin))).toEqual({
+          command: `${hostShellWord("linux", path.join(bin, "lecturn"))} doctor`,
+          launcher: false,
+        });
+        // An empty entry makes the shell search its own directory first, wherever that is.
+        expect(yield* hostCommand(`:${bin}`)).toEqual({
+          command: `${hostShellWord("linux", path.join(bin, "lecturn"))} doctor`,
+          launcher: false,
+        });
+        expect(yield* hostCommand(bin)).toEqual({ command: "lecturn doctor", launcher: false });
+      }),
+  );
 });
 
 it.layer(NodeServices.layer)("manual server installation ownership", (it) => {
-  it.effect("names the launcher symlink that started a downloaded runtime", () =>
+  it.effect("names the launcher that started a downloaded runtime", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -246,13 +281,17 @@ it.layer(NodeServices.layer)("manual server installation ownership", (it) => {
       yield* fs.makeDirectory(path.join(root, "shadow-dir/lecturn"), { recursive: true });
       yield* fs.makeDirectory(path.join(root, "shadow-file"));
       yield* fs.writeFileString(path.join(root, "shadow-file/lecturn"), "");
-      const resolve = (invokedAs: string, archivesPublished = true) =>
+      const resolve = (
+        invokedAs: string,
+        { PATH = "shadow-dir:shadow-file:bin", archivesPublished = true } = {},
+      ) =>
         resolveServerInstallation.pipe(
           Effect.provideService(HostProcess.ExecutablePath, executable),
           Effect.provideService(HostProcess.IsExecutable, true),
           Effect.provideService(HostProcess.InvokedAs, invokedAs),
           Effect.provideService(HostProcess.WorkingDirectory, root),
-          Effect.provideService(HostProcess.Environment, { PATH: "shadow-dir:shadow-file:bin" }),
+          Effect.provideService(HostProcess.Environment, { PATH }),
+          Effect.provideService(HostProcess.HomeDirectory, root),
           Effect.provideService(HostProcess.Platform, "linux"),
           Effect.provideService(RuntimeReleaseArchivesPublished, archivesPublished),
         );
@@ -263,7 +302,20 @@ it.layer(NodeServices.layer)("manual server installation ownership", (it) => {
       expect(yield* resolve(executable)).toBeNull();
       expect(yield* resolve(copy)).toBeNull();
       // `lecturn update` refuses until release archives exist, so clients get no command for it.
-      expect(yield* resolve(launcher, false)).toBeNull();
+      expect(yield* resolve(launcher, { archivesPublished: false })).toBeNull();
+
+      // The script launcher execs the runtime by absolute path, so argv0 names the runtime.
+      yield* fs.remove(launcher);
+      yield* fs.writeFileString(
+        launcher,
+        posixLauncherScript(path.join(root, ".lecturn/runtime/versions/1.0.0/lecturn")),
+        { mode: 0o755 },
+      );
+      expect(yield* resolve(executable, { PATH: path.join(root, "bin") })).toEqual({
+        kind: "lecturn-launcher",
+        launcher,
+        baseDir,
+      });
     }),
   );
 

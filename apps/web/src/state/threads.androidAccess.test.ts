@@ -1,5 +1,7 @@
 import { EnvironmentId, GuestMessageId, ThreadId } from "@lecturn/contracts";
-import { AsyncResult, AtomRegistry } from "effect/reactivity";
+import { runAtomCommand } from "@lecturn/client-runtime/state/runtime";
+import * as Effect from "effect/Effect";
+import { AtomRegistry } from "effect/reactivity";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import { requireAndroidFullAccess } from "../lib/androidHostAccess";
@@ -47,7 +49,12 @@ it("does not send a guest message as a turn while native review is pending or ca
           cancel = reject;
         }),
     );
-    const pending = threadEnvironment.resolveGuestMessage.run(registry, guestMessage("send"));
+    const pending = runAtomCommand(
+      registry,
+      threadEnvironment.resolveGuestMessage,
+      guestMessage("send"),
+      { reportDefect: false },
+    );
     await vi.waitFor(() => expect(requireAndroidFullAccess).toHaveBeenCalled());
     // An unknown shell falls back to the default mode, which is reviewed.
     expect(requireAndroidFullAccess).toHaveBeenCalledWith("thread", undefined);
@@ -63,10 +70,11 @@ it("does not send a guest message as a turn while native review is pending or ca
 it("dismisses a guest message without a native review", async () => {
   const registry = AtomRegistry.make();
   try {
-    const receipt = AsyncResult.success("dismissed");
-    resolveGuestMessageRun.mockResolvedValueOnce(receipt);
+    const receipt = { sequence: 1 };
+    resolveGuestMessageRun.mockReturnValueOnce(Effect.succeed(receipt));
     const value = guestMessage("dismiss");
-    expect(await threadEnvironment.resolveGuestMessage.run(registry, value)).toBe(receipt);
+    const result = await runAtomCommand(registry, threadEnvironment.resolveGuestMessage, value);
+    expect(result).toMatchObject({ _tag: "Success", value: receipt });
     expect(requireAndroidFullAccess).not.toHaveBeenCalled();
     expect(resolveGuestMessageRun).toHaveBeenCalledExactlyOnceWith(registry, value);
   } finally {

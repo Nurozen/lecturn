@@ -6,6 +6,9 @@ import type {
   SquireId,
   StaveProjectInfo,
 } from "@lecturn/contracts";
+import { msg } from "gt-react";
+
+import type { MessageResolver } from "../../../i18n/messages";
 
 type Grant = Pick<SquireGrantInput, "kind" | "targetId">;
 
@@ -145,9 +148,10 @@ export function squireTrackMenuState(
  */
 export function buildSquireTrackMenuItems(
   state: SquireTrackMenuState,
+  resolve: MessageResolver,
   options: { readonly separatorBefore?: boolean } = {},
 ): ContextMenuItem<SquireTrackMenuId>[] {
-  const suffix = state.count === undefined ? "" : ` (${state.count})`;
+  const { count } = state;
   const toTrack = state.canTrack ? state.squires.filter((squire) => !squire.tracked) : [];
   const toUntrack = state.canUntrack ? state.squires.filter((squire) => squire.tracked) : [];
   const items: ContextMenuItem<SquireTrackMenuId>[] = [];
@@ -155,13 +159,19 @@ export function buildSquireTrackMenuItems(
     const [squire] = toTrack;
     items.push({
       id: `squire-track:${squire!.id}`,
-      label: `Track with ${squire!.name}${suffix}`,
+      label:
+        count === undefined
+          ? resolve(msg("Track with {name}", { name: squire!.name }))
+          : resolve(msg("Track with {name} ({count})", { name: squire!.name, count })),
       icon: "eye",
     });
   } else if (toTrack.length > 1) {
     items.push({
       id: "squire-track",
-      label: `Track with${suffix}`,
+      label:
+        count === undefined
+          ? resolve(msg("Track with", { $context: "submenu of Squire names" }))
+          : resolve(msg("Track with ({count})", { count, $context: "submenu of Squire names" })),
       icon: "eye",
       children: toTrack.map((squire) => ({
         id: `squire-track:${squire.id}` as const,
@@ -173,13 +183,19 @@ export function buildSquireTrackMenuItems(
     const [squire] = toUntrack;
     items.push({
       id: `squire-untrack:${squire!.id}`,
-      label: `Stop tracking (${squire!.name})${suffix}`,
+      label:
+        count === undefined
+          ? resolve(msg("Stop tracking ({name})", { name: squire!.name }))
+          : resolve(msg("Stop tracking ({name}) ({count})", { name: squire!.name, count })),
       icon: "eye-off",
     });
   } else if (toUntrack.length > 1) {
     items.push({
       id: "squire-untrack",
-      label: `Stop tracking${suffix}`,
+      label:
+        count === undefined
+          ? resolve(msg("Stop tracking"))
+          : resolve(msg("Stop tracking ({count})", { count })),
       icon: "eye-off",
       children: toUntrack.map((squire) => ({
         id: `squire-untrack:${squire.id}` as const,

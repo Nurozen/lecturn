@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { scopeProjectRef } from "@lecturn/client-runtime/environment";
 import type { ScopedProjectRef } from "@lecturn/contracts";
 import { useRouter } from "@tanstack/react-router";
@@ -24,6 +25,7 @@ export function AppHeader({
   readonly onBack: () => void;
   readonly onNewThread: (projectRef: ScopedProjectRef) => void;
 }) {
+  const gt = useGT();
   const router = useRouter();
   const presentation = useAppPresentation(app);
   const target = appTargetWorkspace(app);
@@ -35,7 +37,7 @@ export function AppHeader({
       data-testid="app-header"
       className="flex min-w-0 items-center gap-1 pb-2"
     >
-      <AppRowAction label="Back to all apps" onClick={onBack}>
+      <AppRowAction label={gt("Back to all apps")} onClick={onBack}>
         <ArrowLeftIcon aria-hidden />
       </AppRowAction>
       {/* With its actions shown at rest a long name truncates at the default width, as the
@@ -61,7 +63,7 @@ export function AppHeader({
       >
         {target ? (
           <AppRowAction
-            label={`New thread in ${target.project.title}`}
+            label={gt("New thread in {project}", { project: target.project.title })}
             onClick={() =>
               onNewThread(scopeProjectRef(target.project.environmentId, target.project.id))
             }
@@ -71,14 +73,14 @@ export function AppHeader({
         ) : null}
         {openUrl ? (
           <AppRowAction
-            label={`Open in ${presentation.name}`}
+            label={gt("Open in {app}", { app: presentation.name })}
             onClick={() => openAppUrl(openUrl, presentation.openUrlTemplate)}
           >
             <ExternalLinkIcon aria-hidden />
           </AppRowAction>
         ) : null}
         <AppRowAction
-          label={`${presentation.name} settings`}
+          label={gt("{app} settings", { app: presentation.name })}
           onClick={() => void router.navigate({ to: "/settings/apps" })}
         >
           <SettingsIcon aria-hidden />

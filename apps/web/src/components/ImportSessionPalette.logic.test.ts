@@ -1,4 +1,5 @@
 import {
+  AppId,
   type ExternalSessionSummary,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -14,11 +15,13 @@ import {
   formatSessionSize,
   IMPORT_SESSION_OTHER_FOLDER_REASON,
   IMPORT_SESSION_UNMATCHED_FOLDER_REASON,
+  importTargetProjects,
   listImportCapableProviders,
   mergeExternalSessionResults,
   resolveImportModelSelection,
   sessionRanOutsideFolder,
 } from "./ImportSessionPalette.logic";
+import { m } from "../i18n/messages";
 
 const claude = ProviderInstanceId.make("claudeAgent");
 const codex = ProviderInstanceId.make("codex");
@@ -203,6 +206,28 @@ describe("createImportTargetResolver", () => {
   });
 });
 
+describe("importTargetProjects", () => {
+  const appBinding = { appId: AppId.make("com.example.notes"), scope: "work" };
+  const site = { id: "site", workspaceRoot: "/code/site" };
+  const appCopy = { id: "app-copy", workspaceRoot: "/code/site", appBinding };
+  const oldSpace = { id: "space", workspaceRoot: "/code/space", stave: { state: "archived" } };
+
+  it("imports into the listed project when a hidden one has the same folder", () => {
+    const resolve = createImportTargetResolver({
+      projects: importTargetProjects([site, appCopy, oldSpace], "site"),
+      threads: [{ projectId: "space", worktreePath: "/worktrees/space", branch: null }],
+      unmatchedReason: IMPORT_SESSION_UNMATCHED_FOLDER_REASON,
+    });
+    expect(resolve("/code/site")).toMatchObject({ kind: "importable", project: site });
+    expect(resolve("/code/space").kind).toBe("blocked");
+    expect(resolve("/worktrees/space").kind).toBe("blocked");
+  });
+
+  it("keeps the current project even when it is hidden, ahead of another on its folder", () => {
+    expect(importTargetProjects([appCopy, site], "app-copy")).toEqual([site, appCopy]);
+  });
+});
+
 describe("sessionRanOutsideFolder", () => {
   it("ignores path spelling and flags every other folder, worktrees included", () => {
     expect(sessionRanOutsideFolder("/code/site/", "/code/site")).toBe(false);
@@ -223,38 +248,49 @@ describe("collectImportedSessionIds", () => {
 
 describe("session row text", () => {
   it("falls back from title to first prompt to a placeholder", () => {
-    expect(externalSessionTitle({ title: "Fix nav", firstPrompt: "please fix" })).toBe("Fix nav");
-    expect(externalSessionTitle({ title: "", firstPrompt: "please fix" })).toBe("please fix");
-    expect(externalSessionTitle({ title: "" })).toBe("Untitled session");
+    expect(externalSessionTitle({ title: "Fix nav", firstPrompt: "please fix" }, m)).toBe(
+      "Fix nav",
+    );
+    expect(externalSessionTitle({ title: "", firstPrompt: "please fix" }, m)).toBe("please fix");
+    expect(externalSessionTitle({ title: "" }, m)).toBe("Untitled session");
   });
 
   it("lists origin, time, size and the imported mark in order", () => {
     expect(
-      externalSessionMetadataParts({
-        origin: "desktop",
-        updatedLabel: "2h ago",
-        sizeBytes: 3 * 1024 * 1024,
-        imported: true,
-      }),
+      externalSessionMetadataParts(
+        {
+          origin: "desktop",
+          updatedLabel: "2h ago",
+          sizeBytes: 3 * 1024 * 1024,
+          imported: true,
+        },
+        m,
+      ),
     ).toEqual(["Desktop app", "2h ago", "3.0 MB", "Imported"]);
   });
 
   it("omits an unknown or absent origin and a missing size", () => {
     expect(
-      externalSessionMetadataParts({
-        origin: "unknown",
-        updatedLabel: "2h ago",
-        sizeBytes: undefined,
-        imported: false,
-      }),
+      externalSessionMetadataParts(
+        {
+          origin: "unknown",
+          updatedLabel: "2h ago",
+          sizeBytes: undefined,
+          imported: false,
+        },
+        m,
+      ),
     ).toEqual(["2h ago"]);
     expect(
-      externalSessionMetadataParts({
-        origin: undefined,
-        updatedLabel: null,
-        sizeBytes: 0,
-        imported: false,
-      }),
+      externalSessionMetadataParts(
+        {
+          origin: undefined,
+          updatedLabel: null,
+          sizeBytes: 0,
+          imported: false,
+        },
+        m,
+      ),
     ).toEqual(["0 B"]);
   });
 

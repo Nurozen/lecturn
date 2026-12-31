@@ -1,5 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import { createEnvironmentSessionAtoms } from "@lecturn/client-runtime/state/session";
+import {
+  createEnvironmentSessionAtoms,
+  sessionCanConfigureRelay,
+  sessionDeniesScope,
+} from "@lecturn/client-runtime/state/session";
 import {
   type AuthEnvironmentScope,
   type AuthSessionState,
@@ -31,6 +35,36 @@ export function useEnvironmentScope(
       ? EMPTY_SESSION_STATE_ATOM
       : environmentSession.sessionStateAtom(environmentId),
     (result) => sessionHasScope(result, scope),
+  );
+}
+
+const canConfigureRelayAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) =>
+    sessionCanConfigureRelay(
+      get(environmentSession.sessionStateAtom(environmentId)),
+      get(environmentSession.initialConfigValueAtom(environmentId)),
+    ),
+  ).pipe(Atom.withLabel(`web-environment-can-configure-relay:${environmentId}`)),
+);
+const NO_ENVIRONMENT_ATOM = Atom.make(false);
+
+export function useEnvironmentCanConfigureRelay(environmentId: EnvironmentId | null): boolean {
+  return useAtomValue(
+    environmentId === null ? NO_ENVIRONMENT_ATOM : canConfigureRelayAtom(environmentId),
+  );
+}
+
+export function readEnvironmentCanConfigureRelay(environmentId: EnvironmentId): boolean {
+  return appAtomRegistry.get(canConfigureRelayAtom(environmentId));
+}
+
+/** This client's own session on the environment, or null until the host has said. */
+export function useEnvironmentSessionId(environmentId: EnvironmentId | null): string | null {
+  return useAtomValue(
+    environmentId === null
+      ? EMPTY_SESSION_STATE_ATOM
+      : environmentSession.sessionStateAtom(environmentId),
+    (result) => AsyncResult.getOrElse(result, () => null)?.sessionId ?? null,
   );
 }
 
@@ -73,6 +107,29 @@ export function readEnvironmentScope(
   );
 }
 
+/** Unlike `!useEnvironmentScope`, stays false until the host has answered without the scope. */
+export function useEnvironmentScopeDenied(
+  environmentId: EnvironmentId | null,
+  scope: AuthEnvironmentScope,
+): boolean {
+  return useAtomValue(
+    environmentId === null
+      ? EMPTY_SESSION_STATE_ATOM
+      : environmentSession.sessionStateAtom(environmentId),
+    (result) => sessionDeniesScope(result, scope),
+  );
+}
+
+export function readEnvironmentScopeDenied(
+  environmentId: EnvironmentId,
+  scope: AuthEnvironmentScope,
+): boolean {
+  return sessionDeniesScope(
+    appAtomRegistry.get(environmentSession.sessionStateAtom(environmentId)),
+    scope,
+  );
+}
+
 const EMPTY_PREPARED_CONNECTION_ATOM = Atom.make(Option.none()).pipe(
   Atom.withLabel("web-prepared-connection:empty"),
 );
@@ -84,6 +141,12 @@ export function usePreparedConnection(environmentId: EnvironmentId | null) {
       : environmentSession.preparedConnectionValueAtom(environmentId),
   );
 }
+
+/** Each environment's prepared connection, in the order of the ids. */
+export const preparedConnectionsAtom = environmentAtomList(
+  "web-prepared-connections",
+  environmentSession.preparedConnectionValueAtom,
+);
 
 export function readPreparedConnection(environmentId: EnvironmentId) {
   return Option.getOrNull(

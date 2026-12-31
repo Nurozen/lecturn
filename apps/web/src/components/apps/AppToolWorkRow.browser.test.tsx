@@ -39,7 +39,7 @@ describe("AppToolWorkRow", () => {
     await testScreen.rerender(
       <div style={{ width: 640 }}>
         <AppToolWorkRow
-          aria-expanded={false}
+          toggle={{ role: "button", tabIndex: 0, "aria-expanded": false }}
           onClick={() => undefined}
           data-app-tool-outcome="succeeded"
           icon={

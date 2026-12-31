@@ -456,6 +456,7 @@ describe("app RPC allowlist", () => {
           app: { _tag: "app-path", path: "/private/Secret.app" },
         }),
       ).toBe(false);
+      expect(yield* asset({ _tag: "environment-theme-background", themeId: "look" })).toBe(false);
       expect(
         yield* asset({ _tag: "github-media", cwd: "/work/rocket", url: "https://github.com/x" }),
       ).toBe(false);
@@ -665,6 +666,21 @@ describe("app RPC allowlist", () => {
           title: "Ops",
         },
       });
+      expect(yield* allowed(embedSession, O.dispatchCommand, send)).toBe(false);
+      expect(yield* allowed(appSession, O.dispatchCommand, send)).toBe(false);
+      expect(yield* allowed(session("owner"), O.dispatchCommand, send)).toBe(true);
+    }),
+  );
+
+  it.effect("refuses a message that asks for its result as data", () =>
+    Effect.gen(function* () {
+      const plain = {
+        type: "message.dispatch",
+        threadId: rocketThread,
+        dispatchMode: { type: "start_immediately" },
+      };
+      const send = command({ ...plain, outputSchema: { type: "object" } });
+      expect(yield* allowed(embedSession, O.dispatchCommand, command(plain))).toBe(true);
       expect(yield* allowed(embedSession, O.dispatchCommand, send)).toBe(false);
       expect(yield* allowed(appSession, O.dispatchCommand, send)).toBe(false);
       expect(yield* allowed(session("owner"), O.dispatchCommand, send)).toBe(true);

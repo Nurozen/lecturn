@@ -177,6 +177,21 @@ describe("Lecturn device instructions", () => {
     assert.include(laterRun(false), LECTURN_DEVICE_TOOL_INSTRUCTIONS);
     assert.notInclude(laterRun(false), LECTURN_ORCHESTRATION_INSTRUCTIONS.trim());
     assert.equal(laterRun(true), "Check the login screen.");
+
+    // A provider's own guidance reaches a conversation that already had the rest.
+    const providerRun = (providerInstructionsDelivered: boolean) =>
+      lecturnOrchestrationPrompt({
+        prompt: "Check the login screen.",
+        hasLecturnMcp: true,
+        hasDeviceTools: false,
+        orchestrationDelivered: true,
+        deviceInstructionsDelivered: false,
+        providerInstructions: "Mark awaited shells.",
+        providerInstructionsDelivered,
+      });
+    assert.include(providerRun(false), "Mark awaited shells.");
+    assert.notInclude(providerRun(false), LECTURN_ORCHESTRATION_INSTRUCTIONS.trim());
+    assert.equal(providerRun(true), "Check the login screen.");
   });
 
   it("reach ACP agents again when device access changes mid-thread", () => {

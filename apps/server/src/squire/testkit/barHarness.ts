@@ -39,6 +39,7 @@ import { HttpRouter } from "effect/http";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as DeviceService from "../../device/DeviceService.ts";
 import * as GitWorkflowService from "../../git/GitWorkflowService.ts";
+import * as IssueService from "../../issue/IssueService.ts";
 import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
 import * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
 import * as McpToolAccessTestkit from "../../mcp/McpToolAccess.testkit.ts";
@@ -49,6 +50,7 @@ import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ThreadIssueService from "../../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadSearch from "../../orchestration-v2/ThreadSearch.ts";
 import * as PeerForwarding from "../../peer/PeerForwarding.ts";
@@ -91,6 +93,12 @@ import {
 } from "./barProviders.ts";
 import { tempRoot } from "./lifecycleHarness.ts";
 import { type Phase4Options, type Phase4Services, phase4Layer } from "./phase4Harness.ts";
+import * as FeedbackStore from "../../feedback/FeedbackStore.ts";
+import * as GitManager from "../../git/GitManager.ts";
+import * as MilestoneHub from "../../milestones/MilestoneHub.ts";
+import * as StaveAdmission from "../../stave/StaveAdmission.ts";
+import * as Workflows from "../../workflows/Workflows.ts";
+import { layerNoTaskFolders } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
 
 // ── Layer ──
 
@@ -142,8 +150,16 @@ const layerRouteStubs = Layer.mergeAll(
   Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
   Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
   Layer.mock(SecretRequests.SecretRequests)({}),
+  Layer.mock(FeedbackStore.FeedbackStore)({}),
+  Layer.mock(GitManager.GitManager)({}),
+  Layer.mock(MilestoneHub.MilestoneHub)({}),
+  Layer.mock(Workflows.Workflows)({}),
+  layerNoTaskFolders,
+  Layer.mock(StaveAdmission.StaveAdmission)({}),
   Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
-  Layer.mock(PullRequestService.PullRequestService)({}),
+  Layer.mock(PullRequestService.PullRequestService)({ servesProject: () => Effect.succeed(true) }),
+  Layer.mock(IssueService.IssueService)({}),
+  Layer.mock(ThreadIssueService.ThreadIssueService)({}),
   Layer.mock(EnvironmentTheme.EnvironmentThemeService)({}),
   Layer.mock(GitWorkflowService.GitWorkflowService)({}),
   Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({}),

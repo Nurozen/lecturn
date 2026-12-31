@@ -1,12 +1,31 @@
 import { accountForEnvironment, type AccountSectionContext } from "./accountSections";
 import type { EnvironmentId } from "@lecturn/contracts";
 import type { MenuAction } from "@react-native-menu/menu";
+import * as Arr from "effect/Array";
+import * as Order from "effect/Order";
+
+import { msg } from "gt-react-native";
 
 import type { AppBarMenuItem } from "../../components/ui/AppBar.types";
+import { m, type MessageResolver } from "../../i18n/messages";
+import type { WorkspaceEnvironment } from "../../state/workspaceModel";
 
 export interface HomeListFilterMenuEnvironment {
   readonly environmentId: EnvironmentId;
   readonly label: string;
+}
+
+export function homeListFilterEnvironments(environments: ReadonlyArray<WorkspaceEnvironment>) {
+  return Arr.sort(
+    environments
+      .filter((environment) => environment.isEnabled)
+      .map((environment) => ({
+        environmentId: environment.environmentId,
+        label: environment.environmentLabel,
+        connectionState: environment.connectionState,
+      })),
+    Order.mapInput(Order.String, (environment: { readonly label: string }) => environment.label),
+  );
 }
 
 export interface HomeListFilterMenuProject {
@@ -15,16 +34,19 @@ export interface HomeListFilterMenuProject {
 }
 
 /** Home and the sidebar's filter menu. Lecturn: environments group per Connect account. */
-export function buildHomeListFilterMenuItems(props: {
-  readonly accountSections?: AccountSectionContext | undefined;
-  readonly accountAttention?: ReadonlyMap<string, string> | undefined;
-  readonly environments: ReadonlyArray<HomeListFilterMenuEnvironment>;
-  readonly projects: ReadonlyArray<HomeListFilterMenuProject>;
-  readonly selectedEnvironmentId: EnvironmentId | null;
-  readonly selectedProjectKey: string | null;
-  readonly onEnvironmentChange: (environmentId: EnvironmentId | null) => void;
-  readonly onProjectChange: (projectKey: string | null) => void;
-}): AppBarMenuItem[] {
+export function buildHomeListFilterMenuItems(
+  props: {
+    readonly accountSections?: AccountSectionContext | undefined;
+    readonly accountAttention?: ReadonlyMap<string, string> | undefined;
+    readonly environments: ReadonlyArray<HomeListFilterMenuEnvironment>;
+    readonly projects: ReadonlyArray<HomeListFilterMenuProject>;
+    readonly selectedEnvironmentId: EnvironmentId | null;
+    readonly selectedProjectKey: string | null;
+    readonly onEnvironmentChange: (environmentId: EnvironmentId | null) => void;
+    readonly onProjectChange: (projectKey: string | null) => void;
+  },
+  resolve: MessageResolver = m,
+): AppBarMenuItem[] {
   const environmentItem = (environment: HomeListFilterMenuEnvironment): AppBarMenuItem => ({
     id: `environment:${environment.environmentId}`,
     title: environment.label,
@@ -34,12 +56,12 @@ export function buildHomeListFilterMenuItems(props: {
   const items: AppBarMenuItem[] = [
     {
       id: "environment",
-      title: "Environment",
+      title: resolve(msg("Environment", { $context: "filter menu heading" })),
       items: [
         {
           id: "environment:all",
-          title: "All environments",
-          subtitle: "Show threads from every environment",
+          title: resolve(msg("All environments")),
+          subtitle: resolve(msg("Show threads from every environment")),
           selected: props.selectedEnvironmentId === null,
           onPress: () => props.onEnvironmentChange(null),
         },
@@ -48,6 +70,7 @@ export function buildHomeListFilterMenuItems(props: {
               props.environments,
               props.accountSections,
               props.accountAttention,
+              resolve,
             ).map((group) => ({
               id: `account:${group.id}`,
               title: group.label,
@@ -61,12 +84,12 @@ export function buildHomeListFilterMenuItems(props: {
   if (props.projects.length > 0) {
     items.push({
       id: "project",
-      title: "Project",
+      title: resolve(msg("Project", { $context: "filter menu heading" })),
       items: [
         {
           id: "project:all",
-          title: "All projects",
-          subtitle: "Show threads from every project",
+          title: resolve(msg("All projects")),
+          subtitle: resolve(msg("Show threads from every project")),
           selected: props.selectedProjectKey === null,
           onPress: () => props.onProjectChange(null),
         },
@@ -87,13 +110,14 @@ export function groupAccountFilterEnvironments(
   environments: ReadonlyArray<HomeListFilterMenuEnvironment>,
   context: AccountSectionContext,
   attention?: ReadonlyMap<string, string>,
+  resolve: MessageResolver = m,
 ) {
   return [...context.accounts, null]
     .map((account) => ({
       id: account?.accountId ?? "direct",
       label: [
-        account?.label ?? "Direct connections",
-        account && !account.signedIn ? "Sign in again" : "",
+        account?.label ?? resolve(msg("Direct connections")),
+        account && !account.signedIn ? resolve(msg("Sign in again")) : "",
         account ? attention?.get(account.accountId) : "",
       ]
         .filter(Boolean)
@@ -113,12 +137,15 @@ export function groupAccountFilterEnvironments(
  * they are grouped per owning account, labelled with sign-in and attention
  * state. Action ids are `JSON.stringify(environmentId)`.
  */
-export function buildEnvironmentFilterActions(props: {
-  readonly environments: ReadonlyArray<HomeListFilterMenuEnvironment>;
-  readonly selectedEnvironmentId: EnvironmentId | null;
-  readonly accountSections?: AccountSectionContext | undefined;
-  readonly accountAttention?: ReadonlyMap<string, string> | undefined;
-}): MenuAction[] {
+export function buildEnvironmentFilterActions(
+  props: {
+    readonly environments: ReadonlyArray<HomeListFilterMenuEnvironment>;
+    readonly selectedEnvironmentId: EnvironmentId | null;
+    readonly accountSections?: AccountSectionContext | undefined;
+    readonly accountAttention?: ReadonlyMap<string, string> | undefined;
+  },
+  resolve: MessageResolver = m,
+): MenuAction[] {
   const environmentAction = (environment: HomeListFilterMenuEnvironment): MenuAction => ({
     id: JSON.stringify(environment.environmentId),
     title: environment.label,
@@ -127,7 +154,7 @@ export function buildEnvironmentFilterActions(props: {
   return [
     {
       id: "all",
-      title: "All environments",
+      title: resolve(msg("All environments")),
       state: props.selectedEnvironmentId === null ? "on" : "off",
     },
     ...(props.accountSections
@@ -135,6 +162,7 @@ export function buildEnvironmentFilterActions(props: {
           props.environments,
           props.accountSections,
           props.accountAttention,
+          resolve,
         ).map((group) => ({
           id: `account:${group.id}`,
           title: group.label,

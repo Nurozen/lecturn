@@ -84,6 +84,7 @@ const layerDesktopClerk = (
     readonly userDataPathOverride?: string;
     readonly shell?: ElectronShell.ElectronShell["Service"];
     readonly listeners?: Map<string, (...args: unknown[]) => void>;
+    readonly stateDir?: string;
   } = {},
 ) => {
   const {
@@ -99,13 +100,14 @@ const layerDesktopClerk = (
       copyText: () => Effect.void,
     },
     listeners = new Map<string, (...args: unknown[]) => void>(),
+    stateDir = clerkStateDir,
   } = options;
   mkdirSyncMock.mockImplementation((path: string, options: { recursive: boolean }) => {
     assert.equal(options.recursive, true);
     events.push(`makeDirectory:${path}`);
   });
   const environment = DesktopEnvironment.DesktopEnvironment.of({
-    stateDir: clerkStateDir,
+    stateDir,
     isDevelopment,
     appDataDirectory: "/tmp/app-data",
     platform,
@@ -179,8 +181,7 @@ describe("DesktopClerk", () => {
         passkeys: true,
         renderer: { scheme: "lecturn-dev", host: "app" },
       });
-      // The token store wraps the SDK storage so the token file stays owner-only.
-      assert.notStrictEqual(storage, storageAdapter);
+      assert.strictEqual(storage, storageAdapter);
       assert.equal(cleanup.mock.calls.length, 1);
       // Lecturn owns the profile-scoped single-instance lock, which lives in
       // the userData directory, so the real path must be set before the lock
@@ -291,7 +292,7 @@ describe("DesktopClerk", () => {
       assert.deepEqual(storageMock.mock.calls, [
         [{ path: NodePath.join(NodePath.resolve(clerkStateDir), "clerk") }],
       ]);
-      assert.notStrictEqual(createClerkBridgeMock.mock.calls[0]?.[0]?.storage, storageAdapter);
+      assert.strictEqual(createClerkBridgeMock.mock.calls[0]?.[0]?.storage, storageAdapter);
     },
   );
 
@@ -320,6 +321,17 @@ describe("DesktopClerk", () => {
       });
     },
   );
+
+  it.effect("keeps Clerk tokens under a relative state directory instead of userData", () => {
+    storageMock.mockReturnValue(storageAdapter);
+    createClerkBridgeMock.mockReturnValue({ cleanup: vi.fn(), isPrimaryInstance: true });
+
+    return Effect.sync(() => {
+      assert.deepEqual(storageMock.mock.calls, [
+        [{ path: NodePath.resolve("relative-state", "clerk") }],
+      ]);
+    }).pipe(Effect.provide(layerDesktopClerk(true, [], { stateDir: "relative-state" })));
+  });
 
   it.effect.each(["before configure", "after configure"] as const)(
     "reveals the running window when a second instance launches %s",

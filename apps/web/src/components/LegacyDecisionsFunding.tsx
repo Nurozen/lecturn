@@ -1,6 +1,7 @@
+import { msg, T, useGT, useMessages } from "gt-react";
 import { linkRemoteDecisionEnvironment } from "../cloud/linkEnvironmentAtoms";
 import { readToken } from "../cloud/accountTokens";
-import { readPreparedConnection } from "../state/session";
+import { readEnvironmentCanConfigureRelay, readPreparedConnection } from "../state/session";
 import { useServerConfigs } from "../state/entities";
 import { resolveCloudPublicConfig } from "../cloud/publicConfig";
 import { useState } from "react";
@@ -8,6 +9,7 @@ import { useUser } from "@clerk/react";
 import {
   AuthRelayWriteScope,
   type DecisionFundingChallengeResult,
+  type DecisionFundingState,
   type EnvironmentId,
 } from "@lecturn/contracts";
 import { squashAtomCommandFailure } from "@lecturn/client-runtime/state/runtime";
@@ -20,6 +22,14 @@ import { useAtomCommand } from "../state/use-atom-command";
 import { isElectron } from "../env";
 import { Button } from "./ui/button";
 
+const FUNDING_STATE_LABELS: Record<DecisionFundingState, string> = {
+  unfunded: msg("unfunded", { $context: "membership funding state" }),
+  pending: msg("pending", { $context: "membership funding state" }),
+  active: msg("active", { $context: "membership funding state" }),
+  revoked: msg("revoked", { $context: "membership funding state" }),
+  unavailable: msg("unavailable", { $context: "membership funding state" }),
+};
+
 /** Host authority requests a challenge; the browser payer independently approves it. */
 type FundingProps = { environmentId: EnvironmentId; onChange: () => void };
 export function LegacyDecisionsFunding(props: FundingProps) {
@@ -30,6 +40,7 @@ export function LegacyDecisionsFunding(props: FundingProps) {
   );
 }
 function ConfiguredDecisionsFunding(props: FundingProps) {
+  const gt = useGT();
   const primaryId = usePrimaryEnvironmentId();
   const controller = useCloudLinkController(primaryId);
   const { user } = useUser();
@@ -53,21 +64,28 @@ function ConfiguredDecisionsFunding(props: FundingProps) {
         if (!user) return true;
         if (configs.get(props.environmentId)?.environment.capabilities.manualCloudLink !== true)
           throw new Error(
-            "Update the selected remote environment to enable cloud registration from here.",
+            gt("Update the selected remote environment to enable cloud registration from here."),
           );
         const prepared = readPreparedConnection(props.environmentId),
           relayUrl = resolveCloudPublicConfig().relayUrl;
         if (!prepared || !relayUrl)
-          throw new Error("Reconnect the selected remote environment before linking membership.");
+          throw new Error(
+            gt("Reconnect the selected remote environment before linking membership."),
+          );
         const clerkToken = await readToken(user.id);
-        if (!clerkToken) throw new Error("Sign in here to register this remote environment.");
+        if (!clerkToken) throw new Error(gt("Sign in here to register this remote environment."));
         const result = await remoteLink({
           environmentId: props.environmentId,
           prepared,
           clerkToken,
           relayUrl,
         });
-        if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+        if (result._tag === "Failure") {
+          // Only a new link needs the relay configuration permission. Without it the funding
+          // request goes on, and a host that is not linked yet says so itself.
+          if (!readEnvironmentCanConfigureRelay(props.environmentId)) return true;
+          throw squashAtomCommandFailure(result);
+        }
         return true;
       }}
     />
@@ -84,6 +102,8 @@ function FundingControls({
   linkError?: string | null;
   ensureLink?: () => Promise<boolean>;
 }) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
   const funding = useEnvironmentQuery(
     threadDecisionEnvironment.fundingStatus({ environmentId, input: {} }),
   );
@@ -106,7 +126,9 @@ function FundingControls({
     const attempt = async () => {
       if (operation === "challenge" && ensureLink && !(await ensureLink())) {
         setError(
-          "Link this host to your signed-in Lecturn account before requesting funding. Check account settings if sign-in is needed.",
+          gt(
+            "Link this host to your signed-in Lecturn account before requesting funding. Check account settings if sign-in is needed.",
+          ),
         );
         return;
       }
@@ -132,7 +154,7 @@ function FundingControls({
         setError(
           cause instanceof Error
             ? cause.message
-            : "Funding could not be updated. Refresh and try again.",
+            : gt("Funding could not be updated. Refresh and try again."),
         );
       })
       .finally(() => {
@@ -140,47 +162,70 @@ function FundingControls({
       });
   }
   return (
-    <div className="space-y-2 rounded-lg border border-border/60 p-3" aria-label="Decision funding">
-      <h3 className="text-sm font-medium">Detection allowance</h3>
+    <div
+      className="space-y-2 rounded-lg border border-border/60 p-3"
+      aria-label={gt("Decision funding")}
+    >
+      <h3 className="text-sm font-medium">
+        <T>Detection allowance</T>
+      </h3>
       <p className="text-xs text-muted-foreground">
         {state?.accountLabel
-          ? `Funded by ${state.accountLabel} · ${state.state}`
+          ? gt("Funded by {accountLabel} · {state}", {
+              accountLabel: state.accountLabel,
+              state: resolveMessage(FUNDING_STATE_LABELS[state.state]),
+            })
           : state
-            ? `Funding: ${state.state}`
-            : "Loading funding status…"}
+            ? gt("Funding: {state}", {
+                state: resolveMessage(FUNDING_STATE_LABELS[state.state]),
+              })
+            : gt("Loading funding status…")}
       </p>
       {state?.allowance ? (
         <p className="text-xs">
-          {state.allowance.remainingInputTokens.toLocaleString()} input tokens remaining ·{" "}
-          {state.allowance.usedInputTokens.toLocaleString()} used ·{" "}
-          {state.allowance.reservedInputTokens.toLocaleString()} reserved. Resets{" "}
-          {new Date(state.allowance.windowEnd).toLocaleDateString()}.
+          {gt(
+            "{remaining} input tokens remaining · {used} used · {reserved} reserved. Resets {date}.",
+            {
+              remaining: state.allowance.remainingInputTokens.toLocaleString(),
+              used: state.allowance.usedInputTokens.toLocaleString(),
+              reserved: state.allowance.reservedInputTokens.toLocaleString(),
+              date: new Date(state.allowance.windowEnd).toLocaleDateString(),
+            },
+          )}
         </p>
       ) : null}
       {state?.state === "active" && !state.eligible ? (
         <p className="text-xs">
-          This membership is not currently eligible for new analysis. Saved decisions remain
-          available.
+          <T>
+            This membership is not currently eligible for new analysis. Saved decisions remain
+            available.
+          </T>
         </p>
       ) : null}
       {state?.remoteRevocationPending ? (
-        <p className="text-xs">Local funding is revoked. Cloud revocation will be retried.</p>
+        <p className="text-xs">
+          <T>Local funding is revoked. Cloud revocation will be retried.</T>
+        </p>
       ) : null}
       {!canFund ? (
         <p className="text-xs text-muted-foreground">
-          Funding changes require this host’s relay management permission.
+          <T>Funding changes require this host’s relay management permission.</T>
         </p>
       ) : (
         <>
           {accountLabel ? (
             <p className="text-xs">
-              Signed in here as {accountLabel}. The browser approval shows the account that will
-              pay.
+              {gt(
+                "Signed in here as {accountLabel}. The browser approval shows the account that will pay.",
+                { accountLabel },
+              )}
             </p>
           ) : (
             <p className="text-xs">
-              Approve the challenge in a browser signed in to the individual membership that will
-              fund this host.
+              <T>
+                Approve the challenge in a browser signed in to the individual membership that will
+                fund this host.
+              </T>
             </p>
           )}
           <div className="flex flex-wrap gap-2">
@@ -190,7 +235,7 @@ function FundingControls({
               disabled={busy || !state}
               onClick={() => void act("challenge")}
             >
-              {state?.state === "active" ? "Change funding account…" : "Link membership…"}
+              {state?.state === "active" ? gt("Change funding account…") : gt("Link membership…")}
             </Button>
             <Button
               size="xs"
@@ -201,7 +246,7 @@ function FundingControls({
                 onChange();
               }}
             >
-              Refresh allowance
+              <T>Refresh allowance</T>
             </Button>
             {state && (state.state === "active" || state.state === "pending") ? (
               <Button
@@ -210,15 +255,17 @@ function FundingControls({
                 disabled={busy}
                 onClick={() => setConfirmRevoke(true)}
               >
-                Revoke funding…
+                <T>Revoke funding…</T>
               </Button>
             ) : null}
           </div>
           {challenge ? (
             <div className="space-y-2 border-t border-border/50 pt-2">
               <p className="text-xs">
-                Open the approval page, check the host and account, then return here. Expires{" "}
-                {new Date(challenge.expiresAt).toLocaleTimeString()}.
+                {gt(
+                  "Open the approval page, check the host and account, then return here. Expires {time}.",
+                  { time: new Date(challenge.expiresAt).toLocaleTimeString() },
+                )}
               </p>
               <a
                 className="text-sm underline"
@@ -226,11 +273,11 @@ function FundingControls({
                 target="_blank"
                 rel="noreferrer"
               >
-                Open funding approval
+                <T>Open funding approval</T>
               </a>
               <div>
                 <Button size="xs" disabled={busy} onClick={() => void act("redeem")}>
-                  I approved, finish linking
+                  <T>I approved, finish linking</T>
                 </Button>
               </div>
             </div>
@@ -238,8 +285,10 @@ function FundingControls({
           {confirmRevoke ? (
             <div className="space-y-2 border-t border-border/50 pt-2">
               <p className="text-xs">
-                Stop this host using this membership’s detection allowance? Saved notes remain
-                available.
+                <T>
+                  Stop this host using this membership’s detection allowance? Saved notes remain
+                  available.
+                </T>
               </p>
               <Button
                 size="xs"
@@ -247,7 +296,7 @@ function FundingControls({
                 disabled={busy}
                 onClick={() => void act("revoke")}
               >
-                Revoke funding
+                <T>Revoke funding</T>
               </Button>
               <Button
                 size="xs"
@@ -255,7 +304,7 @@ function FundingControls({
                 disabled={busy}
                 onClick={() => setConfirmRevoke(false)}
               >
-                Keep funding
+                <T>Keep funding</T>
               </Button>
             </div>
           ) : null}

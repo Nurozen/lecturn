@@ -1,19 +1,25 @@
+import { T, msg, useGT, useMessages } from "gt-react";
+import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
+import { m } from "~/i18n/messages";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@lecturn/client-runtime/state/runtime";
+import { useAtomValue } from "@effect/atom-react";
 import { DownloadIcon } from "lucide-react";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { useRemoveClonedProject } from "../../hooks/useRemoveClonedProject";
 import { sourceControlEnvironment } from "../../state/sourceControl";
+import { useEnvironmentScope } from "../../state/session";
 import { useProjectClone } from "../../state/projectClones";
 import {
+  AuthOrchestrationOperateScope,
   projectCloneDisplayName,
-  projectCloneProgressSummary,
   type ScopedProjectRef,
 } from "@lecturn/contracts";
+import { projectCloneProgressSummary } from "@lecturn/client-runtime/contract-labels";
 import { dismissProjectFileCopy, useProjectFileCopy } from "../../lib/addProjectToMachine";
 import { type ComposerBannerStackItem } from "./ComposerBannerStack";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -23,6 +29,8 @@ import { Button } from "../ui/button";
  * retry, and remove actions, and the reason sending waits until it is done.
  */
 export function useProjectCloneBanner(activeProjectRef: ScopedProjectRef | null) {
+  const gt = useGT();
+  const messages = useMessages();
   const activeProjectClone = useProjectClone(activeProjectRef);
   const cancelProjectClone = useAtomCommand(sourceControlEnvironment.cancelProjectClone, {
     reportFailure: false,
@@ -30,6 +38,20 @@ export function useProjectCloneBanner(activeProjectRef: ScopedProjectRef | null)
   const retryProjectClone = useAtomCommand(sourceControlEnvironment.retryProjectClone, {
     reportFailure: false,
   });
+  const canCancel = useAtomValue(
+    sourceControlEnvironment.cancelProjectClone.permissionAtom(
+      activeProjectRef?.environmentId ?? null,
+    ),
+  );
+  const canRetry = useAtomValue(
+    sourceControlEnvironment.retryProjectClone.permissionAtom(
+      activeProjectRef?.environmentId ?? null,
+    ),
+  );
+  const canRemove = useEnvironmentScope(
+    activeProjectRef?.environmentId ?? null,
+    AuthOrchestrationOperateScope,
+  );
   const removeClonedProject = useRemoveClonedProject();
   const runProjectCloneAction = async (
     title: string,
@@ -42,7 +64,7 @@ export function useProjectCloneBanner(activeProjectRef: ScopedProjectRef | null)
         stackedThreadToast({
           type: "error",
           title,
-          description: error instanceof Error ? error.message : "An error occurred.",
+          description: thrownErrorMessage(error, m) ?? m(msg("An error occurred.")),
         }),
       );
     }
@@ -51,11 +73,11 @@ export function useProjectCloneBanner(activeProjectRef: ScopedProjectRef | null)
   const activeProjectFileCopy = useProjectFileCopy(activeProjectRef);
   const projectCloneSendBlockReason =
     activeProjectClone?.phase === "running"
-      ? "Cloning repository"
+      ? gt("Cloning repository")
       : activeProjectClone !== null && activeProjectClone.phase !== "done"
-        ? "Repository not cloned"
+        ? gt("Repository not cloned")
         : activeProjectFileCopy?.phase === "copying"
-          ? "Copying files"
+          ? gt("Copying files")
           : null;
   const projectCloneBannerItem = (() => {
     if (activeProjectFileCopy?.phase === "failed" && activeProjectRef) {
@@ -63,7 +85,7 @@ export function useProjectCloneBanner(activeProjectRef: ScopedProjectRef | null)
         id: `project-file-copy:${activeProjectRef.projectId}`,
         variant: "error",
         icon: <DownloadIcon />,
-        title: activeProjectFileCopy.title,
+        title: messages(activeProjectFileCopy.title),
         description: activeProjectFileCopy.failures.join("\n"),
         onDismiss: () => dismissProjectFileCopy(activeProjectRef),
       };
@@ -78,21 +100,21 @@ export function useProjectCloneBanner(activeProjectRef: ScopedProjectRef | null)
         id: `project-clone:${projectId}`,
         variant: "info",
         icon: <DownloadIcon />,
-        title: `Cloning ${name}`,
-        description: projectCloneProgressSummary(activeProjectClone),
-        actions: (
+        title: gt("Cloning {name}", { name }),
+        description: projectCloneProgressSummary(activeProjectClone, messages),
+        actions: canCancel ? (
           <Button
             size="xs"
             variant="ghost"
             onClick={() =>
-              void runProjectCloneActionStable("Failed to cancel clone", () =>
+              void runProjectCloneActionStable(m(msg("Failed to cancel clone")), () =>
                 cancelProjectClone({ environmentId, input: { projectId } }),
               )
             }
           >
-            Cancel
+            <T>Cancel</T>
           </Button>
-        ),
+        ) : null,
       };
     }
     const cancelled = activeProjectClone.phase === "cancelled";
@@ -100,28 +122,34 @@ export function useProjectCloneBanner(activeProjectRef: ScopedProjectRef | null)
       id: `project-clone:${projectId}`,
       variant: cancelled ? "warning" : "error",
       icon: <DownloadIcon />,
-      title: cancelled ? `Cancelled cloning ${name}` : `Failed to clone ${name}`,
-      description: cancelled ? "Retry to bring in the repository." : activeProjectClone.error,
+      title: cancelled
+        ? gt("Cancelled cloning {name}", { name })
+        : gt("Failed to clone {name}", { name }),
+      description: cancelled ? gt("Retry to bring in the repository.") : activeProjectClone.error,
       actions: (
         <>
-          <Button
-            size="xs"
-            variant="ghost"
-            onClick={() => void removeClonedProject({ environmentId, projectId })}
-          >
-            Remove project
-          </Button>
-          <Button
-            size="xs"
-            variant="ghost"
-            onClick={() =>
-              void runProjectCloneActionStable("Failed to retry clone", () =>
-                retryProjectClone({ environmentId, input: { projectId } }),
-              )
-            }
-          >
-            Retry
-          </Button>
+          {canRemove ? (
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => void removeClonedProject({ environmentId, projectId })}
+            >
+              <T>Remove project</T>
+            </Button>
+          ) : null}
+          {canRetry ? (
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() =>
+                void runProjectCloneActionStable(m(msg("Failed to retry clone")), () =>
+                  retryProjectClone({ environmentId, input: { projectId } }),
+                )
+              }
+            >
+              <T context="verb, retries the clone">Retry</T>
+            </Button>
+          ) : null}
         </>
       ),
     };

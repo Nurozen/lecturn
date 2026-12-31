@@ -1,10 +1,12 @@
 import type { LegendListRef } from "@legendapp/list/react";
 import type { AssistantCitation, MessageId, ScopedThreadRef } from "@lecturn/contracts";
+import { msg } from "gt-react";
 import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import {
   resolveAssistantCitationRange,
   type AssistantCitationSourceAnchor,
 } from "~/lib/assistantTextSelection";
+import { m } from "~/i18n/messages";
 import {
   getThreadNoteHighlightRegistry,
   type ThreadNoteHighlightSelector,
@@ -199,8 +201,8 @@ export function observeAssistantCitationSource({
             request.onComplete();
             toastManager.add({
               type: "warning",
-              title: "Could not open the selected message",
-              description: "Click the saved selection to try again.",
+              title: m(msg("Could not open the selected message")),
+              description: m(msg("Click the citation to try again.")),
             });
           },
         );
@@ -209,18 +211,28 @@ export function observeAssistantCitationSource({
       if (rect.bottom <= scrollRect.top || rect.top >= scrollRect.bottom) return;
       activation.scrolled = true;
       request.onComplete();
+      // Screen readers follow focus, not scroll; leave someone already typing alone.
+      const active = root.ownerDocument.activeElement;
+      if (
+        !(active instanceof HTMLElement) ||
+        !(active.isContentEditable || active.matches("input, textarea, select"))
+      ) {
+        root.focus({ preventScroll: true });
+      }
       if (!range) {
         toastManager.add(
           request.citation.coordinateSpace === "raw-message"
             ? {
                 type: "info",
-                title: "Source message",
-                description: "Exact raw evidence is preserved in the Decisions source view.",
+                title: m(msg("Source message")),
+                description: m(
+                  msg("Exact raw evidence is preserved in the Decisions source view."),
+                ),
               }
             : {
                 type: "warning",
-                title: "The quoted text has changed",
-                description: "Showing the source response. The saved quote is unchanged.",
+                title: m(msg("The quoted text has changed")),
+                description: m(msg("Showing the source response. The saved quote is unchanged.")),
               },
         );
       }
@@ -355,6 +367,7 @@ export function AssistantCitationSource({
   role = "assistant",
   notes,
   viewport,
+  notesSupported = true,
   children,
 }: {
   messageId: MessageId;
@@ -365,6 +378,8 @@ export function AssistantCitationSource({
   role?: "user" | "assistant";
   notes?: readonly ThreadNoteHighlightSelector[] | undefined;
   viewport?: HTMLElement | null | undefined;
+  /** False for a source without a stored message, which a thread note could not find again. */
+  notesSupported?: boolean;
   children: ReactNode;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -387,6 +402,9 @@ export function AssistantCitationSource({
     <div
       ref={rootRef}
       data-citation-source-role={role}
+      data-citation-notes-unsupported={notesSupported ? undefined : ""}
+      tabIndex={-1}
+      className="outline-none"
       data-assistant-citation-source={messageId}
       data-assistant-citation-environment={threadRef?.environmentId}
       data-assistant-citation-thread={threadRef?.threadId}

@@ -49,8 +49,9 @@ vi.mock("../../lib/permissionStatusAtom", () => ({
 }));
 vi.mock("../../state/preferences", () => ({
   mobilePreferencesAtom: mocks.atoms.preferences,
-  updateMobilePreferencesAtom: {},
+  saveMobilePreferences: {},
 }));
+vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => async () => {} }));
 vi.mock("../../state/environments", () => ({
   useEnvironments: () => ({
     isReady: true,

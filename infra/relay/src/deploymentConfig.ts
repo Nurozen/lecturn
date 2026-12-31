@@ -6,6 +6,15 @@ const MANAGED_ENDPOINT_HASH_LENGTH = 16;
 const MANAGED_ENDPOINT_TUNNEL_PREFIX = "lecturnrelay-managedendpoint";
 export const MANAGED_ENDPOINT_ZONE_OWNER_STAGE = "prod";
 
+/**
+ * Invocation logs are billed per request and repeat what the Axiom traces hold. The relay's own
+ * log lines are kept in full: with no alert notifier set, its warnings are the main sign of trouble.
+ */
+export const RELAY_WORKER_OBSERVABILITY = {
+  enabled: true,
+  logs: { enabled: true, invocationLogs: false, headSamplingRate: 1 },
+};
+
 export class RelayPublicDomainLabelTooLongError extends Schema.TaggedError<RelayPublicDomainLabelTooLongError>()(
   "RelayPublicDomainLabelTooLongError",
   {

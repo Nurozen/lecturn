@@ -8,6 +8,7 @@ import {
   type ServerProvider,
   type UnifiedSettings,
 } from "@lecturn/contracts";
+import * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
 import { AsyncResult, type Atom } from "effect/reactivity";
 import type { ReactNode } from "react";
@@ -19,6 +20,7 @@ import { act, render } from "../../../test/render";
 
 const state = vi.hoisted(() => ({
   providers: null as unknown as Atom.Writable<ReadonlyArray<ServerProvider>>,
+  projects: [] as ReadonlyArray<unknown>,
   providerAuthQuery: null as unknown,
   providerAuth: null as ProviderAuthState | null,
   settings: null as unknown as UnifiedSettings,
@@ -131,7 +133,7 @@ vi.mock(import("../../state/session"), async (original) => {
 });
 vi.mock(import("../../state/entities"), async (original) => ({
   ...(await original()),
-  useProjects: (() => []) as never,
+  useProjects: (() => state.projects) as never,
 }));
 vi.mock(import("./settingsLayout"), async (original) => ({
   ...(await original()),
@@ -284,6 +286,104 @@ describe("EnvironmentProviderSettings routing", () => {
     );
   });
 
+  it.each([false, true])(
+    "builds a custom model save on the last one before its config echo (replied %s)",
+    async (replied) => {
+      await setup();
+      const first = { slug: "model-a", name: "Original A" };
+      const second = { slug: "model-b", name: "Original B" };
+      const stored = (customModels: ReadonlyArray<{ slug: string; name: string }>) => ({
+        ...DEFAULT_UNIFIED_SETTINGS,
+        providerInstances: {
+          [customId]: { driver: ProviderDriverKind.make("codex"), config: { customModels } },
+        },
+      });
+      state.settings = stored([first, second]);
+      const replies: Array<() => void> = [];
+      state.mutateProviderInstance.mockImplementation(
+        () => new Promise((resolve) => replies.push(() => resolve(AsyncResult.success({})))),
+      );
+      await using screen = await render(panel({ targetInstanceId: customId }));
+      const rename = async (slug: string, name: string) => {
+        await userEvent.click(screen.getByRole("button", { name: `Edit ${slug}`, exact: true }));
+        await userEvent.fill(
+          screen.getByRole("textbox", { name: "Display name", exact: true }),
+          name,
+        );
+        await userEvent.click(screen.getByRole("button", { name: "Save", exact: true }));
+      };
+
+      await rename("model-a", "Entered A");
+      if (replied) await act(() => replies[0]!());
+      await rename("model-b", "Entered B");
+
+      expect(state.mutateProviderInstance.mock.calls[1]?.[0]).toEqual({
+        operation: "upsert",
+        instanceId: customId,
+        instance: {
+          driver: ProviderDriverKind.make("codex"),
+          config: {
+            customModels: [
+              { ...first, name: "Entered A" },
+              { ...second, name: "Entered B" },
+            ],
+          },
+        },
+      });
+
+      // The first save's echo lands after both replied, ahead of the second's.
+      await act(() => replies.forEach((reply) => reply()));
+      state.settings = stored([{ ...first, name: "Entered A" }, second]);
+      await screen.rerender(panel({ targetInstanceId: customId }));
+      await rename("model-a", "Again A");
+      expect(state.mutateProviderInstance.mock.calls[2]?.[0].instance.config.customModels).toEqual([
+        { ...first, name: "Again A" },
+        { ...second, name: "Entered B" },
+      ]);
+    },
+  );
+
+  it("preserves a failed model draft for retry without including it in another edit", async () => {
+    await setup();
+    const first = { slug: "model-a", name: "Original A" };
+    const second = { slug: "model-b", name: "Original B" };
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [customId]: {
+          driver: ProviderDriverKind.make("codex"),
+          config: { customModels: [first, second] },
+        },
+      },
+    };
+    state.mutateProviderInstance
+      .mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error("Save failed"))))
+      .mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error("Still offline"))));
+    await using screen = await render(panel({ targetInstanceId: customId }));
+    await screen.getByRole("button", { name: "Edit model-a", exact: true }).click();
+    const displayName = screen.getByRole("textbox", { name: "Display name", exact: true });
+    await userEvent.fill(displayName, "Entered A");
+    const save = screen.getByRole("button", { name: "Save", exact: true });
+    await save.click();
+    await expect.element(save).toBeEnabled();
+    await expect.element(displayName).toHaveValue("Entered A");
+    await save.click();
+    await expect.element(save).toBeEnabled();
+    expect(state.mutateProviderInstance.mock.calls[1]?.[0].instance.config.customModels).toEqual([
+      { ...first, name: "Entered A" },
+      second,
+    ]);
+    await screen.getByRole("button", { name: "Cancel", exact: true }).click();
+    await screen.getByRole("button", { name: "Edit model-b", exact: true }).click();
+    await userEvent.fill(displayName, "Entered B");
+    await save.click();
+    await expect.element(displayName).not.toBeInTheDocument();
+    expect(state.mutateProviderInstance.mock.calls[2]?.[0].instance.config.customModels).toEqual([
+      first,
+      { ...second, name: "Entered B" },
+    ]);
+  });
+
   it("routes explicit ACP browser authentication consent to the selected environment", async () => {
     await setup();
     const instanceId = ProviderInstanceId.make("acpRegistry_antigravity");
@@ -319,6 +419,42 @@ describe("EnvironmentProviderSettings routing", () => {
       environmentId,
       input: { instanceId, elicitationId: action.elicitationId },
     });
+  });
+
+  it("imports native sessions into no archived Stave space", async () => {
+    await setup();
+    const instanceId = ProviderInstanceId.make("acpRegistry_antigravity");
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [instanceId]: {
+          driver: ProviderDriverKind.make("acpRegistry"),
+          enabled: true,
+          config: { agentId: "antigravity" },
+        },
+      },
+    };
+    const project = { environmentId, workspaceRoot: "/work/space" };
+    state.projects = [
+      { ...project, id: "archived", title: "Archived space", stave: { state: "archived" } },
+      { ...project, id: "live", title: "Live space", stave: { state: "live" } },
+    ];
+    using stack = new DisposableStack();
+    stack.defer(() => {
+      state.projects = [];
+    });
+    await setProviders([
+      {
+        ...provider(),
+        instanceId,
+        driver: ProviderDriverKind.make("acpRegistry"),
+        nativeSessions: { canList: true, canLoad: true, canResume: true, canDelete: true },
+      },
+    ]);
+    await using _screen = await render(panel({ targetInstanceId: instanceId }));
+    await userEvent.click(page.getByRole("combobox", { name: "Project for ACP sessions" }));
+    await expect.element(page.getByRole("option", { name: "Live space" })).toBeVisible();
+    expect(page.getByRole("option", { name: "Archived space" }).elements()).toEqual([]);
   });
 
   it("lets a signed-out managed Codex account switch to the existing CLI", async () => {
@@ -381,6 +517,34 @@ describe("EnvironmentProviderSettings provider list", () => {
     await userEvent.click(row, { position: { x: 3, y: 3 } });
 
     await expect.element(select).toHaveAttribute("aria-pressed", "true");
+  });
+});
+
+describe("EnvironmentProviderSettings account email", () => {
+  it("keeps the real email until the hide blur finishes", async () => {
+    await setup();
+    const email = "developer@example.com";
+    await setProviders([{ ...provider(), auth: { status: "authenticated", email } }]);
+    await using _screen = await render(panel({ targetInstanceId: codexId }));
+    const toggle = page.getByRole("button", { name: "Toggle account email visibility" });
+    const button = toggle.element() as HTMLButtonElement;
+
+    await act(() => button.click());
+    for (const animation of button.getAnimations()) animation.finish();
+    await expect.element(toggle).toHaveTextContent(email);
+
+    await act(() => button.click());
+    const blur = button
+      .getAnimations()
+      .find(
+        (animation) =>
+          animation instanceof CSSTransition && animation.transitionProperty === "filter",
+      )!;
+    blur.pause();
+    expect(button.textContent).toBe(email);
+
+    await act(() => blur.finish());
+    await expect.element(toggle).not.toHaveTextContent(email);
   });
 });
 
@@ -469,7 +633,7 @@ describe("EnvironmentProviderSettings instance removal", () => {
 });
 
 describe("EnvironmentProviderSettings health check interval", () => {
-  it("commits interval drafts and allows retrying rejected edits", async () => {
+  it("commits interval drafts on blur and Enter and allows retrying rejected edits", async () => {
     await setup();
     await using _screen = await render(panel());
     const input = page.getByRole("textbox", { name: "Provider health check interval in seconds" });
@@ -497,7 +661,25 @@ describe("EnvironmentProviderSettings health check interval", () => {
     await act(() => state.updateSettings.mock.calls.at(-1)?.[1]?.onFailed?.());
     await expect.element(input).toHaveValue("300");
     await userEvent.type(input, "{Backspace}{Backspace}{Backspace}120");
-    await userEvent.tab();
+    // An Enter that confirms an IME candidate must not commit.
+    for (const composition of [
+      { isComposing: true, keyCode: 13 },
+      { isComposing: false, keyCode: 229 },
+    ]) {
+      await act(() =>
+        input.element().dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Enter",
+            ...composition,
+            bubbles: true,
+            cancelable: true,
+          }),
+        ),
+      );
+    }
+    expect(state.updateSettings).toHaveBeenCalledTimes(1);
+    await userEvent.keyboard("{Enter}");
+    await expect.element(input).toHaveFocus();
     expect(
       state.updateSettings.mock.calls.map(([patch]) =>
         Duration.toSeconds(patch.backgroundActivity.overrides.providerHealthRefreshInterval),

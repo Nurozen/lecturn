@@ -7,7 +7,7 @@ extensions, skills, context files, and native session history.
 
 1. Install [Pi](https://pi.dev) on the machine running the Lecturn server. Pi requires Node.js
    22.19 or newer; its platform installers can install Node if needed. Lecturn supports Pi
-   0.80.5 or newer.
+   0.84.3 or newer.
 2. Run `pi` in a terminal, then `/login` to connect your model provider or configure its API key.
 3. Open Lecturn Settings, enable Pi, and refresh the provider.
 
@@ -60,8 +60,8 @@ widgets do not have a Lecturn equivalent.
 Lecturn applies the composer permission mode through Pi's blocking tool hook:
 
 - **Supervised** asks before commands, file changes, and extension tools. Read-only tools continue.
-- **Auto-accept edits** allows Pi's edit and write tools, but asks before commands and extension
-  tools.
+- **Auto-accept edits** allows edits by Pi's own edit and write tools inside the workspace. Other
+  edits, commands, and extension tools ask first.
 - **Full access** allows tools without Lecturn approval prompts.
 
 The **Auto** option is not shown for Pi because Pi does not expose an AI approval reviewer.

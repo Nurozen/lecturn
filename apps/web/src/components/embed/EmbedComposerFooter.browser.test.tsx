@@ -105,7 +105,7 @@ const composer = (stacked: boolean) => (
             data-composer-placeholder
             className="pointer-events-none absolute inset-0 leading-relaxed"
           >
-            Ask anything, @tag files/folders, $use skills, or / for commands
+            Ask anything. @ files, $ skills, / commands
           </div>
         </div>
       </div>

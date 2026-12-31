@@ -2,6 +2,7 @@ import type { SquireEnvironmentState } from "@lecturn/client-runtime/state/squir
 import type { EnvironmentId, SquireId, SquireRoomId, SquireRoomRow } from "@lecturn/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { m } from "../../i18n/messages";
 import {
   SQUIRE_HANDOFF_COLLAPSED_LINES,
   SQUIRE_ROOM_LOG_ANCHOR_INDEX,
@@ -90,37 +91,43 @@ describe("room screen", () => {
   it("names members, the Lead, and the idle close or closed reason", () => {
     const nameOf = (id: SquireId) => members.find((m) => m.squireId === id)?.name ?? "?";
     const room = { idleTtlSeconds: 86_400, closedReason: null };
-    expect(squireRoomStatusLine({ row: row(), room, nameOf, leadName: "Lead" })).toBe(
+    expect(squireRoomStatusLine({ row: row(), room, nameOf, leadName: "Lead" }, m)).toBe(
       "Research, Release, Lead · Closes after 1 day idle",
     );
     expect(
-      squireRoomStatusLine({
-        row: row({ status: "closed", includesLead: false, muted: true }),
-        room: { ...room, closedReason: "user" },
-        nameOf,
-        leadName: "Lead",
-      }),
+      squireRoomStatusLine(
+        {
+          row: row({ status: "closed", includesLead: false, muted: true }),
+          room: { ...room, closedReason: "user" },
+          nameOf,
+          leadName: "Lead",
+        },
+        m,
+      ),
     ).toBe("Research, Release · Closed by you · Muted");
     const closed = (closedReason: string | null) =>
-      squireRoomStatusLine({
-        row: row({ status: "closed", includesLead: false }),
-        room: { ...room, closedReason },
-        nameOf,
-        leadName: "Lead",
-      });
+      squireRoomStatusLine(
+        {
+          row: row({ status: "closed", includesLead: false }),
+          room: { ...room, closedReason },
+          nameOf,
+          leadName: "Lead",
+        },
+        m,
+      );
     expect(closed("idle")).toBe("Research, Release · Closed after 1 day idle");
     expect(closed("members")).toBe("Research, Release · Closed: fewer than 2 Squires");
     expect(closed("lead")).toBe("Research, Release · Closed by Lead");
     expect(closed(null)).toBe("Research, Release · Closed");
-    expect(squireRoomStatusLine({ row: row(), room: null, nameOf, leadName: null })).toBe(
+    expect(squireRoomStatusLine({ row: row(), room: null, nameOf, leadName: null }, m)).toBe(
       "Research, Release",
     );
   });
 
   it("explains why the composer is off", () => {
-    expect(squireRoomComposerPlaceholder(true, true)).toMatch(/closed/);
-    expect(squireRoomComposerPlaceholder(false, false)).toMatch(/read this room/);
-    expect(squireRoomComposerPlaceholder(false, true)).toMatch(/@ to mention/);
+    expect(squireRoomComposerPlaceholder(true, true, m)).toMatch(/closed/);
+    expect(squireRoomComposerPlaceholder(false, false, m)).toMatch(/read this room/);
+    expect(squireRoomComposerPlaceholder(false, true, m)).toMatch(/@ to mention/);
   });
 
   it("counts the log as showing its newest post only near the end", () => {
@@ -185,9 +192,9 @@ describe("seen cursor", () => {
 
 describe("handoff toggle", () => {
   it("offers more only when the handoff runs past its collapsed lines, and less once expanded", () => {
-    expect(squireHandoffToggle(1, false)).toBeNull();
-    expect(squireHandoffToggle(SQUIRE_HANDOFF_COLLAPSED_LINES, false)).toBeNull();
-    expect(squireHandoffToggle(SQUIRE_HANDOFF_COLLAPSED_LINES + 1, false)).toBe("more");
-    expect(squireHandoffToggle(SQUIRE_HANDOFF_COLLAPSED_LINES + 1, true)).toBe("less");
+    expect(squireHandoffToggle(1, false, m)).toBeNull();
+    expect(squireHandoffToggle(SQUIRE_HANDOFF_COLLAPSED_LINES, false, m)).toBeNull();
+    expect(squireHandoffToggle(SQUIRE_HANDOFF_COLLAPSED_LINES + 1, false, m)).toBe("more");
+    expect(squireHandoffToggle(SQUIRE_HANDOFF_COLLAPSED_LINES + 1, true, m)).toBe("less");
   });
 });

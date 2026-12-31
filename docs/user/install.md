@@ -39,8 +39,8 @@ On Windows, in PowerShell:
 irm https://raw.githubusercontent.com/Nurozen/lecturn/main/scripts/install.ps1 | iex
 ```
 
-The script downloads the executable from a Lecturn release. It puts `lecturn` in
-`~/.local/bin`. If that folder is not on your `PATH` yet, the installer says so
+The script downloads the executable from a Lecturn release. It puts the `lecturn`
+command in `~/.local/bin`. If that folder is not on your `PATH` yet, the installer says so
 and, for zsh, bash on Linux, and fish, prints a command to add it. On Windows,
 `lecturn` works in the same PowerShell window right away; add the folder to your
 `PATH` for new windows. If a `lecturn` that the installer or the desktop app did
@@ -64,9 +64,10 @@ Run `lecturn help` or `lecturn --help` for the full reference. To start in a new
 working directory, use an explicit path such as `lecturn ./my-project`. A bare
 directory name is accepted only if it already exists.
 
-If `lecturn` or `lecturn start` reports an already running server, connect to
-that server instead. Stop it before starting a replacement, or use a different
-`--base-dir` for an independent server.
+If `lecturn` or `lecturn start` reports an already running server, run the `lecturn pair`
+command it names and open the pairing URL to connect to that server. Stop it
+before starting a replacement, or use a different `--base-dir` for an
+independent server.
 
 With `npx`, run the same commands as `npx lecturn@latest <command>`. `npx lecturn`
 always runs the version npm picked, even when a `lecturn` is installed. Service
@@ -166,19 +167,20 @@ and enable the provider you want. Installation, login, and configuration belong
 to that environment's machine, even when you connect from a phone or another
 computer.
 
-| Provider       | Install and authenticate                                                                                                                                  |
-| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Codex          | [Connect with ChatGPT](./providers-codex.md#connect-with-chatgpt), or install [Codex CLI](https://developers.openai.com/codex/cli) and run `codex login`. |
-| Claude         | Install [Claude Code](https://claude.com/product/claude-code), then run `claude auth login`.                                                              |
-| Cursor         | Install [Cursor CLI](https://cursor.com/cli), then run `agent login`.                                                                                     |
-| Grok Build     | Install [Grok Build CLI](https://x.ai/cli), then run `grok login`.                                                                                        |
-| GitHub Copilot | Install [GitHub Copilot CLI](https://github.com/features/copilot/cli), then run `copilot login`.                                                          |
-| Kiro           | Install [Kiro CLI](https://kiro.dev/docs/cli/), then run `kiro-cli login`.                                                                                |
-| OpenCode       | Install [OpenCode](https://opencode.ai), then run `opencode auth login`.                                                                                  |
-| Antigravity    | Install and sign in with Google from Lecturn's provider settings.                                                                                         |
-| Pi             | Install [Pi](./providers-pi.md#set-up-pi) with Node.js 22.19 or newer, then run `pi` and `/login`.                                                        |
-| Muse Code      | Install [Muse Code](https://dev.meta.ai/docs/muse-code) on the server, run `muse login`, then enable it in Settings → Providers.                          |
-| fx             | Install [fx](https://fx.sh) with `curl -fsSL https://fx.sh/setup.sh \| bash`, then run `fx login`.                                                        |
+| Provider            | Install and authenticate                                                                                                                                  |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Codex               | [Connect with ChatGPT](./providers-codex.md#connect-with-chatgpt), or install [Codex CLI](https://developers.openai.com/codex/cli) and run `codex login`. |
+| Claude              | Install [Claude Code](https://claude.com/product/claude-code), then run `claude auth login`.                                                              |
+| Cursor              | Install [Cursor CLI](https://cursor.com/cli), then run `agent login`.                                                                                     |
+| Grok Build          | Install [Grok Build CLI](https://x.ai/cli), then run `grok login`.                                                                                        |
+| GitHub Copilot      | Install [GitHub Copilot CLI](https://github.com/features/copilot/cli), then run `copilot login`.                                                          |
+| Kiro                | Install [Kiro CLI](https://kiro.dev/docs/cli/), then run `kiro-cli login`.                                                                                |
+| OpenCode            | Install [OpenCode](https://opencode.ai), then run `opencode auth login`.                                                                                  |
+| Antigravity         | Install and sign in with Google from Lecturn's provider settings.                                                                                         |
+| Pi                  | Install [Pi](./providers-pi.md#set-up-pi) with Node.js 22.19 or newer, then run `pi` and `/login`.                                                        |
+| Muse Code           | Install [Muse Code](https://dev.meta.ai/docs/muse-code) on the server, run `muse login`, then enable it in Settings → Providers.                          |
+| fx                  | Install [fx](https://fx.sh) with `curl -fsSL https://fx.sh/setup.sh \| bash`, then run `fx login`.                                                        |
+| ACP Registry agents | Add other [ACP agents](./providers-acp.md#add-an-agent) from **Settings → Providers → Add provider → Show more**.                                         |
 
 Provider CLIs must be on the server's `PATH`. If Lecturn cannot find one, set its
 **Binary path** in provider settings, especially when using a version manager.
@@ -236,8 +238,8 @@ their original values.
 For provider-specific setup and accounts, see [Codex](./providers-codex.md),
 [Claude](./providers-claude.md), [OpenCode](./providers-opencode.md),
 [GitHub Copilot](./providers-copilot.md), [Antigravity](./providers-antigravity.md),
-[Kiro](./providers-kiro.md), [Pi](./providers-pi.md), [Muse Code](./providers-muse.md), and
-[fx](./providers-fx.md).
+[Kiro](./providers-kiro.md), [Pi](./providers-pi.md), [Muse Code](./providers-muse.md),
+[fx](./providers-fx.md), and [ACP Registry agents](./providers-acp.md).
 
 ### Provider check timeouts
 

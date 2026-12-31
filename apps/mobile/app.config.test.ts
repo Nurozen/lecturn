@@ -1,7 +1,9 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import { HASHED_RECIPIENT_MIN_APP_VERSION } from "@lecturn/contracts/relay";
 import { DEFAULT_HOSTED_APP_URL } from "@lecturn/shared/connectAuth";
+import { compareSemverVersions } from "@lecturn/shared/semver";
 import { THREAD_LINK_PROTOCOL } from "@lecturn/shared/threadLinks";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
@@ -51,6 +53,14 @@ it.each([
     data: [{ scheme: "https", host, pathPrefix: "/threads/" }],
   });
   expect(assetLinks).toEqual([]);
+});
+
+it("keeps a version the relay sends the hashed account id alone to", async () => {
+  const { version } = await loadConfig("production");
+  expect(
+    compareSemverVersions(version!, HASHED_RECIPIENT_MIN_APP_VERSION),
+    `This Android build reads \`user_hash\`, but below ${HASHED_RECIPIENT_MIN_APP_VERSION} the relay also sends it the raw account id. Raise the version, for example after an upstream merge set it back.`,
+  ).toBeGreaterThanOrEqual(0);
 });
 
 it("lists only Lecturn's Apple team in the hosted app association", () => {

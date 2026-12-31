@@ -1,3 +1,4 @@
+import { T } from "gt-react";
 const SHOWN_PATHS = 10;
 
 /** Lecturn: names what "Revert files too" deletes or leaves, in the Edit-from-here dialog. */
@@ -22,14 +23,20 @@ export function RevertPathList({
                 {path}
               </li>
             ))}
-            {paths.length > SHOWN_PATHS || truncated ? <li>…and more</li> : null}
+            {paths.length > SHOWN_PATHS || truncated ? (
+              <li>
+                <T>…and more</T>
+              </li>
+            ) : null}
           </ul>
         </>
       )}
       {truncated ? (
         <p>
-          The list of untracked files is not complete. Reverting files may permanently delete files
-          that are not named here.
+          <T>
+            The list of untracked files is not complete. Reverting files may permanently delete
+            files that are not named here.
+          </T>
         </p>
       ) : null}
     </div>

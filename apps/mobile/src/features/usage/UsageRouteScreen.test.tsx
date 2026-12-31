@@ -4,7 +4,7 @@ import { makeWindow } from "@lecturn/shared/usageFormat";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-import { act, type ReactNode } from "react";
+import { act, isValidElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -87,9 +87,16 @@ vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ b
 vi.mock("../../components/GlassCard", () => ({
   GlassCard: ({ children }: { children: ReactNode }) => children,
 }));
+/** The text of children, through elements such as `<T>` and `<Var>`. */
+const textOf = (node: ReactNode): string =>
+  Array.isArray(node)
+    ? node.map(textOf).join("")
+    : isValidElement<{ children?: ReactNode }>(node)
+      ? textOf(node.props.children)
+      : [node].join("");
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children: ReactNode }) => {
-    ui.text.push([children].flat().join(""));
+    ui.text.push(textOf(children));
     return null;
   },
 }));

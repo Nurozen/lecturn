@@ -31,7 +31,7 @@ export type ChatViewControl =
   | "open-in"
   /** The right panel (preview, files, notes, PRs) and the preview mini player. */
   | "right-panel"
-  /** The diff panel, changed-files cards, and every "Open diff". */
+  /** The diff panel, an embed's changed-files lists, and every "Open diff". */
   | "diff"
   | "model-picker"
   | "runtime-mode"
@@ -42,6 +42,8 @@ export type ChatViewControl =
   | "fresh-session"
   | "usage-limits"
   | "queued-runs"
+  /** Dismissing an agent's question without an answer; answering it stays allowed. */
+  | "dismiss-question"
   | "contextual"
   | "fork"
   | "edit-from-here"

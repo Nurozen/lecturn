@@ -1,3 +1,5 @@
+import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
+import { T, useGT, useMessages } from "gt-react";
 import { Suspense, useState } from "react";
 import type { ContextualSource, ContextualSourcePolicy, EnvironmentId } from "@lecturn/contracts";
 import { squashAtomCommandFailure } from "@lecturn/client-runtime/state/runtime";
@@ -30,12 +32,16 @@ export function ContextualHostSettings({ environmentId }: { environmentId: Envir
   return available ? (
     <HostSettings key={environmentId} environmentId={environmentId} />
   ) : (
-    <p className="p-4 text-sm text-muted-foreground">Update this host to configure Contextual.</p>
+    <p className="p-4 text-sm text-muted-foreground">
+      <T>Update this host to configure Contextual.</T>
+    </p>
   );
 }
 function HostSettings({ environmentId }: { environmentId: EnvironmentId }) {
+  const gt = useGT();
+  const m = useMessages();
   const access = useContextualAccess(environmentId);
-  const host = useEnvironment(environmentId)?.label ?? "this host";
+  const host = useEnvironment(environmentId)?.label;
   const capture = useEnvironmentQuery(
     contextualEnvironment.captureStatus({ environmentId, input: {} }),
   );
@@ -65,63 +71,78 @@ function HostSettings({ environmentId }: { environmentId: EnvironmentId }) {
     };
     return await attempt()
       .catch((cause: unknown) => {
-        setError(cause instanceof Error ? cause.message : "Collection could not be changed.");
+        setError(thrownErrorMessage(cause, m) ?? gt("Collection could not be changed."));
       })
       .finally(() => {
         setBusy(false);
       });
   }
-  const collection = contextualCollectionPresentation({
-    capture: capture.data,
-    funding: funding.data,
-    captureFailed: Boolean(capture.error),
-    fundingFailed: Boolean(funding.error),
-  });
+  const collection = contextualCollectionPresentation(
+    {
+      capture: capture.data,
+      funding: funding.data,
+      captureFailed: Boolean(capture.error),
+      fundingFailed: Boolean(funding.error),
+    },
+    m,
+  );
   return (
     <div className="space-y-5 text-sm">
       <header className="space-y-2">
         <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
           <LaptopIcon className="size-4" />
-          Collection host
+          <T>Collection host</T>
         </div>
-        <h2 className="break-words text-lg font-semibold">Contextual on {host}</h2>
+        <h2 className="break-words text-lg font-semibold">
+          {host === undefined
+            ? gt("Contextual on this host")
+            : gt("Contextual on {host}", { host })}
+        </h2>
         <p className="text-sm text-muted-foreground">
-          Bring useful exchanges from selected Slack desktop caches and saved Decisions into a
-          thread’s next turn.
+          <T>
+            Bring useful exchanges from selected Slack desktop caches and saved Decisions into a
+            thread’s next turn.
+          </T>
         </p>
       </header>
       <section
         className="rounded-xl border border-border/60 bg-card/50 p-4"
-        aria-label="Contextual collection"
+        aria-label={gt("Contextual collection")}
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h3 className="flex items-center gap-2 font-medium">
             <DatabaseIcon className="size-4 text-primary" />
-            Local collection
+            <T>Local collection</T>
           </h3>
           <Badge variant={capture.data?.state === "running" ? "success" : "outline"}>
             {capture.data?.state === "running"
-              ? "Running"
+              ? gt("Running", { $context: "state of source collection" })
               : capture.data?.state === "paused"
-                ? "Paused"
+                ? gt("Paused", { $context: "state of source collection" })
                 : capture.data
-                  ? "Unavailable"
-                  : "Checking"}
+                  ? gt("Unavailable", { $context: "state of source collection" })
+                  : gt("Checking", { $context: "state of source collection" })}
           </Badge>
         </div>
         <p className="mt-2 text-xs text-muted-foreground">{collection.message}</p>
         <p className="mt-2 text-xs text-muted-foreground">
-          Pausing stops new intake. Existing permitted archive and saved Decisions can still be
-          retrieved by enabled threads. Turning a thread off does not pause collection.
+          <T>
+            Pausing stops new intake. Existing permitted archive and saved Decisions can still be
+            retrieved by enabled threads. Turning a thread off does not pause collection.
+          </T>
         </p>
         {capture.data && (
           <p className="mt-3 text-xs tabular-nums">
-            {capture.data.capturedRecords.toLocaleString()} cached records ·{" "}
+            {gt("{count, plural, one {{records} cached record} other {{records} cached records}}", {
+              count: capture.data.capturedRecords,
+              records: capture.data.capturedRecords.toLocaleString(),
+            })}{" "}
+            ·{" "}
             {capture.data.coverage === "complete-for-observed-cache"
-              ? "Observed cache only"
+              ? gt("Observed cache only")
               : capture.data.coverage === "partial"
-                ? "Partial coverage"
-                : "Coverage unknown"}
+                ? gt("Partial coverage")
+                : gt("Coverage unknown")}
           </p>
         )}
         {access.administer ? (
@@ -136,10 +157,10 @@ function HostSettings({ environmentId }: { environmentId: EnvironmentId }) {
             >
               {capture.data?.state === "running" ? <PauseIcon /> : <PlayIcon />}
               {busy
-                ? "Updating…"
+                ? gt("Updating…")
                 : capture.data?.state === "running"
-                  ? "Pause collection"
-                  : "Start collection"}
+                  ? gt("Pause collection")
+                  : gt("Start collection")}
             </Button>
             <Button
               size="sm"
@@ -149,13 +170,15 @@ function HostSettings({ environmentId }: { environmentId: EnvironmentId }) {
                 funding.refresh();
               }}
             >
-              Refresh status
+              <T>Refresh status</T>
             </Button>
           </div>
         ) : (
           <p className="mt-3 text-xs text-muted-foreground">
-            Source selection, collection, and raw archive access require host administration
-            permission.
+            <T>
+              Source selection, collection, and raw archive access require host administration
+              permission.
+            </T>
           </p>
         )}
         {(error ?? capture.error) && (
@@ -165,22 +188,32 @@ function HostSettings({ environmentId }: { environmentId: EnvironmentId }) {
         )}
       </section>
       {access.administer && (
-        <section className="space-y-3" aria-label="Contextual sources">
+        <section className="space-y-3" aria-label={gt("Contextual sources")}>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="font-medium">Sources on {host}</h3>
+            <h3 className="font-medium">
+              {host === undefined ? gt("Sources on this host") : gt("Sources on {host}", { host })}
+            </h3>
             <Button size="sm" variant="outline" onClick={() => setDiscover((value) => !value)}>
               <SearchIcon />
-              {discover ? "Hide source selection" : "Discover sources"}
+              {discover ? gt("Hide source selection") : gt("Discover sources")}
             </Button>
           </div>
           <p className="text-xs text-muted-foreground">
-            Discovery previews metadata only. Select individual conversations before starting
-            collection. Existing cached records may include older messages; this does not fetch
-            Slack history.
+            <T>
+              Discovery previews metadata only. Select individual conversations before starting
+              collection. Existing cached records may include older messages; this does not fetch
+              Slack history.
+            </T>
           </p>
           <p className="rounded-lg bg-warning/8 px-3 py-2 text-xs text-warning-foreground">
-            People who can operate {host} can see evidence attached to its threads. Select only
-            conversations you want to share with this host’s users.
+            {host === undefined
+              ? gt(
+                  "People who can operate this host can see evidence attached to its threads. Select only conversations you want to share with this host’s users.",
+                )
+              : gt(
+                  "People who can operate {host} can see evidence attached to its threads. Select only conversations you want to share with this host’s users.",
+                  { host },
+                )}
           </p>
           {discover && <SourceSelection environmentId={environmentId} />}
         </section>
@@ -198,20 +231,22 @@ function HostSettings({ environmentId }: { environmentId: EnvironmentId }) {
       {access.administer && (
         <section
           className="space-y-3 border-t border-border/60 pt-4"
-          aria-label="Contextual archive"
+          aria-label={gt("Contextual archive")}
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="flex items-center gap-2 font-medium">
               <ArchiveIcon className="size-4 text-primary" />
-              Local archive
+              <T>Local archive</T>
             </h3>
             <Button size="sm" variant="outline" onClick={() => setArchive((value) => !value)}>
-              {archive ? "Close archive" : "Inspect, export, or forget"}
+              {archive ? gt("Close archive") : gt("Inspect, export, or forget")}
             </Button>
           </div>
           <p className="text-xs text-muted-foreground">
-            Data management remains available without paid access. Forgetting prevents recapture,
-            but cannot retract evidence already sent to an agent.
+            <T>
+              Data management remains available without paid access. Forgetting prevents recapture,
+              but cannot retract evidence already sent to an agent.
+            </T>
           </p>
           {archive && <ContextualArchive environmentId={environmentId} />}
         </section>
@@ -220,6 +255,8 @@ function HostSettings({ environmentId }: { environmentId: EnvironmentId }) {
   );
 }
 function SourceSelection({ environmentId }: { environmentId: EnvironmentId }) {
+  const gt = useGT();
+  const m = useMessages();
   const [cursors, setCursors] = useState<readonly (string | undefined)[]>([undefined]);
   const cursor = cursors[cursors.length - 1];
   const sources = useEnvironmentQuery(
@@ -258,7 +295,7 @@ function SourceSelection({ environmentId }: { environmentId: EnvironmentId }) {
     };
     return await attempt()
       .catch((cause: unknown) => {
-        setError(cause instanceof Error ? cause.message : "Source selection could not be saved.");
+        setError(thrownErrorMessage(cause, m) ?? gt("Source selection could not be saved."));
       })
       .finally(() => {
         setBusy(false);
@@ -274,24 +311,30 @@ function SourceSelection({ environmentId }: { environmentId: EnvironmentId }) {
   return (
     <div className="space-y-3 rounded-xl border border-border/60 p-3">
       <p className="text-xs text-muted-foreground">
-        Direct and group messages require individual selection. New conversations stay unselected.
-        Drafts and unclassified conversations are always excluded.
+        <T>
+          Direct and group messages require individual selection. New conversations stay unselected.
+          Drafts and unclassified conversations are always excluded.
+        </T>
       </p>
       {sources.isPending && !sources.data && (
         <p role="status" className="text-xs">
-          Discovering sources…
+          <T>Discovering sources…</T>
         </p>
       )}
       {sources.data?.sources.length === 0 && (
         <p className="text-xs">
-          No sources found on this host. Slack collection requires a supported local desktop cache.
-          Saved Decisions are available independently.
+          <T>
+            No sources found on this host. Slack collection requires a supported local desktop
+            cache. Saved Decisions are available independently.
+          </T>
         </p>
       )}
       {[...groups].map(([workspace, items]) => (
         <fieldset key={workspace} className="space-y-1">
           <legend className="mb-1 break-all text-xs font-medium text-muted-foreground">
-            {workspace === "saved-decisions" ? "Lecturn Decisions" : `Workspace ${workspace}`}
+            {workspace === "saved-decisions"
+              ? gt("Lecturn Decisions")
+              : gt("Workspace {workspace}", { workspace, $context: "a Slack workspace id" })}
           </legend>
           {items.map((source) => (
             <label
@@ -320,17 +363,19 @@ function SourceSelection({ environmentId }: { environmentId: EnvironmentId }) {
                 <span className="block break-words text-sm">{source.label}</span>
                 <span className="mt-0.5 block text-xs text-muted-foreground">
                   {source.conversationType === "dm"
-                    ? "Direct message · explicit opt-in"
+                    ? gt("Direct message · explicit opt-in")
                     : source.conversationType === "group-dm"
-                      ? "Group direct message · explicit opt-in"
+                      ? gt("Group direct message · explicit opt-in")
                       : source.conversationType === "private-channel"
-                        ? "Private channel"
+                        ? gt("Private channel")
                         : source.conversationType === "unknown"
-                          ? "Unclassified · excluded"
+                          ? gt("Unclassified · excluded")
                           : source.sourceKind === "lecturn-decision"
-                            ? "Saved Decisions · independent of Slack"
-                            : "Channel"}
-                  {!source.available ? " · unavailable" : ""}
+                            ? gt("Saved Decisions · independent of Slack")
+                            : gt("Channel", { $context: "a Slack channel" })}
+                  {!source.available
+                    ? ` · ${gt("unavailable", { $context: "source of context is unavailable" })}`
+                    : ""}
                 </span>
               </span>
             </label>
@@ -339,7 +384,10 @@ function SourceSelection({ environmentId }: { environmentId: EnvironmentId }) {
       ))}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-muted-foreground">
-          {policy?.allowedSourceIds.length ?? 0} selected across all pages · up to 256
+          {gt(
+            "{count, plural, one {{count} selected across all pages · up to 256} other {{count} selected across all pages · up to 256}}",
+            { count: policy?.allowedSourceIds.length ?? 0 },
+          )}
         </p>
         <div className="flex gap-1">
           <Button
@@ -348,7 +396,7 @@ function SourceSelection({ environmentId }: { environmentId: EnvironmentId }) {
             disabled={cursors.length <= 1 || sources.isPending}
             onClick={() => setCursors((value) => value.slice(0, -1))}
           >
-            Previous
+            {gt("Previous", { $context: "previous page" })}
           </Button>
           <Button
             size="sm"
@@ -359,19 +407,21 @@ function SourceSelection({ environmentId }: { environmentId: EnvironmentId }) {
                 setCursors((value) => [...value, sources.data!.nextCursor!]);
             }}
           >
-            Next
+            {gt("Next", { $context: "next page" })}
           </Button>
         </div>
       </div>
       {stale && (
         <p role="alert" className="text-xs text-warning-foreground">
-          Another administrator changed these sources. Discard your draft and review the current
-          selection before saving.
+          <T>
+            Another administrator changed these sources. Discard your draft and review the current
+            selection before saving.
+          </T>
         </p>
       )}
       <div className="flex flex-wrap gap-2">
         <Button size="sm" disabled={!draft || stale || busy} onClick={() => void save()}>
-          {busy ? "Saving…" : "Save source selection"}
+          {busy ? gt("Saving…") : gt("Save source selection")}
         </Button>
         {draft && (
           <Button
@@ -383,16 +433,16 @@ function SourceSelection({ environmentId }: { environmentId: EnvironmentId }) {
               sources.refresh();
             }}
           >
-            Discard changes
+            <T>Discard changes</T>
           </Button>
         )}
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => sources.refresh()}>
-          Refresh discovery
+          <T>Refresh discovery</T>
         </Button>
       </div>
       {saved && (
         <p role="status" className="text-xs text-success-foreground">
-          Source selection saved. Collection starts only when you enable it.
+          <T>Source selection saved. Collection starts only when you enable it.</T>
         </p>
       )}
       {(error ?? sources.error) && (

@@ -3,6 +3,8 @@
  * `error.message`. Matches the typed `_tag` first, then the wire `code` (the HTTP path serialises
  * errors as `{code}` envelopes), so either transport renders the same text.
  */
+import { msg } from "gt-i18n";
+import type { MFunctionType } from "gt-i18n/types";
 
 const STAVE_ADMISSION_ERROR_TAGS = [
   "StaveWorktreeForbiddenError",
@@ -19,12 +21,15 @@ const STAVE_ADMISSION_ERROR_CODES = [
 export type StaveAdmissionErrorCode = (typeof STAVE_ADMISSION_ERROR_CODES)[number];
 
 const MESSAGE_BY_TAG: Record<StaveAdmissionErrorTag, string> = {
-  StaveWorktreeForbiddenError:
+  StaveWorktreeForbiddenError: msg(
     "Stave spaces always run in the space root. Threads cannot use a separate worktree here.",
-  StaveArchivedProjectError:
+  ),
+  StaveArchivedProjectError: msg(
     "This Stave space is archived. Restore it before starting or changing threads.",
-  StaveSpaceTransitioningError:
+  ),
+  StaveSpaceTransitioningError: msg(
     "This Stave space is being archived or destroyed. Try again once it settles.",
+  ),
 };
 
 const TAG_BY_CODE: Record<StaveAdmissionErrorCode, StaveAdmissionErrorTag> = {
@@ -74,9 +79,9 @@ export function isStaveAdmissionError(error: unknown): boolean {
  * Human-readable description for a Stave admission refusal, or `null` when
  * the failure is something else and the caller's usual message applies.
  */
-export function staveAdmissionErrorMessage(error: unknown): string | null {
+export function staveAdmissionErrorMessage(error: unknown, resolve: MFunctionType): string | null {
   const tag = staveAdmissionErrorTag(error);
-  return tag === null ? null : MESSAGE_BY_TAG[tag];
+  return tag === null ? null : resolve(MESSAGE_BY_TAG[tag]);
 }
 
 /**
@@ -94,11 +99,13 @@ const STAVE_RPC_ERROR_TAGS = [
 export type StaveRpcErrorTag = (typeof STAVE_RPC_ERROR_TAGS)[number];
 
 const UNAVAILABLE_MESSAGE_BY_REASON: Record<string, string> = {
-  disabled_by_server: "Stave is turned off on this server (LECTURN_STAVE=false).",
-  disabled_in_settings:
+  disabled_by_server: msg("Stave is turned off on this server (LECTURN_STAVE=false)."),
+  disabled_in_settings: msg(
     "Stave is disabled in settings. Turn it on under Settings → General → Stave.",
-  binary_missing:
+  ),
+  binary_missing: msg(
     "No runnable Stave binary was found. Set a binary path under Settings → General → Stave.",
+  ),
 };
 
 function isStaveRpcTag(value: unknown): value is StaveRpcErrorTag {
@@ -131,25 +138,23 @@ export function isStaveRpcError(error: unknown): boolean {
  * Human-readable description for a Stave RPC failure, or `null` when the
  * failure is something else and the caller's usual message applies.
  */
-export function staveRpcErrorMessage(error: unknown): string | null {
+export function staveRpcErrorMessage(error: unknown, resolve: MFunctionType): string | null {
   const found = findStaveRpcError(error);
   if (found === null) return null;
   switch (found.tag) {
     case "StaveUnavailableError": {
       const reason = readString(found.error, "reason");
-      return (
-        (reason === null ? undefined : UNAVAILABLE_MESSAGE_BY_REASON[reason]) ??
-        readString(found.error, "message") ??
-        "Stave is unavailable."
-      );
+      const known = reason === null ? undefined : UNAVAILABLE_MESSAGE_BY_REASON[reason];
+      if (known !== undefined) return resolve(known);
+      return readString(found.error, "message") ?? resolve(msg("Stave is unavailable."));
     }
     case "StaveNotSpaceError":
-      return "This project is not a Stave space (no .stave.yaml at its root).";
+      return resolve(msg("This project is not a Stave space (no .stave.yaml at its root)."));
     case "StaveCommandError": {
       const verb = readString(found.error, "verb") ?? "?";
       const code = readString(found.error, "code") ?? "unknown";
       const message = readString(found.error, "message") ?? "";
-      return `\`stave ${verb}\` failed (${code}): ${message}`;
+      return resolve(msg("`stave {verb}` failed ({code}): {message}", { verb, code, message }));
     }
   }
 }

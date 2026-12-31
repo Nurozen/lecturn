@@ -1,3 +1,6 @@
+import { msg } from "gt-react-native";
+import { m } from "../../i18n/messages";
+
 export interface MobileProfileClerk {
   readonly session?: { readonly id: string; readonly user: { readonly id: string } | null } | null;
   readonly client?: {
@@ -14,10 +17,10 @@ export async function selectMobileProfileAccount(
   accountId: string,
 ): Promise<void> {
   const session = clerk.client?.signedInSessions.find((entry) => entry.user?.id === accountId);
-  if (!session) throw new Error("Sign in to this account before managing its profile.");
+  if (!session) throw new Error(m(msg("Sign in to this account before managing its profile.")));
   if (clerk.session?.id !== session.id) await clerk.setActive({ session: session.id });
   if (clerk.session?.id !== session.id || clerk.session.user?.id !== accountId)
-    throw new Error("Could not switch to the selected account. Try again.");
+    throw new Error(m(msg("Could not switch to the selected account. Try again.")));
 }
 export function mobileProfileOwnerMatches(
   accountId: string,

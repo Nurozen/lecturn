@@ -12,7 +12,9 @@ import {
 } from "@lecturn/contracts";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import { msg, T, useGT, Var } from "gt-react";
 import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from "react";
+import { m } from "../../i18n/messages";
 
 import {
   accountByEnvironmentIdAtom,
@@ -74,7 +76,7 @@ function connectTransport(
         kind: "error",
         message: isUnavailable(result.failure)
           ? result.failure.message
-          : "Could not reach this environment. Try again.",
+          : m(msg("Could not reach this environment. Try again.")),
       };
     }
     onEnvironment({
@@ -103,12 +105,15 @@ function connectTransport(
  * Lecturn Connect here and approves with that session, so no sign-in code is needed.
  */
 export function ApproveAgentSurface() {
+  const gt = useGT();
   // Off, nothing below mounts, so no link can load a request, open sign-in or send a decision.
   if (!approvalIsOn()) {
     return (
       <Message
-        title="Approval is not available here"
-        description="Lecturn Connect cannot approve agent sign-ins right now. Go back to the page on your environment that sent you here and use a sign-in code."
+        title={gt("Approval is not available here")}
+        description={gt(
+          "Lecturn Connect cannot approve agent sign-ins right now. Go back to the page on your environment that sent you here and use a sign-in code.",
+        )}
       />
     );
   }
@@ -116,6 +121,7 @@ export function ApproveAgentSurface() {
 }
 
 function HostedApproval() {
+  const gt = useGT();
   const [environmentId] = useState(readEnvironmentId);
   const [authorization] = useState(readAuthorizationRequest);
   // Another site could frame this page and steer a click onto Approve.
@@ -129,7 +135,7 @@ function HostedApproval() {
   const known = useKnownAccountsToChooseFrom();
   const owners = useAtomValue(accountByEnvironmentIdAtom);
   const profiles = useAtomValue(connectAccountProfilesAtom);
-  const account = useConnectAccountPicker("agent-approval", { label: "Approve as" });
+  const account = useConnectAccountPicker("agent-approval", { label: gt("Approve as") });
   const { gate, addAccount } = useConnectSignIn();
   const { requestSignOut, signOutDialog } = useConnectSignOut(window.location.href);
   const signInOpened = useRef(false);
@@ -159,8 +165,8 @@ function HostedApproval() {
   if (environmentId === null) {
     return (
       <Message
-        title="This sign-in link is incomplete"
-        description="Close this page and start the sign-in again from your agent."
+        title={gt("This sign-in link is incomplete")}
+        description={gt("Close this page and start the sign-in again from your agent.")}
       />
     );
   }
@@ -168,8 +174,8 @@ function HostedApproval() {
   if (framed) {
     return (
       <Message
-        title="Open this page in its own window"
-        description="For your safety, agent sign-ins cannot be approved inside another site."
+        title={gt("Open this page in its own window")}
+        description={gt("For your safety, agent sign-ins cannot be approved inside another site.")}
       />
     );
   }
@@ -179,12 +185,14 @@ function HostedApproval() {
   if (loadFailed) {
     return (
       <Message
-        title="Could not load sign-in"
-        description="Lecturn Connect sign-in did not load. Check your connection, then try again."
+        title={gt("Could not load sign-in")}
+        description={gt(
+          "Lecturn Connect sign-in did not load. Check your connection, then try again.",
+        )}
       >
         <div className="mt-6">
           <Button type="button" onClick={retryClerkLoad}>
-            Retry sign-in
+            <T>Retry sign-in</T>
           </Button>
         </div>
         {codeWay}
@@ -195,8 +203,8 @@ function HostedApproval() {
   if (step._tag === "wait") {
     return (
       <Message
-        title="Connecting to Lecturn Connect"
-        description="One moment while your account loads."
+        title={gt("Connecting to Lecturn Connect")}
+        description={gt("One moment while your account loads.")}
       >
         <Spinner className="mt-6" size="lg" tone="muted" />
         {codeWay}
@@ -207,12 +215,14 @@ function HostedApproval() {
   if (step._tag === "sign-in") {
     return (
       <Message
-        title="Sign in to approve"
-        description="Sign in to Lecturn Connect with the account this environment is linked to."
+        title={gt("Sign in to approve")}
+        description={gt(
+          "Sign in to Lecturn Connect with the account this environment is linked to.",
+        )}
       >
         <div className="mt-6">
           <Button type="button" onClick={openSignIn}>
-            Sign in
+            <T>Sign in</T>
           </Button>
         </div>
         {codeWay}
@@ -223,8 +233,8 @@ function HostedApproval() {
   if (step._tag === "choose") {
     return (
       <Message
-        title="Choose an account"
-        description="Choose the Lecturn Connect account this environment is linked to."
+        title={gt("Choose an account")}
+        description={gt("Choose the Lecturn Connect account this environment is linked to.")}
       >
         <div className="mt-6 space-y-4">
           {account.picker}
@@ -236,11 +246,11 @@ function HostedApproval() {
                 if (account.accountId != null) setPicked({ accountId: account.accountId });
               }}
             >
-              {account.email ? `Continue as ${account.email}` : "Continue"}
+              {account.email ? gt("Continue as {email}", { email: account.email }) : gt("Continue")}
             </Button>
             {gate.available ? (
               <Button type="button" variant="outline" onClick={addAccount}>
-                Add account
+                <T>Add account</T>
               </Button>
             ) : null}
           </div>
@@ -269,13 +279,15 @@ function HostedApproval() {
         footer={
           <>
             <p className="mt-6 text-xs text-muted-foreground">
-              Signed in to Lecturn Connect as{" "}
-              <span className="font-medium break-words text-foreground">
-                {profiles.get(step.accountId)?.email ?? "your account"}
-              </span>
-              .{" "}
+              <T>
+                Signed in to Lecturn Connect as{" "}
+                <span className="font-medium break-words text-foreground">
+                  <Var>{profiles.get(step.accountId)?.email ?? gt("your account")}</Var>
+                </span>
+                .
+              </T>{" "}
               <Button size="sm" variant="link" onClick={switchAccount} type="button">
-                Use another account
+                <T>Use another account</T>
               </Button>
             </p>
             {codeWay}
@@ -322,7 +334,9 @@ function CodePageWay({ environment }: { readonly environment: CheckedEnvironment
   if (environment === null) {
     return (
       <p className="mt-4 text-xs text-muted-foreground">
-        To use a sign-in code instead, go back to the page on your environment that sent you here.
+        <T>
+          To use a sign-in code instead, go back to the page on your environment that sent you here.
+        </T>
       </p>
     );
   }
@@ -333,7 +347,7 @@ function CodePageWay({ environment }: { readonly environment: CheckedEnvironment
         variant="link"
         render={<a href={codePageLink(environment.url, window.location.search)} />}
       >
-        Use a sign-in code instead
+        <T>Use a sign-in code instead</T>
       </Button>
     </div>
   );
@@ -348,9 +362,10 @@ function Message({
   readonly description: string;
   readonly children?: ReactNode;
 }) {
+  const gt = useGT();
   return (
     <AuthSurfaceShell>
-      <StandalonePageHeader context="Agent sign-in" title={title} description={description} />
+      <StandalonePageHeader context={gt("Agent sign-in")} title={title} description={description} />
       {children}
     </AuthSurfaceShell>
   );

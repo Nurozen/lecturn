@@ -18,7 +18,7 @@ const baseTime = DateTime.toEpochMillis(DateTime.makeUnsafe("2026-09-23T12:00:00
 const database = Layer.effect(
   RelayDb,
   Effect.gen(function* () {
-    return { $client: yield* PgClient.PgClient } as RelayDb["Service"];
+    return { $client: yield* PgClient.PgClient } as unknown as RelayDb["Service"];
   }),
 ).pipe(
   Layer.provide(PgClient.layer({ url: Redacted.make(url ?? "postgresql://127.0.0.1/unused") })),

@@ -24,6 +24,13 @@ export function isAppProject(project: AppBindingLike): boolean {
   return project.appBinding !== undefined;
 }
 
+/** App projects and archived Stave spaces, which Projects-mode lists and pickers leave out. */
+export function isHiddenInProjectsMode(
+  project: Pick<ListedProjectLike, "appBinding" | "stave">,
+): boolean {
+  return isAppProject(project) || isArchivedStaveProject(project);
+}
+
 function appIdOfProject(project: AppBindingLike): AppId | null {
   return project.appBinding?.appId ?? null;
 }
@@ -48,7 +55,7 @@ function projectsModeHiddenProjectKeys(
 ): ReadonlySet<string> {
   const hidden = new Set<string>();
   for (const project of projects) {
-    if (isAppProject(project) || isArchivedStaveProject(project)) {
+    if (isHiddenInProjectsMode(project)) {
       hidden.add(scopedProjectKey({ environmentId: project.environmentId, projectId: project.id }));
     }
   }

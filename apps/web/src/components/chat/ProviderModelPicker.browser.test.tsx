@@ -6,6 +6,8 @@ import {
   ProviderInstanceId,
   type ModelSelection,
 } from "@lecturn/contracts";
+import { compileResolvedKeybindingsConfig } from "@lecturn/shared/keybindings";
+import { createModelCapabilities } from "@lecturn/shared/model";
 import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -16,7 +18,9 @@ import { render } from "../../../test/render";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { EmbedPresentationContext } from "../../embed/EmbedPresentationContext";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
+import { ComposerEffortColumn, ComposerPickerFooter } from "./ComposerModelEffort";
 import { ProviderModelPicker } from "./ProviderModelPicker";
+import { resolveRuntimeModeOption } from "./runtimeModeConfig";
 
 it("keeps each registry image when adding a model from another ACP agent", async () => {
   const icons = [
@@ -253,6 +257,73 @@ it("keeps the multi-select check column in the Lecturn look and moves it beside 
   }
 });
 
+it("lists a model reported twice by one provider once, with contiguous jump shortcuts", async () => {
+  const instanceId = ProviderInstanceId.make("claude");
+  const entries = deriveProviderInstanceEntries([
+    {
+      instanceId,
+      driver: ProviderDriverKind.make("claudeAgent"),
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      models: [],
+      slashCommands: [],
+      skills: [],
+    },
+  ]);
+  const options = new Map([
+    [
+      instanceId,
+      ["a", "b", "c", "c", "d", "d"].map((slug) => ({
+        slug,
+        name: `Model ${slug.toUpperCase()}`,
+      })),
+    ],
+  ]);
+  const keybindings = compileResolvedKeybindingsConfig(
+    ([1, 2, 3, 4, 5, 6] as const).map((index) => ({
+      key: `mod+${index}`,
+      command: `modelPicker.jump.${index}` as const,
+      when: "modelPickerOpen",
+    })),
+  );
+
+  await using screen = await render(
+    <ProviderModelPicker
+      environmentId={null}
+      activeInstanceId={instanceId}
+      model="a"
+      lockedProvider={null}
+      instanceEntries={entries}
+      modelOptionsByInstance={options}
+      keybindings={keybindings}
+      triggerAriaLabel="Choose model"
+      onInstanceModelChange={() => {}}
+    />,
+  );
+  await screen.getByRole("button", { name: "Choose model" }).click();
+  await expect.element(page.getByRole("option", { name: /Model A/ })).toBeVisible();
+  await vi.waitFor(() =>
+    expect(
+      page
+        .getByRole("option")
+        .elements()
+        .map((row) => [
+          row.textContent?.match(/Model [A-Z]/)?.[0],
+          row.querySelector("kbd")?.textContent?.slice(-1),
+        ]),
+    ).toEqual([
+      ["Model A", "1"],
+      ["Model B", "2"],
+      ["Model C", "3"],
+      ["Model D", "4"],
+    ]),
+  );
+});
+
 it("opens on the active provider when every favorite belongs to a disabled provider", async () => {
   const entries = deriveProviderInstanceEntries(
     ["Codex", "Claude"].map((name) => ({
@@ -400,3 +471,139 @@ it.each([false, true])(
     expect(setup.elements()).toHaveLength(embedded ? 0 : 1);
   },
 );
+
+it("keeps the touch keyboard down while choosing a provider", async () => {
+  const entries = deriveProviderInstanceEntries(
+    ["Codex", "Claude"].map((name) => ({
+      instanceId: ProviderInstanceId.make(name.toLowerCase()),
+      driver: ProviderDriverKind.make(name.toLowerCase()),
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready" as const,
+      auth: { status: "authenticated" as const },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      models: [
+        { slug: name.toLowerCase(), name: `${name} model`, isCustom: false, capabilities: {} },
+      ],
+      slashCommands: [],
+      skills: [],
+    })),
+  );
+  const [codex] = entries;
+  const matchMedia = window.matchMedia.bind(window);
+  using _touch = vi.spyOn(window, "matchMedia").mockImplementation((query) =>
+    query === "(pointer: coarse)"
+      ? ({
+          matches: true,
+          media: query,
+          onchange: null,
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          addListener: () => {},
+          removeListener: () => {},
+          dispatchEvent: () => false,
+        } as MediaQueryList)
+      : matchMedia(query),
+  );
+
+  await using screen = await render(
+    <ProviderModelPicker
+      environmentId={null}
+      activeInstanceId={codex!.instanceId}
+      model="codex"
+      lockedProvider={null}
+      instanceEntries={entries}
+      modelOptionsByInstance={new Map(entries.map((entry) => [entry.instanceId, entry.models]))}
+      triggerAriaLabel="Choose model"
+      onInstanceModelChange={() => {}}
+    />,
+  );
+  await screen.getByRole("button", { name: "Choose model" }).click();
+  const search = page.getByPlaceholder("Search models...");
+  const popup = search.element().closest('[data-slot="popover-popup"]');
+  await vi.waitFor(() => expect(document.activeElement).toBe(popup));
+
+  await page.getByRole("button", { name: /^Claude/ }).click();
+  await expect.element(page.getByRole("option", { name: /Claude model/ })).toBeVisible();
+  await expect.element(search).not.toHaveFocus();
+});
+
+it("keeps the docked picker inside a phone window when its footer has more than fits a line", async () => {
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await page.viewport(390, 844);
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  const instanceId = ProviderInstanceId.make("claudeAgent");
+  const provider = ProviderDriverKind.make("claudeAgent");
+  const models = [
+    {
+      slug: "opus",
+      name: "Opus",
+      isCustom: false,
+      capabilities: createModelCapabilities({
+        optionDescriptors: [
+          { id: "fastMode", label: "Fast Mode", type: "boolean", currentValue: true },
+          { id: "ultracode", label: "Ultracode", type: "boolean", currentValue: false },
+        ],
+      }),
+    },
+  ];
+  const entries = deriveProviderInstanceEntries([
+    {
+      instanceId,
+      driver: provider,
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      models,
+      slashCommands: [],
+      skills: [],
+    },
+  ]);
+  const traits = {
+    provider,
+    instanceId,
+    models,
+    model: "opus",
+    modelOptions: [],
+    onModelOptionsChange: () => {},
+  };
+
+  await using screen = await render(
+    <div style={{ position: "fixed", top: 430, left: 16 }}>
+      <ProviderModelPicker
+        environmentId={null}
+        activeInstanceId={instanceId}
+        model="opus"
+        lockedProvider={null}
+        instanceEntries={entries}
+        modelOptionsByInstance={new Map([[instanceId, models]])}
+        triggerAriaLabel="Choose model"
+        onInstanceModelChange={() => {}}
+        effortColumn={<ComposerEffortColumn traits={traits} />}
+        footer={
+          <ComposerPickerFooter
+            traits={traits}
+            runtimeMode="auto-accept-edits"
+            runtimeModeOptions={[resolveRuntimeModeOption("auto-accept-edits")]}
+            onRuntimeModeChange={() => {}}
+          />
+        }
+      />
+    </div>,
+  );
+  await screen.getByRole("button", { name: "Choose model" }).click();
+
+  await expect.element(page.getByRole("button", { name: "Ultracode" })).toBeVisible();
+  const permissions = page.getByRole("button", { name: "Permissions: Auto-accept edits" });
+  await vi.waitFor(() => {
+    const search = page.getByPlaceholder("Search models...").element().getBoundingClientRect();
+    expect(search.top).toBeGreaterThanOrEqual(0);
+    expect(permissions.element().getBoundingClientRect().right).toBeLessThanOrEqual(390);
+  });
+});

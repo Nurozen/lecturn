@@ -1,18 +1,23 @@
+import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
 import { useSettingsAccountGlass } from "../settings/useSettingsAccountGlass";
 import { useStaveStatus } from "../../state/stave";
-import { staveOperationUnavailableReason } from "./staveCompatibility.logic";
-import type {
-  EnvironmentId,
-  StaveOperation,
-  StaveProjectInfo,
-  StaveSpaceListRow,
+import { staveUnsupportedOperation } from "./staveCompatibility.logic";
+import { useEnvironmentScope } from "../../state/session";
+import {
+  AuthOrchestrationOperateScope,
+  type EnvironmentId,
+  type StaveOperation,
+  type StaveProjectInfo,
+  type StaveSpaceListRow,
 } from "@lecturn/contracts";
+import { T, useGT, useMessages } from "gt-react";
 import { useEffect, useState } from "react";
 import { isValidStaveSpaceId } from "@lecturn/shared/stave";
 import {
   restoreStaveArchive,
   type StaveArchiveTaskState,
 } from "@lecturn/client-runtime/state/stave-archive";
+import { m } from "../../i18n/messages";
 import { webStaveArchiveClient } from "../../lib/staveArchiveClient";
 import { staveSpaces, useStaveSagaStatus } from "../../state/stave";
 import { useEnvironmentQuery } from "../../state/query";
@@ -34,7 +39,12 @@ import {
   showArchivedLabel,
   staveArchiveTaskLabel,
 } from "./existingStaveSpace.logic";
-import { parseSagaAfter, resolveSagaMemberSpace, staveSagaMemberBadges } from "./staveSaga.logic";
+import {
+  parseSagaAfter,
+  resolveSagaMemberSpace,
+  staveSagaBadgeLabel,
+  staveSagaMemberBadges,
+} from "./staveSaga.logic";
 
 export function StaveSagaActions({
   environmentId,
@@ -48,6 +58,8 @@ export function StaveSagaActions({
   /** Space settings show its membership controls using the same roster editor. */
   memberRoot?: string;
 }) {
+  const gt = useGT();
+  const messages = useMessages();
   const archived = stave.state === "archived";
   const status = useStaveSagaStatus(environmentId, sagaRoot, !archived);
   const spaces = useEnvironmentQuery(
@@ -74,14 +86,14 @@ export function StaveSagaActions({
   const restoreSaga = async () => {
     const client = webStaveArchiveClient(environmentId);
     const progress = followArchiveRestore(setSagaRestore);
-    setSagaRestore({ status: "running", label: "Reading archives", operationId: null });
+    setSagaRestore({ status: "running", label: gt("Reading archives"), operationId: null });
     let rows: readonly StaveSpaceListRow[];
     try {
       rows = await client.listSpaces();
     } catch (error) {
       setSagaRestore({
         status: "failed",
-        message: error instanceof Error ? error.message : "Could not read the Stave archives.",
+        message: thrownErrorMessage(error, m) ?? gt("Could not read the Stave archives."),
         operationId: null,
       });
       return;
@@ -90,13 +102,13 @@ export function StaveSagaActions({
     if (row === null) {
       setSagaRestore({
         status: "failed",
-        message: "This saga's archive is gone; it may already have been restored.",
+        message: gt("This saga's archive is gone; it may already have been restored."),
         operationId: null,
       });
       notifyStaveMutation(environmentId);
       return;
     }
-    const final = await restoreStaveArchive(client, { row, rows }, progress.onState);
+    const final = await restoreStaveArchive(client, { row, rows }, m, progress.onState);
     notifyStaveMutation(environmentId);
     setSagaRestore(
       final.status === "failed"
@@ -109,9 +121,11 @@ export function StaveSagaActions({
     ...(stave.createdAt ? { expectedManifestCreatedAt: stave.createdAt } : {}),
   };
   const bound = !!stave.createdAt;
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const locked = !bound || !canOperate;
   const compatibility = useStaveStatus(environmentId);
   const unsupported = (kind: StaveOperation["kind"]) =>
-    staveOperationUnavailableReason(compatibility.data, kind) !== null;
+    staveUnsupportedOperation(compatibility.data, kind) !== null;
   const review = (title: string, operation: StaveOperation) =>
     setConfirmation({ title, operation });
   const roster =
@@ -123,7 +137,7 @@ export function StaveSagaActions({
     <div className="flex flex-col gap-3 px-3 pb-4 sm:px-4">
       <div className="flex items-center justify-between gap-2">
         <p className="text-sm font-medium">
-          {memberRoot ? `Saga ${stave.spaceId}` : "Saga members"}
+          {memberRoot ? gt("Saga {saga}", { saga: stave.spaceId }) : gt("Saga members")}
         </p>
         <Button
           size="xs"
@@ -134,18 +148,18 @@ export function StaveSagaActions({
           }}
           disabled={status.isPending || archived}
         >
-          Refresh
+          <T>Refresh</T>
         </Button>
       </div>
       {!bound ? (
         <p className="text-xs text-muted-foreground">
-          The saga manifest needs a creation timestamp before it can be changed here.
+          <T>The saga manifest needs a creation timestamp before it can be changed here.</T>
         </p>
       ) : null}
       {status.error ? <p className="text-xs text-destructive-foreground">{status.error}</p> : null}
       {archived ? (
         <p className="text-xs text-muted-foreground">
-          This saga is archived. Restore it to resume work.
+          <T>This saga is archived. Restore it to resume work.</T>
         </p>
       ) : null}
       {!memberRoot && !archived ? (
@@ -153,28 +167,28 @@ export function StaveSagaActions({
           <Button
             size="sm"
             variant="outline"
-            disabled={!bound || unsupported("createSpace")}
+            disabled={locked || unsupported("createSpace")}
             onClick={() =>
               openStaveWizard({ environmentId, kind: "space", saga: { root: sagaRoot } })
             }
           >
-            Create member
+            <T>Create member</T>
           </Button>
           <Button
             size="sm"
             variant="outline"
-            disabled={!bound || unsupported("sagaAdd")}
+            disabled={locked || unsupported("sagaAdd")}
             onClick={() => setEditor({ after: [] })}
           >
-            Adopt existing space
+            <T>Adopt existing space</T>
           </Button>
           <Button
             size="sm"
             variant="outline"
-            disabled={!bound || unsupported("sagaSync")}
-            onClick={() => review("Sync saga", { kind: "sagaSync", ...scope })}
+            disabled={locked || unsupported("sagaSync")}
+            onClick={() => review(gt("Sync saga"), { kind: "sagaSync", ...scope })}
           >
-            Sync saga
+            <T>Sync saga</T>
           </Button>
         </div>
       ) : null}
@@ -197,30 +211,37 @@ export function StaveSagaActions({
                       : "outline"
                   }
                 >
-                  {badge}
+                  {staveSagaBadgeLabel(badge, messages)}
                 </Badge>
               ))}
             </div>
-            <p className="text-muted-foreground">After: {member.after.join(", ") || "none"}</p>
+            <p className="text-muted-foreground">
+              {member.after.length > 0
+                ? gt("After: {spaces}", {
+                    spaces: member.after.join(", "),
+                    $context: "spaces that must land before this one",
+                  })
+                : gt("After: none", { $context: "no space must land before this one" })}
+            </p>
             {member.error ? <p className="text-destructive-foreground">{member.error}</p> : null}
             <div className="flex gap-2">
               <Button
                 size="xs"
                 variant="outline"
-                disabled={!bound || !stamp || archived || space?.archived || unsupported("sagaAdd")}
+                disabled={locked || !stamp || archived || space?.archived || unsupported("sagaAdd")}
                 onClick={() => {
                   if (space) setEditor({ member: space, after: member.after });
                 }}
               >
-                Edit dependencies
+                <T>Edit dependencies</T>
               </Button>
               <Button
                 size="xs"
                 variant="destructive-outline"
-                disabled={!bound || !stamp || archived || unsupported("sagaRemove")}
+                disabled={locked || !stamp || archived || unsupported("sagaRemove")}
                 onClick={() => {
                   if (space && stamp)
-                    review(`Remove ${member.id} from saga`, {
+                    review(gt("Remove {space} from saga", { space: member.id }), {
                       kind: "sagaRemove",
                       ...scope,
                       memberRoot: space.path,
@@ -228,7 +249,7 @@ export function StaveSagaActions({
                     });
                 }}
               >
-                Remove from saga
+                <T>Remove from saga</T>
               </Button>
             </div>
           </div>
@@ -236,7 +257,7 @@ export function StaveSagaActions({
       })}
       {status.data && roster.length === 0 ? (
         <p className="text-xs text-muted-foreground">
-          {memberRoot ? "This space is not in the current roster." : "No members yet."}
+          {memberRoot ? gt("This space is not in the current roster.") : gt("No members yet.")}
         </p>
       ) : null}
       {status.data?.notes.map((note) => (
@@ -252,9 +273,9 @@ export function StaveSagaActions({
           <Button
             size="sm"
             variant="outline"
-            disabled={!bound || unsupported("sagaArchive")}
+            disabled={locked || unsupported("sagaArchive")}
             onClick={() =>
-              review("Archive saga", {
+              review(gt("Archive saga"), {
                 kind: "sagaArchive",
                 ...scope,
                 force: false,
@@ -262,14 +283,14 @@ export function StaveSagaActions({
               })
             }
           >
-            Archive saga
+            <T>Archive saga</T>
           </Button>
           <Button
             size="sm"
             variant="destructive-outline"
-            disabled={!bound || unsupported("sagaDestroy")}
+            disabled={locked || unsupported("sagaDestroy")}
             onClick={() =>
-              review("Destroy saga", {
+              review(gt("Destroy saga"), {
                 kind: "sagaDestroy",
                 ...scope,
                 force: false,
@@ -277,7 +298,7 @@ export function StaveSagaActions({
               })
             }
           >
-            Destroy saga
+            <T>Destroy saga</T>
           </Button>
         </div>
       ) : null}
@@ -285,10 +306,10 @@ export function StaveSagaActions({
         <Button
           size="sm"
           className="self-start"
-          disabled={sagaRestore?.status === "running" || unsupported("restoreSpace")}
+          disabled={!canOperate || sagaRestore?.status === "running" || unsupported("restoreSpace")}
           onClick={() => void restoreSaga()}
         >
-          Restore saga
+          <T>Restore saga</T>
         </Button>
       ) : null}
       {/* Outlives `archived`: a member can fail after the saga space is live again. */}
@@ -296,7 +317,7 @@ export function StaveSagaActions({
         <ArchiveRestoreProgress
           environmentId={environmentId}
           view={sagaRestore}
-          failureTitle="Could not restore the saga"
+          failureTitle={gt("Could not restore the saga")}
         />
       ) : null}
       {editor ? (
@@ -309,7 +330,7 @@ export function StaveSagaActions({
           onClose={() => setEditor(null)}
           onReview={(member, after, clearAfter) => {
             setEditor(null);
-            review(editor.member ? "Update dependencies" : "Adopt space", {
+            review(editor.member ? gt("Update dependencies") : gt("Adopt space"), {
               kind: "sagaAdd",
               ...scope,
               memberRoot: member.path,
@@ -405,6 +426,8 @@ function SagaMemberEditor({
     clearAfter: boolean,
   ) => void;
 }) {
+  const gt = useGT();
+  const messages = useMessages();
   const glass = useSettingsAccountGlass(environmentId);
   const [path, setPath] = useState(editor.member?.path ?? "");
   const [selected, setSelected] = useState(editor.member);
@@ -433,6 +456,7 @@ function SagaMemberEditor({
     const final = await restoreStaveArchive(
       webStaveArchiveClient(environmentId),
       { row: member, rows: spaces },
+      m,
       progress.onState,
     );
     notifyStaveMutation(environmentId);
@@ -448,7 +472,9 @@ function SagaMemberEditor({
     setRestore({
       status: "failed",
       message:
-        final.status === "failed" ? final.message : "The restore did not report the space's root.",
+        final.status === "failed"
+          ? final.message
+          : gt("The restore did not report the space's root."),
       operationId: progress.lastOperationId(),
     });
   };
@@ -461,11 +487,13 @@ function SagaMemberEditor({
     >
       <DialogPopup {...glass} surface="glass" className="max-w-md">
         <DialogHeader>
-          <DialogTitle>{editor.member ? "Edit dependencies" : "Adopt existing space"}</DialogTitle>
+          <DialogTitle>
+            {editor.member ? gt("Edit dependencies") : gt("Adopt existing space")}
+          </DialogTitle>
         </DialogHeader>
         <div className="flex flex-col gap-4 px-6 pb-5">
           <Label className="flex flex-col">
-            Space path
+            <T>Space path</T>
             <Input
               list="stave-saga-spaces"
               value={path}
@@ -478,7 +506,9 @@ function SagaMemberEditor({
             <datalist id="stave-saga-spaces">
               {candidates.map((space) => (
                 <option key={space.path} value={space.path}>
-                  {`${space.logicalId ?? space.id}${space.archived ? " (archived)" : ""}`}
+                  {space.archived
+                    ? gt("{space} (archived)", { space: space.logicalId ?? space.id })
+                    : (space.logicalId ?? space.id)}
                 </option>
               ))}
             </datalist>
@@ -491,23 +521,27 @@ function SagaMemberEditor({
                 disabled={restoring}
                 onCheckedChange={(checked) => setShowArchived(checked)}
               />
-              {showArchivedLabel(archivedCount)}
+              {showArchivedLabel(archivedCount, messages)}
             </Label>
           ) : null}
           {member?.archived && !restore ? (
             <p className="text-xs text-muted-foreground">
-              This space is archived. It is restored first, then adopted.
+              <T>This space is archived. It is restored first, then adopted.</T>
             </p>
           ) : null}
           {restore ? (
             <ArchiveRestoreProgress
               environmentId={environmentId}
               view={restore}
-              failureTitle={`Could not restore ${member?.logicalId ?? member?.id ?? "the space"}`}
+              failureTitle={
+                member
+                  ? gt("Could not restore {space}", { space: member.logicalId ?? member.id })
+                  : gt("Could not restore the space")
+              }
             />
           ) : null}
           <Label className="flex flex-col">
-            After member ids
+            <T>After member ids</T>
             <Input
               value={afterText}
               placeholder="member-a, member-b"
@@ -521,23 +555,25 @@ function SagaMemberEditor({
               disabled={after.length > 0}
               onCheckedChange={(checked) => setClearAfter(checked === true)}
             />
-            Clear existing edges when the list is empty
+            <T>Clear existing edges when the list is empty</T>
           </Label>
           <p className="text-xs text-muted-foreground">
-            A nonempty list replaces existing predecessors. With an empty list, select Clear to
-            remove all dependencies; otherwise existing edges are kept. Stave checks for cycles.
+            <T>
+              A nonempty list replaces existing predecessors. With an empty list, select Clear to
+              remove all dependencies; otherwise existing edges are kept. Stave checks for cycles.
+            </T>
           </p>
         </div>
         <DialogFooter>
           <Button variant="outline" disabled={restoring} onClick={onClose}>
-            Cancel
+            <T>Cancel</T>
           </Button>
           <Button disabled={!valid || restoring} onClick={() => void submit()}>
             {restoring
-              ? "Restoring…"
+              ? gt("Restoring…")
               : member?.archived
-                ? "Restore and review plan"
-                : "Review plan"}
+                ? gt("Restore and review plan")
+                : gt("Review plan")}
           </Button>
         </DialogFooter>
       </DialogPopup>
@@ -555,6 +591,7 @@ export function StaveSpaceMembership({
   workspaceRoot: string;
   stave: StaveProjectInfo;
 }) {
+  const gt = useGT();
   const spaces = useEnvironmentQuery(
     staveSpaces({ environmentId, input: { includeArchived: true } }),
   );
@@ -567,6 +604,7 @@ export function StaveSpaceMembership({
       }),
     [environmentId, refreshSpaces],
   );
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const [sagaPath, setSagaPath] = useState("");
   const candidates =
     spaces.data?.filter(
@@ -599,19 +637,21 @@ export function StaveSpaceMembership({
         />
       ) : (
         <div className="flex flex-col gap-2 px-3 pb-4 sm:px-4">
-          <p className="text-sm font-medium">Saga membership</p>
+          <p className="text-sm font-medium">
+            <T>Saga membership</T>
+          </p>
           {current ? (
             <p className="text-xs text-muted-foreground">
-              Member of {current}. Its live saga is unavailable.
+              {gt("Member of {saga}. Its live saga is unavailable.", { saga: current })}
             </p>
           ) : (
             <>
               <Label className="flex flex-col">
-                Join saga
+                <T>Join saga</T>
                 <Input
                   list="stave-membership-sagas"
                   value={sagaPath}
-                  placeholder="Select a saga path"
+                  placeholder={gt("Select a saga path")}
                   onChange={(event) => setSagaPath(event.target.value)}
                 />
                 <datalist id="stave-membership-sagas">
@@ -625,7 +665,7 @@ export function StaveSpaceMembership({
               <Button
                 size="sm"
                 className="self-start"
-                disabled={!saga || !stave.createdAt}
+                disabled={!canOperate || !saga || !stave.createdAt}
                 onClick={() => {
                   if (saga)
                     setConfirmation({
@@ -641,7 +681,7 @@ export function StaveSpaceMembership({
                     });
                 }}
               >
-                Review joining saga
+                <T>Review joining saga</T>
               </Button>
             </>
           )}
@@ -650,7 +690,7 @@ export function StaveSpaceMembership({
       {confirmation ? (
         <StaveConfirmDialog
           environmentId={environmentId}
-          title="Join saga"
+          title={gt("Join saga")}
           operation={confirmation}
           onClose={() => setConfirmation(null)}
           onFinished={spaces.refresh}

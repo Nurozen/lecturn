@@ -1,29 +1,121 @@
 import { useNavigation, useRoute, StackActions } from "@react-navigation/native";
-import { nativePullRequestDestination } from "../lib/pullRequestNavigation";
+import {
+  projectShowsIssues,
+  resolveIssueLinkTarget,
+  isStandaloneIssueLink,
+} from "@lecturn/client-runtime/issue-links";
+import {
+  nativePullRequestDestination,
+  pullRequestCandidateForIssueLink,
+} from "../lib/pullRequestNavigation";
+import { isAtomCommandInterrupted } from "@lecturn/client-runtime/state/runtime";
+import type { EnvironmentThreadShell } from "@lecturn/client-runtime/state/shell";
 import { EnvironmentId, ThreadId } from "@lecturn/contracts";
+import {
+  allowsThreadRouteControl,
+  resolveThreadRouteControls,
+} from "../features/threads/threadRouteControls";
 import { useProjects, useThreadShell } from "../state/entities";
-import { tryOpenExternalUrl } from "../lib/openExternalUrl";
+import { tryOpenWebLink } from "../lib/openExternalUrl";
 import { appAtomRegistry } from "../state/atom-registry";
 import { environmentServerConfigsAtom } from "../state/server";
+import { issueTrackerEnvironment } from "../state/issueTrackers";
+import { composerPullRequests } from "../state/pull-requests";
+import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 import { withKnownPullRequestSummary } from "../state/use-thread-pr";
 
 let linkNavigationId = 0;
 const nextLinkNavigationId = () => ++linkNavigationId;
 
 type PullRequestContext = { readonly environmentId: string; readonly projectId: string };
+/** Lecturn: `squire` is the thread's own; a Squire's home thread opens no issues. */
+type LinkContext = PullRequestContext & { readonly squire?: EnvironmentThreadShell["squire"] };
 
 // Avoid useRoute so layouts without route context can open any thread's pull requests.
 export function useNavigateToPullRequest(options?: { readonly replace?: boolean }) {
   const navigation = useNavigation();
   const projects = useProjects();
   const replace = options?.replace;
-  return async (url: string, context: PullRequestContext | null) => {
+  const readPreview = useAtomQueryRunner(composerPullRequests.preview, {
+    reportFailure: false,
+    reportDefect: false,
+  });
+  const readTrackerConnections = useAtomQueryRunner(issueTrackerEnvironment.connections, {
+    reportFailure: false,
+    reportDefect: false,
+  });
+  return async (url: string, context: LinkContext | null) => {
     // Read at press time so a config push does not hand every link a new handler.
     const serverConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
     const destination = nativePullRequestDestination(url, context, projects, (environmentId) =>
       serverConfigs.has(environmentId),
     );
-    if (!destination) return tryOpenExternalUrl(url, "pull-request");
+    if (!destination) {
+      // An issue link from the same text opens the issue; anything else leaves for the browser.
+      const environmentId = context && EnvironmentId.make(context.environmentId);
+      const capabilities =
+        environmentId && serverConfigs.get(environmentId)?.environment.capabilities;
+      const environmentProjects = projects.filter(
+        (project) => project.environmentId === environmentId,
+      );
+      // Lecturn: as on web, a connected app's thread and a Squire's home keep the plain link.
+      const opensIssues =
+        capabilities &&
+        projectShowsIssues(
+          capabilities,
+          environmentProjects.find((project) => project.id === context.projectId),
+        ) &&
+        allowsThreadRouteControl(
+          resolveThreadRouteControls({
+            squire: context.squire,
+            squireSupported: capabilities.squire === true,
+          }),
+          "issue-links",
+        );
+      // Only a standalone tracker's link needs the bindings, whose read probes the tracker.
+      const connections =
+        opensIssues && isStandaloneIssueLink(url)
+          ? await readTrackerConnections({ environmentId, input: {} })
+          : null;
+      const issue = opensIssues
+        ? resolveIssueLinkTarget({
+            url,
+            projects: environmentProjects,
+            preferredProjectId: context.projectId,
+            trackers: connections?._tag === "Success" ? connections.value : undefined,
+          })
+        : null;
+      if (!issue || !environmentId) return tryOpenWebLink(url, "pull-request");
+      const candidate = pullRequestCandidateForIssueLink(url, issue.ref);
+      if (candidate) {
+        const preview = await readPreview({ environmentId, input: candidate.target });
+        if (preview._tag === "Success") {
+          const params = withKnownPullRequestSummary({
+            ...candidate.target,
+            environmentId,
+            ...(candidate.navigationUrl
+              ? { navigationUrl: candidate.navigationUrl, navigationId: nextLinkNavigationId() }
+              : {}),
+          });
+          if (replace) navigation.dispatch(StackActions.replace("PullRequest", params));
+          else navigation.dispatch(StackActions.push("PullRequest", params));
+          return true;
+        }
+        // A dropped connection says nothing about what the link names; the browser knows.
+        if (isAtomCommandInterrupted(preview)) return tryOpenWebLink(url, "pull-request");
+      }
+      const issueParams = {
+        environmentId,
+        projectId: issue.ref.projectId,
+        tracker: issue.ref.tracker,
+        ...(issue.ref.host === undefined ? {} : { host: issue.ref.host }),
+        scope: issue.ref.scope,
+        issueKey: issue.ref.key,
+      };
+      if (replace) navigation.dispatch(StackActions.replace("Issue", issueParams));
+      else navigation.dispatch(StackActions.push("Issue", issueParams));
+      return true;
+    }
     const params = withKnownPullRequestSummary({
       ...destination,
       ...(destination.navigationUrl ? { navigationId: nextLinkNavigationId() } : {}),
@@ -64,7 +156,11 @@ export function useOpenPullRequest(options?: {
     navigateToPullRequest(
       url,
       environmentId && projectId
-        ? { environmentId: String(environmentId), projectId: String(projectId) }
+        ? {
+            environmentId: String(environmentId),
+            projectId: String(projectId),
+            squire: thread?.squire,
+          }
         : null,
     );
 }

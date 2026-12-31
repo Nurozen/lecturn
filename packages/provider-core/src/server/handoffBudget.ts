@@ -8,6 +8,7 @@ import type {
   OrchestrationV2ProviderThread,
   OrchestrationV2TurnItem,
 } from "@lecturn/contracts";
+import { withMessageSenderNote } from "@lecturn/contracts";
 
 import * as Config from "effect/Config";
 
@@ -118,16 +119,27 @@ export function handoffBudget(input: {
   const native = usage?.usedTokens ?? input.nativeContextEstimate;
   const current =
     Buffer.byteLength(JSON.stringify(input.userText)) + attachmentTokenAllowance(input.attachments);
+  // Small windows would otherwise reserve all of themselves for work.
+  const workReserve = Math.min(Math.max(16_000, Math.ceil(window / 4)), Math.ceil(window / 2));
   return Math.max(
     0,
     Math.min(
       input.tokenCap,
       // Cap imported history only; adapters own attachment transport limits.
       HANDOFF_BYTE_CAP,
-      window - native - current - Math.max(16_000, Math.ceil(window / 4)),
+      window - native - current - workReserve,
     ),
   );
 }
+
+/**
+ * Lecturn: a Squire's event batch names each event's sender itself, so it takes no sender note.
+ * Turn items carry no `notification`; the server-made id (`deliverMessageId`) tells.
+ */
+const isSquireBatch = (item: Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }>) =>
+  item.createdBy === "agent" &&
+  item.creationSource === "server" &&
+  item.messageId.startsWith("message:squire:");
 
 export function historicalMessage(
   item: OrchestrationV2TurnItem,
@@ -135,6 +147,8 @@ export function historicalMessage(
   let text: string;
   switch (item.type) {
     case "user_message":
+      text = isSquireBatch(item) ? item.text : withMessageSenderNote(item, item.text);
+      break;
     case "assistant_message":
       text = item.text;
       break;
@@ -152,7 +166,7 @@ export function historicalMessage(
       text = item.message;
       break;
     case "file_change":
-      text = `File change: ${item.changes?.map((change) => change.path).join(", ") ?? item.fileName}`;
+      text = `File change: ${item.changes?.length ? item.changes.map((change) => change.path).join(", ") : item.fileName}`;
       break;
     case "proposed_plan":
       text = item.markdown;

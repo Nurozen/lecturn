@@ -1,6 +1,8 @@
 import { ManagedRelayRequestTimeoutError, ManagedRelayRequestFailedError } from "./managedRelay.ts";
 import { RelayAuthInvalidError } from "@lecturn/contracts/relay";
 import { describe, expect, it } from "@effect/vitest";
+import { mFallback } from "gt-i18n";
+import type { MFunctionType } from "gt-i18n/types";
 
 import {
   DPOP_CLOCK_HINT,
@@ -62,6 +64,33 @@ describe("relayClientErrorDetail", () => {
       "Relay environment link challenge timed out after 35 seconds. Check your connection and try again.",
     );
   });
+
+  it("resolves the timeout and the relay's refusal in the given language", () => {
+    const resolve = ((message: string) => `[${mFallback(message)}]`) as MFunctionType;
+    expect(
+      relayClientErrorDetail(
+        new ManagedRelayRequestTimeoutError({
+          activity: "Relay environment link challenge",
+          timeoutMs: 35000,
+          traceId: "trace-client",
+        }),
+        resolve,
+      ),
+    ).toBe(
+      "[Relay environment link challenge timed out after 35 seconds. Check your connection and try again.]",
+    );
+    expect(
+      relayClientErrorDetail(
+        new ManagedRelayRequestFailedError({
+          action: "create relay environment link challenge",
+          status: 502,
+          cause: new Error("private transport details"),
+        }),
+        resolve,
+      ),
+    ).toBe("[Relay returned an unexpected HTTP 502.]");
+  });
+
   it("does not expose raw transport causes", () => {
     expect(
       relayClientErrorDetail(

@@ -14,6 +14,7 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import { togglePendingUserInputOptionSelection } from "@lecturn/client-runtime/state/pending-user-input";
+import { m } from "../../i18n/messages";
 import {
   squireActOutcome,
   squireApprovalAnswer,
@@ -121,10 +122,10 @@ const MULTI_QUESTION: SquireUserInputRequest = {
 
 describe("squireQuestionMode", () => {
   it("answers approvals and all-option questions in place", () => {
-    expect(squireQuestionMode(questionPayload({ type: "approval", canRespond: true }))).toEqual({
+    expect(squireQuestionMode(questionPayload({ type: "approval", canRespond: true }), m)).toEqual({
       type: "approval",
     });
-    expect(squireQuestionMode(questionPayload(MULTI_QUESTION))).toEqual({ type: "user-input" });
+    expect(squireQuestionMode(questionPayload(MULTI_QUESTION), m)).toEqual({ type: "user-input" });
   });
 
   it("sends free-text, secret, missing, unknown, and provider-gone requests to the thread", () => {
@@ -133,28 +134,31 @@ describe("squireQuestionMode", () => {
       canRespond: true,
       questions: [{ id: "why", header: "Why", question: "Explain the failure", options: [] }],
     };
-    expect(squireQuestionMode(questionPayload(freeText))).toMatchObject({ type: "in-thread" });
-    expect(squireQuestionMode(questionPayload(undefined, { requestKind: "secret" }))).toEqual({
+    expect(squireQuestionMode(questionPayload(freeText), m)).toMatchObject({ type: "in-thread" });
+    expect(squireQuestionMode(questionPayload(undefined, { requestKind: "secret" }), m)).toEqual({
       type: "secret",
     });
-    expect(squireQuestionMode(questionPayload(undefined))).toEqual({
+    expect(squireQuestionMode(questionPayload(undefined), m)).toEqual({
       type: "in-thread",
       reason: "This question is no longer waiting here.",
     });
     expect(
-      squireQuestionMode(questionPayload(new UnknownUnionMember("type", "elicitation"))),
+      squireQuestionMode(questionPayload(new UnknownUnionMember("type", "elicitation")), m),
     ).toMatchObject({ type: "in-thread" });
-    const gone = squireQuestionMode(questionPayload({ type: "approval", canRespond: false }));
+    const gone = squireQuestionMode(questionPayload({ type: "approval", canRespond: false }), m);
     expect(gone).toMatchObject({ type: "in-thread" });
     expect(gone?.type === "in-thread" ? gone.reason : "").toMatch(/Open the thread/);
     expect(
-      squireQuestionMode(questionPayload({ ...MULTI_QUESTION, canRespond: false })),
+      squireQuestionMode(questionPayload({ ...MULTI_QUESTION, canRespond: false }), m),
     ).toMatchObject({ type: "in-thread" });
   });
 
   it("is not a question mode for other payloads", () => {
     expect(
-      squireQuestionMode({ type: "steer", threadId: TARGET, steer: "Rebase", steerKind: "rebase" }),
+      squireQuestionMode(
+        { type: "steer", threadId: TARGET, steer: "Rebase", steerKind: "rebase" },
+        m,
+      ),
     ).toBeNull();
   });
 });
@@ -183,8 +187,12 @@ describe("answering a question card for a thread that is not selected", () => {
       ...drafts,
       target: togglePendingUserInputOptionSelection(target!, undefined, "release/1.4"),
     };
-    // Unanswered questions hold the answer back, as in the thread.
-    expect(squireUserInputAnswer(questions, drafts)).toBeNull();
+    // As in the thread: an open choice holds the answer back, an optional multi-select does not.
+    expect(squireUserInputAnswer(questions, {})).toBeNull();
+    expect(squireUserInputAnswer([target!, { ...checks!, required: true }], drafts)).toBeNull();
+    expect(squireUserInputAnswer(questions, drafts)).toEqual({
+      answers: { target: "release/1.4", checks: [] },
+    });
     let checksDraft = togglePendingUserInputOptionSelection(checks!, undefined, "Unit");
     checksDraft = togglePendingUserInputOptionSelection(checks!, checksDraft, "Lint");
     drafts = { ...drafts, checks: checksDraft };
@@ -243,6 +251,7 @@ describe("acting", () => {
         },
         card.id,
         null,
+        m,
       ),
     ).toEqual({ ok: false, error: "Budget reached" });
     expect(
@@ -250,9 +259,10 @@ describe("acting", () => {
         { _tag: "Success", value: { results: [{ cardId: card.id, error: null }] } },
         card.id,
         null,
+        m,
       ),
     ).toEqual({ ok: true });
-    expect(squireActOutcome({ _tag: "Failure" }, card.id, null)).toMatchObject({ ok: false });
+    expect(squireActOutcome({ _tag: "Failure" }, card.id, null, m)).toMatchObject({ ok: false });
   });
 });
 
@@ -276,13 +286,13 @@ describe("screen", () => {
   it("offers setup instead of Chat to a Lead waiting on a provider", () => {
     const home = "home" as ThreadId;
     expect(
-      squireHeaderActions({ status: "active", lifecycle: "needs_provider", homeThreadId: null }),
+      squireHeaderActions({ status: "active", lifecycle: "needs_provider", homeThreadId: null }, m),
     ).toMatchObject({
       chatThreadId: null,
       setupPrompt: "Choose a provider on desktop or the web.",
     });
     expect(
-      squireHeaderActions({ status: "paused", lifecycle: "ready", homeThreadId: home }),
+      squireHeaderActions({ status: "paused", lifecycle: "ready", homeThreadId: home }, m),
     ).toEqual({
       chatThreadId: home,
       setupPrompt: null,
@@ -320,6 +330,7 @@ describe("rule offers", () => {
         },
         card.id,
         null,
+        m,
       ),
     ).toEqual({ ok: true, ruleOffer: offer() });
   });
@@ -359,66 +370,74 @@ describe("squireChatControls", () => {
     ({ row, createdAt: "", phase: "closed", outcome: "Expired", expired }) as const;
 
   it("offers Always allow only where a rule can apply", () => {
-    expect(squireChatControls({ ...base, entry: open(card("steer")) })).toEqual({
+    expect(squireChatControls({ ...base, entry: open(card("steer")) }, m)).toEqual({
       kind: "approve",
       allowLabel: "Allow once",
       alwaysAllow: false,
     });
     expect(
-      squireChatControls({ ...base, entry: open(card("steer", { allowRuleOffer: OFFER })) }),
+      squireChatControls({ ...base, entry: open(card("steer", { allowRuleOffer: OFFER })) }, m),
     ).toMatchObject({ kind: "approve", alwaysAllow: true });
     expect(
-      squireChatControls({
-        ...base,
-        entry: open(card("proposal", { allowRuleOffer: { ...OFFER, capReached: true } })),
-      }),
+      squireChatControls(
+        {
+          ...base,
+          entry: open(card("proposal", { allowRuleOffer: { ...OFFER, capReached: true } })),
+        },
+        m,
+      ),
     ).toMatchObject({ kind: "approve", alwaysAllow: false });
     expect(
-      squireChatControls({
-        ...base,
-        canSaveRule: false,
-        entry: open(card("steer", { allowRuleOffer: OFFER })),
-      }),
+      squireChatControls(
+        {
+          ...base,
+          canSaveRule: false,
+          entry: open(card("steer", { allowRuleOffer: OFFER })),
+        },
+        m,
+      ),
     ).toMatchObject({ kind: "approve", alwaysAllow: false });
   });
 
   it("names a proposal's accept as web does", () => {
     const entry = open(card("proposal"));
     const label = (type: string) =>
-      squireChatControls({ ...base, entry, payload: { type } as SquireKnownPayload });
+      squireChatControls({ ...base, entry, payload: { type } as SquireKnownPayload }, m);
     expect(label("squire-proposal")).toMatchObject({ allowLabel: "Accept" });
     expect(label("room-proposal")).toMatchObject({ allowLabel: "Open room" });
     expect(label("thread-proposal")).toMatchObject({ allowLabel: "Allow once" });
   });
 
   it("keeps question answers, Dismiss on overlaps and FYIs, and the inactivity check's Keep and Pause", () => {
-    expect(squireChatControls({ ...base, entry: open(card("question")) })).toEqual({
+    expect(squireChatControls({ ...base, entry: open(card("question")) }, m)).toEqual({
       kind: "answer",
     });
-    expect(squireChatControls({ ...base, entry: open(card("overlap")) })).toEqual({
+    expect(squireChatControls({ ...base, entry: open(card("overlap")) }, m)).toEqual({
       kind: "dismiss",
     });
     expect(
-      squireChatControls({ ...base, entry: open(card("fyi", { fyiSource: "inactivity" })) }),
+      squireChatControls({ ...base, entry: open(card("fyi", { fyiSource: "inactivity" })) }, m),
     ).toEqual({ kind: "inactivity" });
-    expect(squireChatControls({ ...base, entry: open(card("fyi")) })).toEqual({ kind: "dismiss" });
+    expect(squireChatControls({ ...base, entry: open(card("fyi")) }, m)).toEqual({
+      kind: "dismiss",
+    });
   });
 
   it("offers the rule alone once expired, and nothing once it is saved", () => {
     const row = card("steer", { allowRuleOffer: OFFER });
-    expect(squireChatControls({ ...base, entry: closed(row, true) })).toEqual({
+    expect(squireChatControls({ ...base, entry: closed(row, true) }, m)).toEqual({
       kind: "expired",
       allowNextTime: true,
     });
-    expect(squireChatControls({ ...base, ruleSaved: true, entry: closed(row, true) })).toEqual({
+    expect(squireChatControls({ ...base, ruleSaved: true, entry: closed(row, true) }, m)).toEqual({
       kind: "expired",
       allowNextTime: false,
     });
-    expect(squireChatControls({ ...base, entry: closed(row, false) })).toEqual({ kind: "none" });
+    expect(squireChatControls({ ...base, entry: closed(row, false) }, m)).toEqual({ kind: "none" });
   });
 
   it("offers no controls to a viewer who cannot act", () => {
-    expect(squireChatControls({ ...base, canAct: false, entry: open(card("steer")) })).toEqual({
+    expect(squireChatControls({ ...base, canAct: false, entry: open(card("steer")) }, m)).toEqual({
       kind: "none",
     });
   });

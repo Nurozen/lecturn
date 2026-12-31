@@ -1,3 +1,4 @@
+import { useGT } from "gt-react-native";
 import { useAuth, useClerk } from "@clerk/expo";
 import { useAtomValue } from "@effect/atom-react";
 import { accountOwnerTarget } from "@lecturn/client-runtime/connection";
@@ -9,6 +10,7 @@ import { useMultiAccountPushSupported } from "../agent-awareness/multiAccountCap
 import { connectAccountsReadyAtom, useConnectAccounts } from "./knownAccounts";
 
 export function useAddConnectAccountGate() {
+  const gt = useGT();
   const clerk = useClerk();
   const { isLoaded } = useAuth();
   const accounts = useConnectAccounts();
@@ -39,17 +41,19 @@ export function useAddConnectAccountGate() {
   const reason = available
     ? null
     : !isLoaded || !accountsReady
-      ? "Checking accounts…"
+      ? gt("Checking accounts…")
       : Platform.OS === "ios" && !pushSupported
-        ? "This relay supports push for one account. Add account requires push support for every account."
+        ? gt(
+            "This relay supports push for one account. Add account requires push support for every account.",
+          )
         : !catalog.isReady
-          ? "Checking environments…"
+          ? gt("Checking environments…")
           : gate.available
             ? null
             : gate.reason === "account-limit"
-              ? "Up to five accounts can be signed in."
+              ? gt("Up to five accounts can be signed in.")
               : gate.reason === "unowned-environments"
-                ? "Wait for your existing environments to finish linking to their account."
-                : "Adding accounts is not available for this sign-in service.";
+                ? gt("Wait for your existing environments to finish linking to their account.")
+                : gt("Adding accounts is not available for this sign-in service.");
   return { available, reason };
 }

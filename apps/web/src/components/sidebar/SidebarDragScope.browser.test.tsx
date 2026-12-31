@@ -320,16 +320,12 @@ it("enables pickup once the connection's operate grant loads", async () => {
   );
 });
 
-it("unpins and materializes each destination member using its own environment", async () => {
+it("unpins and writes only the moved row beside rows that sort by an implied key", async () => {
   await using _env = setup();
   await drop();
-  expect(unpin).toHaveBeenCalledWith(
-    scopeThreadRef(EnvironmentId.make("source"), ThreadId.make("move")),
-  );
-  expect(reorder.mock.calls.map(([ref]) => ref)).toEqual([
-    scopeThreadRef(EnvironmentId.make("target"), ThreadId.make("destination")),
-    scopeThreadRef(EnvironmentId.make("source"), ThreadId.make("move")),
-  ]);
+  const moved = scopeThreadRef(EnvironmentId.make("source"), ThreadId.make("move"));
+  expect(unpin).toHaveBeenCalledWith(moved);
+  expect(reorder.mock.calls.map(([ref]) => ref)).toEqual([moved]);
 });
 
 it("rejects another account's row even when its thread id matches a local row", async () => {

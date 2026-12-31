@@ -57,7 +57,7 @@ export const LECTURN_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH = deviceToolInstr
 
 // ACP only: some ACP agents accept the injected MCP server but never expose
 // its tools, so they need the terminal transport other harnesses never use.
-const LECTURN_ACP_MCP_FALLBACK_INSTRUCTIONS = `ACP fallback: if the Lecturn tools are absent and \`LECTURN_ACP_MCP_NODE\` is present, call them through the terminal: \`ELECTRON_RUN_AS_NODE=1 "$LECTURN_ACP_MCP_NODE" \${LECTURN_ACP_MCP_ENTRYPOINT:+"$LECTURN_ACP_MCP_ENTRYPOINT"} acp-mcp-call orchestrator_capabilities '{}'\` (\`LECTURN_ACP_MCP_ENTRYPOINT\` is unset for a standalone executable). Delegate with \`acp-mcp-call delegate_task '{"task":"...","target":{"providerInstanceId":"...","model":"..."},"mode":"async","clientRequestId":"..."}'\`.`;
+const LECTURN_ACP_MCP_FALLBACK_INSTRUCTIONS = `ACP fallback: if the Lecturn tools are absent and \`LECTURN_ACP_MCP_NODE\` is present, call them through the terminal: \`ELECTRON_RUN_AS_NODE=1 "$LECTURN_ACP_MCP_NODE" \${LECTURN_ACP_MCP_ENTRYPOINT:+"$LECTURN_ACP_MCP_ENTRYPOINT"} acp-mcp-call orchestrator_capabilities '{}'\` (\`LECTURN_ACP_MCP_ENTRYPOINT\` is unset for a standalone executable). Delegate with \`acp-mcp-call delegate_task '{"task":"...","target":{"providerInstanceId":"...","model":"..."},"mode":"async","clientRequestId":"..."}'\`. On Windows, run \`LECTURN_ACP_MCP_CALL\` instead and pipe the JSON to stdin, as in PowerShell \`'{}' | & $env:LECTURN_ACP_MCP_CALL orchestrator_capabilities -\`, writing non-ASCII characters as \`\\uXXXX\` escapes.`;
 
 const LECTURN_ACP_DEFAULT_MODE_INSTRUCTIONS = `## Lecturn interaction mode: Default
 
@@ -207,6 +207,9 @@ export function lecturnOrchestrationPrompt(input: {
   readonly orchestrationDelivered: boolean;
   readonly deviceInstructionsDelivered: boolean;
   readonly squireInstructions?: ReadonlyArray<string>;
+  /** Guidance for this provider's own tools, sent until `providerInstructionsDelivered`. */
+  readonly providerInstructions?: string;
+  readonly providerInstructionsDelivered?: boolean;
 }): string {
   // Lecturn: a Squire home's skill replaces the orchestration and device sections.
   const squire = squireInstructionsText(input.squireInstructions);
@@ -216,15 +219,17 @@ export function lecturnOrchestrationPrompt(input: {
       : prependLecturnOrchestrationInstructions(input.prompt, squire);
   }
   if (!input.hasLecturnMcp) return input.prompt;
-  if (!input.orchestrationDelivered) {
-    return prependLecturnOrchestrationInstructions(
-      input.prompt,
-      orchestrationInstructions(input.hasDeviceTools),
-    );
-  }
-  return input.hasDeviceTools && !input.deviceInstructionsDelivered
-    ? prependLecturnOrchestrationInstructions(input.prompt, LECTURN_DEVICE_TOOL_INSTRUCTIONS)
-    : input.prompt;
+  const instructions = [
+    !input.orchestrationDelivered
+      ? orchestrationInstructions(input.hasDeviceTools)
+      : input.hasDeviceTools && !input.deviceInstructionsDelivered
+        ? LECTURN_DEVICE_TOOL_INSTRUCTIONS
+        : undefined,
+    input.providerInstructionsDelivered === true ? undefined : input.providerInstructions,
+  ].flatMap((part) => (part === undefined ? [] : [part.trim()]));
+  return instructions.length === 0
+    ? input.prompt
+    : prependLecturnOrchestrationInstructions(input.prompt, instructions.join("\n\n"));
 }
 
 export function lecturnOrchestrationSystemPrompt(

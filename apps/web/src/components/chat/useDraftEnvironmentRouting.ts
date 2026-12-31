@@ -43,7 +43,11 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import type { DraftSessionState } from "../../composerDraftStore";
 import { loadBalancingSendWarning } from "./composerSend.logic";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { seedDraftModelSelection } from "../../lib/seedDraftModelSelection";
 import { draftFanoutSelectionsAtom } from "./chatViewSend";
+import { msg, useGT } from "gt-react";
+import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
+import { m } from "~/i18n/messages";
 
 const EMPTY_ENVIRONMENT_IDS: readonly EnvironmentId[] = [];
 
@@ -70,6 +74,20 @@ interface DraftEnvironmentRoutingInput {
   readonly sendInFlightRef: { readonly current: boolean };
 }
 
+// Multiple-model selections are kept per route, so a draft moving machine takes them along.
+function carryFanoutSelections(
+  draft: Pick<DraftSessionState, "environmentId" | "threadId">,
+  environmentId: EnvironmentId,
+) {
+  if (draft.environmentId === environmentId) return;
+  const selectionsOn = (id: EnvironmentId) =>
+    draftFanoutSelectionsAtom(scopedThreadKey(scopeThreadRef(id, draft.threadId)));
+  appAtomRegistry.set(
+    selectionsOn(environmentId),
+    appAtomRegistry.get(selectionsOn(draft.environmentId)),
+  );
+}
+
 /**
  * Which machine an unsent draft runs on: automatic load balancing across the
  * project's machines, or a manual switch, which may first open a scratch
@@ -77,6 +95,7 @@ interface DraftEnvironmentRoutingInput {
  * target machine prepares one, and the playbook link follows.
  */
 export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) {
+  const gt = useGT();
   const {
     environmentId,
     draftId,
@@ -207,18 +226,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
             replaceOptions: true,
             explicit: composerDraft?.modelSelectionExplicit === true,
           });
-          appAtomRegistry.set(
-            draftFanoutSelectionsAtom(
-              scopedThreadKey(scopeThreadRef(target.environmentId, originalDraft.threadId)),
-            ),
-            appAtomRegistry.get(
-              draftFanoutSelectionsAtom(
-                scopedThreadKey(
-                  scopeThreadRef(originalDraft.environmentId, originalDraft.threadId),
-                ),
-              ),
-            ),
-          );
+          carryFanoutSelections(originalDraft, target.environmentId);
         }
         // The send must read the target project's composer and provider context after retargeting.
         flushSync(() =>
@@ -255,6 +263,8 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
         explicit: current?.modelSelectionExplicit === true,
       });
     }
+    const draft = getDraftSession(draftId);
+    if (draft) carryFanoutSelections(draft, target.environmentId);
     setDraftThreadContext(draftId, {
       projectRef: scopeProjectRef(target.environmentId, target.projectId),
       environmentSelection: "auto",
@@ -271,6 +281,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     draftId,
     logicalProjectEnvironments,
     sendInFlightRef,
+    getDraftSession,
     setDraftThreadContext,
     setComposerDraftModelSelection,
   ]);
@@ -283,9 +294,12 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       toastManager.add({
         type: "warning",
         id: "load-balancing-attachments",
-        title: "Keep attachments and context on this machine",
-        description:
-          "Choose a machine manually to keep this draft's attachments and Contextual settings.",
+        title: m(msg("Keep attachments and context on this machine")),
+        description: m(
+          msg(
+            "Choose a machine manually to keep this draft's attachments and Contextual settings.",
+          ),
+        ),
       });
       return;
     }
@@ -300,21 +314,21 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
   const onAutoEnvironmentStable = useStableCallback(onAutoEnvironment);
   const autoEnvironmentLabel = automaticEnvironment
     ? draftThread?.loadBalancedEnvironmentId
-      ? "Auto balance"
+      ? gt("Auto balance")
       : loadBalancing.pending
-        ? "Checking machines…"
+        ? gt("Checking machines…")
         : loadBalancing.failed
-          ? "Auto balance unavailable"
-          : "Auto balance"
+          ? gt("Auto balance unavailable")
+          : gt("Auto balance")
     : undefined;
   // Lecturn: the composer strip's shorter wording for the same states.
   const autoEnvironmentShortLabel =
     !automaticEnvironment || draftThread?.loadBalancedEnvironmentId
       ? undefined
       : loadBalancing.pending
-        ? "Checking…"
+        ? gt("Checking…")
         : loadBalancing.failed
-          ? "Unavailable"
+          ? gt("Unavailable")
           : undefined;
 
   // A change in flight belongs to the draft and project it started on.
@@ -380,6 +394,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
         const nextPrompt = replaceTriagePlaybookLink(prompt, triagePrompt);
         if (nextPrompt !== prompt) setPrompt(draftId, nextPrompt);
       }
+      carryFanoutSelections(currentDraft, target.environmentId);
       const projectRef = scopeProjectRef(target.environmentId, project.id);
       if (activeProjectIsScratch) {
         setLogicalProjectDraftThreadId(
@@ -395,6 +410,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
           loadBalancedEnvironmentId: null,
         });
       }
+      seedDraftModelSelection(draftId, projectRef);
     };
     const finish = () => {
       if (environmentChangeRef.current === request) environmentChangeRef.current = null;
@@ -422,8 +438,8 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
         toastManager.add(
           stackedThreadToast({
             type: "error",
-            title: "Could not switch machine",
-            description: error instanceof Error ? error.message : "An error occurred.",
+            title: m(msg("Could not switch machine")),
+            description: thrownErrorMessage(error, m) ?? m(msg("An error occurred.")),
           }),
         );
       }
@@ -434,7 +450,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       if (triagePrompt === null) return;
       const project =
         knownProject ??
-        (await openScratchProject(target.environmentId, "Could not switch machine"));
+        (await openScratchProject(target.environmentId, m(msg("Could not switch machine"))));
       if (project) retarget(project, triagePrompt);
     };
     setBusyEnvironmentChange(request);

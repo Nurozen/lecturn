@@ -1,10 +1,11 @@
+import { T, useGT } from "gt-react";
 import {
   terminalOutputText,
   type TerminalOutputState,
 } from "@lecturn/client-runtime/state/terminal";
 import { useId, useRef, useState } from "react";
 
-import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
+import { namedClipboardTarget, writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import {
   phoneAuthCodeInput,
   readPhoneAuthPrompt,
@@ -32,6 +33,7 @@ export function PhoneAuthControls({
   readonly onRestart: () => void;
   readonly sessionEnded?: boolean;
 }) {
+  const gt = useGT();
   const prompt = readPhoneAuthPrompt(output === null ? "" : terminalOutputText(output), driver);
   const [started, setStarted] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -46,10 +48,10 @@ export function PhoneAuthControls({
     setStarted(true);
     try {
       if (!(await writeInput("\r"))) {
-        setNotice("Could not confirm input. Check the terminal, or close and retry sign-in.");
+        setNotice(gt("Could not confirm input. Check the terminal, or close and retry sign-in."));
       }
     } catch {
-      setNotice("Could not confirm input. Check the terminal, or close and retry sign-in.");
+      setNotice(gt("Could not confirm input. Check the terminal, or close and retry sign-in."));
     }
     pendingRef.current = false;
     setBusy(false);
@@ -59,16 +61,22 @@ export function PhoneAuthControls({
     <div className="min-w-0 space-y-3 border-b border-border/60 bg-accent/30 p-3 text-sm">
       <p className="leading-relaxed text-muted-foreground">
         {sessionEnded
-          ? "The sign-in terminal ended. Refresh status to check whether sign-in completed, or start again for a new login link."
+          ? gt(
+              "The sign-in terminal ended. Refresh status to check whether sign-in completed, or start again for a new login link.",
+            )
           : driver === "codex"
-            ? "Copy the device code below, then open login in your phone’s browser. If asked, enable device code login in your account settings. Then return here."
-            : "Open login in your phone’s browser. Copy the full code#state shown after sign-in, return here, and paste it below."}
+            ? gt(
+                "Copy the device code below, then open login in your phone’s browser. If asked, enable device code login in your account settings. Then return here.",
+              )
+            : gt(
+                "Open login in your phone’s browser. Copy the full code#state shown after sign-in, return here, and paste it below.",
+              )}
       </p>
       {!sessionEnded && !started && prompt.url === null && commandReady ? (
         <div className="space-y-2">
           <code className="block break-all font-mono text-xs">{command}</code>
           <Button className="min-h-12 w-full" disabled={busy} onClick={() => void runCommand()}>
-            Run sign-in command
+            <T>Run sign-in command</T>
           </Button>
         </div>
       ) : null}
@@ -79,7 +87,7 @@ export function PhoneAuthControls({
         <PhoneAuthLink key={prompt.url} url={prompt.url} />
       ) : !sessionEnded ? (
         <p className="text-xs text-muted-foreground">
-          The login link will appear after the command runs.
+          <T>The login link will appear after the command runs.</T>
         </p>
       ) : null}
       {!sessionEnded && prompt.awaitingCode ? (
@@ -98,24 +106,26 @@ export function PhoneAuthControls({
             const refreshed = await onRefresh();
             setNotice(
               refreshed
-                ? "Status refreshed. Check the agent cards above."
-                : "Could not refresh sign-in status. Try again.",
+                ? gt("Status refreshed. Check the agent cards above.")
+                : gt("Could not refresh sign-in status. Try again."),
             );
           } catch {
-            setNotice("Could not refresh sign-in status. Try again.");
+            setNotice(gt("Could not refresh sign-in status. Try again."));
           }
           pendingRef.current = false;
           setBusy(false);
         }}
       >
-        {busy ? "Please wait…" : "Refresh sign-in status"}
+        {busy ? gt("Please wait…") : gt("Refresh sign-in status")}
       </Button>
       <p className="text-xs text-muted-foreground">
-        Return to this panel after using the browser. Login links can expire at the provider; if
-        login stops responding, start again for a new link.
+        <T>
+          Return to this panel after using the browser. Login links can expire at the provider; if
+          login stops responding, start again for a new link.
+        </T>
       </p>
       <Button className="min-h-12 w-full" variant="outline" disabled={busy} onClick={onRestart}>
-        Start sign-in again
+        <T>Start sign-in again</T>
       </Button>
       {notice ? (
         <p role="status" className="text-xs text-muted-foreground">
@@ -127,26 +137,31 @@ export function PhoneAuthControls({
 }
 
 function PhoneAuthDeviceCode({ code }: { readonly code: string }) {
+  const gt = useGT();
   const [notice, setNotice] = useState("");
   return (
     <div className="space-y-2 rounded-md border border-border p-3">
-      <p className="text-xs font-medium">Device code</p>
+      <p className="text-xs font-medium">
+        <T>Device code</T>
+      </p>
       <code className="block break-all text-xl tracking-wider">{code}</code>
       <Button
         className="min-h-12 w-full"
         variant="outline"
         onClick={async () => {
           try {
-            const copied = await writeTextToClipboard(code, "device code");
+            const copied = await writeTextToClipboard(code, namedClipboardTarget("device code"));
             setNotice(
-              copied ? "Device code copied." : "Could not copy. Enter the code shown above.",
+              copied
+                ? gt("Device code copied.")
+                : gt("Could not copy. Enter the code shown above."),
             );
           } catch {
-            setNotice("Could not copy. Enter the code shown above.");
+            setNotice(gt("Could not copy. Enter the code shown above."));
           }
         }}
       >
-        Copy device code
+        <T>Copy device code</T>
       </Button>
       {notice ? (
         <p role="status" className="text-xs text-muted-foreground">
@@ -158,6 +173,7 @@ function PhoneAuthDeviceCode({ code }: { readonly code: string }) {
 }
 
 function PhoneAuthLink({ url }: { readonly url: string }) {
+  const gt = useGT();
   const [notice, setNotice] = useState("");
   return (
     <div className="space-y-2">
@@ -170,22 +186,24 @@ function PhoneAuthLink({ url }: { readonly url: string }) {
           referrerPolicy="no-referrer"
           className="inline-flex min-h-12 min-w-0 basis-full items-center justify-center rounded-md bg-primary px-4 py-2 text-center font-medium text-primary-foreground focus-visible:outline-2 focus-visible:outline-ring sm:basis-auto sm:flex-1"
         >
-          Open login in browser
+          <T>Open login in browser</T>
         </a>
         <Button
           className="min-h-12 w-full sm:w-auto"
           variant="outline"
           onClick={async () => {
             try {
-              const copied = await writeTextToClipboard(url, "login link");
-              setNotice(copied ? "Login link copied." : "Could not copy. Use the link above.");
+              const copied = await writeTextToClipboard(url, namedClipboardTarget("login link"));
+              setNotice(
+                copied ? gt("Login link copied.") : gt("Could not copy. Use the link above."),
+              );
             } catch {
               // Clipboard errors can contain the URL; keep them out of logs and toasts.
-              setNotice("Could not copy. Use the link above.");
+              setNotice(gt("Could not copy. Use the link above."));
             }
           }}
         >
-          Copy link
+          <T>Copy link</T>
         </Button>
       </div>
       {notice ? (
@@ -202,6 +220,7 @@ function PhoneAuthCodeEntry({
 }: {
   readonly writeInput: (data: string) => Promise<boolean>;
 }) {
+  const gt = useGT();
   const id = useId();
   const [code, setCode] = useState("");
   const [notice, setNotice] = useState("");
@@ -215,7 +234,7 @@ function PhoneAuthCodeEntry({
         if (pendingRef.current) return;
         const input = phoneAuthCodeInput(code);
         if (input === null) {
-          setNotice("Paste the full code#state from the browser, on one line.");
+          setNotice(gt("Paste the full code#state from the browser, on one line."));
           return;
         }
         pendingRef.current = true;
@@ -225,18 +244,18 @@ function PhoneAuthCodeEntry({
           const sent = await writeInput(input);
           setNotice(
             sent
-              ? "Code sent. Check the terminal, then refresh sign-in status."
-              : "Could not confirm input. Check the terminal before trying again.",
+              ? gt("Code sent. Check the terminal, then refresh sign-in status.")
+              : gt("Could not confirm input. Check the terminal before trying again."),
           );
         } catch {
-          setNotice("Could not confirm input. Check the terminal before trying again.");
+          setNotice(gt("Could not confirm input. Check the terminal before trying again."));
         }
         pendingRef.current = false;
         setBusy(false);
       }}
     >
       <label htmlFor={id} className="block text-xs font-medium">
-        Code from browser
+        <T>Code from browser</T>
       </label>
       <Input
         id={id}
@@ -255,7 +274,7 @@ function PhoneAuthCodeEntry({
         onChange={(event) => setCode(event.currentTarget.value)}
       />
       <Button className="min-h-12 w-full" type="submit" disabled={busy || code.trim() === ""}>
-        Send code to terminal
+        <T>Send code to terminal</T>
       </Button>
       {notice ? (
         <p role="status" className="text-xs text-muted-foreground">

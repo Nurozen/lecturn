@@ -1,3 +1,4 @@
+import { useMessages } from "gt-react";
 import { useClientSettings } from "../../hooks/useSettings";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
@@ -28,15 +29,18 @@ export function useSettingsProjectGroups(
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const { environments } = useEnvironments();
   const labels = new Map(environments.map((entry) => [entry.environmentId, entry.label]));
-  return buildSettingsProjectGroups({
-    accountScope,
-    segmentation,
-    segmentAccounts,
-    input: {
-      projects,
-      settings: { sidebarProjectGroupingMode, sidebarProjectGroupingOverrides },
-      primaryEnvironmentId,
-      resolveEnvironmentLabel: (environmentId) => labels.get(environmentId) ?? null,
+  return buildSettingsProjectGroups(
+    {
+      accountScope,
+      segmentation,
+      segmentAccounts,
+      input: {
+        projects,
+        settings: { sidebarProjectGroupingMode, sidebarProjectGroupingOverrides },
+        primaryEnvironmentId,
+        resolveEnvironmentLabel: (environmentId) => labels.get(environmentId) ?? null,
+      },
     },
-  });
+    useMessages(),
+  );
 }

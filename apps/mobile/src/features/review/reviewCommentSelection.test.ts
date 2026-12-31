@@ -254,7 +254,10 @@ describe("Stave repository comment isolation", () => {
               },
             ],
         turnDiffById: {},
-        loadingGitSections: loading,
+        gitSectionStates: {
+          "working-tree": null,
+          "branch-range": loading ? "loading" : null,
+        },
         gitCwd,
       })[0]!;
     const repoA = sectionFor('/spaces/test/nested/api "one"');

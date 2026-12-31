@@ -156,6 +156,7 @@ export const makeTextGenerationFromRegistry = (
     if (textGenerator !== undefined && !textGeneratorCannotRun) {
       return yield* invoke(textGenerator, selection);
     }
+    let selectedDisabled = false;
     if (serverSettings !== undefined) {
       const snapshots = yield* registry.listInstances.pipe(
         Effect.flatMap((instances) =>
@@ -164,9 +165,11 @@ export const makeTextGenerationFromRegistry = (
       );
       const now = DateTime.toEpochMillis(yield* DateTime.now);
       const selected = snapshots.find((provider) => provider.instanceId === selection.instanceId);
+      selectedDisabled = selected?.enabled === false;
       // Only a failed probe counts: a pending one is also not installed yet.
       const unusable =
         textGeneratorCannotRun ||
+        selectedDisabled ||
         (selected?.enabled === true &&
           (!isProviderTextGenerationCapable(selected) ||
             selected.models.find((model) => model.slug === selection.model)
@@ -184,13 +187,14 @@ export const makeTextGenerationFromRegistry = (
               }),
           ),
         );
-        selection =
+        const rejected = selection;
+        const fallbackWhere = (sameInstance: boolean) =>
           fallbackTextGenerationModelSelection(
             settings.providerInstances,
             (instanceId, driver, model) => {
               const provider = snapshots.find((candidate) => candidate.instanceId === instanceId);
               return (
-                instanceId !== selection.instanceId &&
+                (sameInstance ? model !== rejected.model : instanceId !== rejected.instanceId) &&
                 provider?.enabled === true &&
                 resolveProjectProviderInstanceEnabled(settings, projectId ?? null, instanceId) &&
                 provider.installed &&
@@ -198,19 +202,31 @@ export const makeTextGenerationFromRegistry = (
                 provider.status !== "error" &&
                 isProviderAvailable(provider) &&
                 isProviderTextGenerationCapable(provider) &&
+                provider.models.find((candidate) => candidate.slug === model)
+                  ?.supportsTextGeneration !== false &&
                 (operation !== "generateReviewGuide" || INVESTIGATING_DRIVERS.has(driver)) &&
                 !exhaustedUsageWindow(provider, now, model)
               );
             },
             { defaultModelSelection: settings.defaultModelSelection },
-          ) ?? selection;
+          );
+        // Another instance first; the rejected instance's other models only when none qualifies.
+        selection = fallbackWhere(false) ?? fallbackWhere(true) ?? selection;
+        selectedDisabled = selectedDisabled && selection.instanceId === rejected.instanceId;
       }
     }
     if (textGeneratorCannotRun && selection.instanceId === textGeneratorId) {
       return yield* new TextGenerationError({
         operation,
         detail:
-          "Review guides need a coding agent that can read the checkout. None is ready. Pick Codex or Claude as the review guide model in Settings → Source control.",
+          "Review guides need a coding agent that can read the checkout. None is ready. Pick Codex or Claude as the review guide model in Settings → Source control & issues.",
+      });
+    }
+    if (selectedDisabled) {
+      return yield* new TextGenerationError({
+        operation,
+        detail:
+          "No text generation provider is available. Enable a provider that can generate text in Settings → Providers.",
       });
     }
     return yield* runOnAgent(operation, selection.instanceId, (service) =>

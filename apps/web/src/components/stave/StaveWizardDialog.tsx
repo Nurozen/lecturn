@@ -1,10 +1,13 @@
+import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
 import { useStaveStatus } from "../../state/stave";
 import { staveOperationUnavailableReason } from "./staveCompatibility.logic";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@lecturn/contracts";
 import { useNavigate } from "@tanstack/react-router";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
+import { m } from "../../i18n/messages";
 import { notifyStaveMutation } from "../../staveMutation";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { openExistingProjectAndThread } from "../../lib/addProject";
@@ -63,9 +66,8 @@ const ENTER_OWNED_SELECTOR =
   "textarea, button, a, [role='button'], [role='checkbox'], [role='switch'], [role='combobox'], [role='option']";
 
 function describeFailure(error: unknown): string {
-  return error instanceof Error && error.message.trim().length > 0
-    ? error.message
-    : "Opening the new project failed.";
+  const message = thrownErrorMessage(error, m);
+  return message?.trim() ? message : m(msg("Opening the new project failed."));
 }
 
 /**
@@ -74,6 +76,7 @@ function describeFailure(error: unknown): string {
  * refuses to close while a create is running so the operation stays observed.
  */
 export function StaveWizardDialog() {
+  const messages = useMessages();
   const wizard = useSyncExternalStore(
     subscribeStaveWizard,
     readStaveWizardState,
@@ -97,6 +100,7 @@ export function StaveWizardDialog() {
       : staveOperationUnavailableReason(
           compatibility.data,
           shown.kind === "saga" ? "createSaga" : "createSpace",
+          messages,
         );
 
   return (
@@ -111,12 +115,14 @@ export function StaveWizardDialog() {
         {shown === null ? null : unavailableReason && !busy ? (
           <>
             <DialogHeader>
-              <DialogTitle>Stave action unavailable</DialogTitle>
+              <DialogTitle>
+                <T>Stave action unavailable</T>
+              </DialogTitle>
               <DialogDescription>{unavailableReason}</DialogDescription>
             </DialogHeader>
             <DialogFooter>
               <Button variant="outline" onClick={closeStaveWizard}>
-                Close
+                <T>Close</T>
               </Button>
             </DialogFooter>
           </>
@@ -145,6 +151,8 @@ function SpaceWizard(props: {
   readonly onBusyChange: (busy: boolean) => void;
 }) {
   const { environmentId, request, onBusyChange } = props;
+  const gt = useGT();
+  const messages = useMessages();
   const navigate = useNavigate();
   const handleNewThread = useNewThreadHandler();
   const data = useStaveWizardData(environmentId);
@@ -188,7 +196,7 @@ function SpaceWizard(props: {
 
   const operation = buildCreateSpaceOperation(state);
   const steps = wizardSteps(context);
-  const gate = canAdvance(state, context);
+  const gate = canAdvance(state, context, messages);
   const previous = previousWizardStep(state.step, context);
   const next = nextWizardStep(state.step, context);
   const stepIndex = steps.indexOf(state.step);
@@ -236,9 +244,13 @@ function SpaceWizard(props: {
     return (
       <>
         <DialogHeader>
-          <DialogTitle>Existing Stave space</DialogTitle>
+          <DialogTitle>
+            <T>Existing Stave space</T>
+          </DialogTitle>
           <DialogDescription>
-            Add a space that is not a project yet, or restore an archived one with its threads.
+            <T>
+              Add a space that is not a project yet, or restore an archived one with its threads.
+            </T>
           </DialogDescription>
           {pickerBusy ? null : (
             <StaveWizardModeToggle kind="space" mode={mode} onChange={setMode} />
@@ -281,14 +293,18 @@ function SpaceWizard(props: {
       }}
     >
       <DialogHeader>
-        <DialogTitle>New Stave space</DialogTitle>
+        <DialogTitle>
+          <T>New Stave space</T>
+        </DialogTitle>
         <DialogDescription>
-          Worktrees for the repos you pick, a spec and memory, grouped under one Lecturn project.
+          <T>
+            Worktrees for the repos you pick, a spec and memory, grouped under one Lecturn project.
+          </T>
         </DialogDescription>
         {existingAllowed && state.step !== "progress" ? (
           <StaveWizardModeToggle kind="space" mode={mode} onChange={setMode} />
         ) : null}
-        <ol aria-label="Steps" className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
+        <ol aria-label={gt("Steps")} className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
           {steps.map((step, index) => (
             <li
               key={step}
@@ -302,7 +318,7 @@ function SpaceWizard(props: {
                     : "text-muted-foreground",
               )}
             >
-              {index + 1}. {STAVE_WIZARD_STEP_LABELS[step]}
+              {index + 1}. {messages(STAVE_WIZARD_STEP_LABELS[step])}
             </li>
           ))}
         </ol>
@@ -311,11 +327,15 @@ function SpaceWizard(props: {
         <div className="flex flex-col gap-4">
           {data.error !== null && state.step !== "progress" ? (
             <Alert variant="error">
-              <AlertTitle>Could not read the Stave registry</AlertTitle>
+              <AlertTitle>
+                <T>Could not read the Stave registry</T>
+              </AlertTitle>
               <AlertDescription>{data.error}</AlertDescription>
             </Alert>
           ) : data.isPending && state.step !== "progress" ? (
-            <p className="text-xs text-muted-foreground">Loading Stave registry…</p>
+            <p className="text-xs text-muted-foreground">
+              <T>Loading Stave registry…</T>
+            </p>
           ) : null}
           {state.step === "identity" ? (
             <IdentityStep state={state} context={context} onChange={setState} />
@@ -350,7 +370,9 @@ function SpaceWizard(props: {
               />
               {openError !== null ? (
                 <Alert variant="error">
-                  <AlertTitle>The space was created, but opening it failed</AlertTitle>
+                  <AlertTitle>
+                    <T>The space was created, but opening it failed</T>
+                  </AlertTitle>
                   <AlertDescription>{openError}</AlertDescription>
                 </Alert>
               ) : null}
@@ -362,10 +384,12 @@ function SpaceWizard(props: {
         {state.step === "progress" ? (
           terminal ? (
             <Button variant="outline" onClick={closeStaveWizard}>
-              Close
+              <T>Close</T>
             </Button>
           ) : (
-            <Button disabled>Creating…</Button>
+            <Button disabled>
+              <T>Creating…</T>
+            </Button>
           )
         ) : (
           <>
@@ -373,15 +397,15 @@ function SpaceWizard(props: {
               <p className="self-center text-xs text-muted-foreground sm:me-auto">{gate.message}</p>
             ) : null}
             <Button variant="outline" disabled={previous === null} onClick={goBack}>
-              Back
+              <T>Back</T>
             </Button>
             {state.step === "review" ? (
               <Button disabled={dryRunPending} onClick={create}>
-                Create
+                <T>Create</T>
               </Button>
             ) : (
               <Button disabled={!gate.ok} onClick={goNext}>
-                Next
+                <T>Next</T>
               </Button>
             )}
           </>

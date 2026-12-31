@@ -1,9 +1,15 @@
-import { selectedTeam, createTeamsClient } from "@lecturn/client-runtime/relay";
+import {
+  selectedTeam,
+  createTeamsClient,
+  ManagedRelay,
+  relayClientErrorDetail,
+} from "@lecturn/client-runtime/relay";
 import { decodeRelayJwt } from "@lecturn/shared/relayJwt";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Schema from "effect/Schema";
-import { HttpClient } from "effect/http";
+import type { HttpClientResponse } from "effect/http";
 import {
   EnvironmentCloudEndpointUnavailableError,
   EnvironmentHttpBadRequestError,
@@ -13,14 +19,17 @@ import {
   EnvironmentHttpUnauthorizedError,
 } from "@lecturn/contracts";
 import {
+  RelayOkResponse,
   type RelayEnvironmentLinkResponse as RelayEnvironmentLinkResponseType,
   type RelayManagedEndpointProviderKind,
 } from "@lecturn/contracts/relay";
+import { EnvironmentSupervisor } from "@lecturn/client-runtime/connection";
 import { findErrorTraceId } from "@lecturn/client-runtime/errors";
-import { ManagedRelay, relayClientErrorDetail } from "@lecturn/client-runtime/relay";
-import { makeEnvironmentHttpApiClient } from "@lecturn/client-runtime/rpc";
 
-import type { SavedRemoteConnection } from "../../lib/connection";
+import { executeConnectedEnvironmentHttpRequest } from "@lecturn/client-runtime/state/environmentHttpAuth";
+import { msg } from "gt-react-native";
+
+import { m } from "../../i18n/messages";
 import * as MobileStorage from "../../persistence/mobile-storage";
 import { accountTokenReader } from "./accountTokenReaders";
 import { resolveCloudPublicConfig } from "./publicConfig";
@@ -35,6 +44,7 @@ export class CloudEnvironmentLinkError extends Schema.TaggedError<CloudEnvironme
     message: Schema.String,
     cause: Schema.optional(Schema.Defect()),
     traceId: Schema.optional(Schema.String),
+    relayLinkCommitted: Schema.optionalKey(Schema.Literal(true)),
   },
 ) {}
 
@@ -49,19 +59,26 @@ const isEnvironmentCloudApiError = Schema.is(
   ]),
 );
 
+// Live Activities need only agent activity, so a phone never starts a tunnel on the host.
+const PUBLISH_ONLY_PROVIDER_KIND = "manual" satisfies RelayManagedEndpointProviderKind;
 const MANAGED_ENDPOINT_PROVIDER_KIND =
   "cloudflare_tunnel" satisfies RelayManagedEndpointProviderKind;
 
-function cloudEnvironmentLinkError(message: string) {
+function cloudEnvironmentLinkError(
+  message: string,
+  withDetail: (detail: string) => string,
+  options?: { readonly relayLinkCommitted: true },
+) {
   return (cause: unknown) => {
     const environmentError = findEnvironmentCloudApiError(cause);
     const traceId = findErrorTraceId(cause);
     const detail = environmentError
-      ? `${message.replace(/[.:]$/, "")}: ${environmentError.message}`
+      ? withDetail(environmentError.message)
       : withDevCause(message, cause);
     return new CloudEnvironmentLinkError({
       message: detail,
       cause,
+      ...options,
       ...(traceId === null ? {} : { traceId }),
     });
   };
@@ -93,12 +110,14 @@ function withDevCause(message: string, cause: unknown): string {
   return detail ? `${message} (${detail})` : message;
 }
 
-function decodedRelayClientError(message: string) {
+function decodedRelayClientError(url: string) {
   return (cause: ManagedRelay.ManagedRelayClientError) => {
     const traceId = "traceId" in cause ? cause.traceId : undefined;
-    const detail = relayClientErrorDetail(cause);
+    const detail = relayClientErrorDetail(cause, m);
     return new CloudEnvironmentLinkError({
-      message: detail ? `${message}: ${detail}` : message,
+      message: detail
+        ? m(msg("{url} failed: {detail}", { url, detail }))
+        : m(msg("{url} failed", { url })),
       cause,
       ...(traceId ? { traceId } : {}),
     });
@@ -119,7 +138,9 @@ function requireRelayUrl(): Effect.Effect<string, CloudEnvironmentLinkError> {
   const relayUrl = readRelayUrl();
   return relayUrl
     ? Effect.succeed(relayUrl)
-    : Effect.fail(new CloudEnvironmentLinkError({ message: "Relay URL is not configured." }));
+    : Effect.fail(
+        new CloudEnvironmentLinkError({ message: m(msg("Relay URL is not configured.")) }),
+      );
 }
 
 function endpointOrigin(httpBaseUrl: string) {
@@ -137,92 +158,188 @@ function ensureLinkedEnvironmentMatches(input: {
 }): Effect.Effect<void, CloudEnvironmentLinkError> {
   if (input.link.environmentId !== input.expectedEnvironmentId) {
     return new CloudEnvironmentLinkError({
-      message: "Relay returned credentials for a different environment.",
+      message: m(msg("Relay returned credentials for a different environment.")),
     });
   }
   if (input.link.endpoint.providerKind !== input.expectedProviderKind) {
     return new CloudEnvironmentLinkError({
-      message: "Relay returned credentials for a different endpoint provider.",
+      message: m(msg("Relay returned credentials for a different endpoint provider.")),
     });
   }
   return Effect.void;
 }
 
-interface LinkEnvironmentToCloudInput {
-  readonly accountId?: string;
-  readonly connection: SavedRemoteConnection;
-  readonly clerkToken: string;
-}
+const decodeRelayOkResponse = Schema.decodeUnknownEffect(RelayOkResponse);
 
-type LinkEnvironmentToCloudRequirements =
-  | HttpClient.HttpClient
-  | ManagedRelay.ManagedRelayClient
-  | MobileStorage.MobileStorage;
+export const updateLinkedEnvironmentLiveActivityPreference = Effect.fn(
+  "linkEnvironment.updateLinkedEnvironmentLiveActivityPreference",
+)(function* (liveActivitiesEnabled: boolean) {
+  const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+  if (Option.isNone(yield* SubscriptionRef.get(supervisor.prepared))) {
+    return "disconnected" as const;
+  }
 
+  return yield* executeConnectedEnvironmentHttpRequest<
+    "connect",
+    HttpClientResponse.HttpClientResponse,
+    unknown,
+    never
+  >({
+    group: "connect",
+    method: "POST",
+    url: (urls) => urls.liveActivityPreference(),
+    timeoutMs: 8_000,
+    requestInit: { redirect: "error" },
+    isUnauthorizedResponse: (response) => response.status === 401,
+    request: ({ client, headers }) =>
+      client.liveActivityPreference({
+        headers,
+        payload: { liveActivitiesEnabled },
+        responseMode: "response-only",
+      }),
+  }).pipe(
+    Effect.flatMap((response) =>
+      Effect.gen(function* () {
+        if (response.status === 404) return "unsupported" as const;
+        if (response.status === 200) {
+          const json = yield* response.json;
+          const result = yield* decodeRelayOkResponse(json);
+          return result.ok ? ("updated" as const) : ("unlinked" as const);
+        }
+        return yield* new CloudEnvironmentLinkError({
+          message: m(msg("Environment returned HTTP {status}."), { status: response.status }),
+        });
+      }),
+    ),
+    Effect.mapError(
+      cloudEnvironmentLinkError(
+        m(msg("Could not update the environment's Live Activity preference.")),
+        (detail) =>
+          m(msg("Could not update the environment's Live Activity preference: {detail}"), {
+            detail,
+          }),
+      ),
+    ),
+  );
+});
+
+// Linking can install the relay client and start a managed tunnel before it answers.
+const CLOUD_LINK_REQUEST_TIMEOUT_MS = 60_000;
+
+/** Links the supervised environment, signing its requests with this device's own credential. */
 export const linkEnvironmentToCloudWithPreference = Effect.fn(
   "linkEnvironment.linkEnvironmentToCloudWithPreference",
-)(function* (
-  input: LinkEnvironmentToCloudInput & { readonly liveActivitiesEnabled: boolean },
-): Effect.fn.Return<void, CloudEnvironmentLinkError, LinkEnvironmentToCloudRequirements> {
-  if (!input.connection.bearerToken) {
+)(function* (input: {
+  readonly clerkToken: string;
+  readonly accountId?: string;
+  readonly liveActivitiesEnabled: boolean;
+}) {
+  const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+  const prepared = yield* SubscriptionRef.get(supervisor.prepared);
+  if (Option.isNone(prepared)) {
     return yield* new CloudEnvironmentLinkError({
-      message: "Only a locally paired bearer connection can be linked to the cloud.",
+      message: m(msg("The environment is not connected.")),
     });
   }
-  const localBearerToken = input.connection.bearerToken;
-  const environmentClient = yield* makeEnvironmentHttpApiClient(input.connection.httpBaseUrl);
-  const host = yield* environmentClient.connect
-    .linkState({ headers: { authorization: `Bearer ${localBearerToken}` } })
-    .pipe(
-      Effect.mapError(
-        cloudEnvironmentLinkError("Could not check the environment's owning account."),
+  const { environmentId, httpBaseUrl, target } = prepared.value;
+  const wsBaseUrl =
+    target._tag === "PrimaryConnectionTarget"
+      ? target.wsBaseUrl
+      : httpBaseUrl.replace(/^http/, "ws");
+  // The account that owns the host signs the link, whichever account is active.
+  const host = yield* executeConnectedEnvironmentHttpRequest({
+    group: "connect",
+    method: "GET",
+    url: (urls) => urls.linkState(),
+    timeoutMs: CLOUD_LINK_REQUEST_TIMEOUT_MS,
+    request: ({ client, headers }) => client.linkState({ headers }),
+  }).pipe(
+    Effect.mapError(
+      cloudEnvironmentLinkError(
+        m(msg("Could not check the environment's owning account.")),
+        (detail) =>
+          m(msg("Could not check the environment's owning account: {detail}", { detail })),
       ),
-    );
-  const owner = host.cloudUserId ?? input.connection.accountId ?? input.accountId;
-  const ownerAccountId = owner;
-  if (!owner)
+    ),
+  );
+  const ownerAccountId = host.cloudUserId ?? input.accountId;
+  if (!ownerAccountId)
     return yield* new CloudEnvironmentLinkError({
-      message: "Choose a Connect account before linking this environment.",
+      message: m(msg("Choose a Connect account before linking this environment.")),
     });
-  const token = yield* Effect.tryPromise({
-    try: accountTokenReader(owner),
-    catch: cloudEnvironmentLinkError("Could not read the environment owner's token."),
+  const clerkToken = yield* Effect.tryPromise({
+    try: accountTokenReader(ownerAccountId),
+    catch: cloudEnvironmentLinkError(
+      m(msg("Could not read the environment owner's token.")),
+      (detail) => m(msg("Could not read the environment owner's token: {detail}", { detail })),
+    ),
   });
-  if (!token)
+  if (!clerkToken)
     return yield* new CloudEnvironmentLinkError({
-      message: "Sign in to the environment's owning account before changing Live Activities.",
+      message: m(
+        msg("Sign in to the environment's owning account before changing Live Activities."),
+      ),
     });
-  const clerkToken = token;
+  // A host too old to change the preference itself is linked again; its tunnel must survive that.
+  const managedTunnelsEnabled = host.linked && host.managedTunnelActive === true;
+  const providerKind = managedTunnelsEnabled
+    ? MANAGED_ENDPOINT_PROVIDER_KIND
+    : PUBLISH_ONLY_PROVIDER_KIND;
   const relayUrl = yield* requireRelayUrl();
   const relayClient = yield* ManagedRelay.ManagedRelayClient;
   const storage = yield* MobileStorage.MobileStorage;
   const deviceId = yield* storage.loadOrCreateAgentAwarenessDeviceId.pipe(
-    Effect.mapError(cloudEnvironmentLinkError("Could not load the mobile device id.")),
+    Effect.mapError(
+      cloudEnvironmentLinkError(m(msg("Could not load the mobile device id.")), (detail) =>
+        m(msg("Could not load the mobile device id: {detail}", { detail })),
+      ),
+    ),
   );
   const funding: { organizationId?: string } = yield* teamLinkFunding(clerkToken);
   let notificationsEnabled = true;
   if (funding.organizationId) {
     const teams = yield* Effect.tryPromise({
       try: () => createTeamsClient({ relayUrl, getToken: async () => clerkToken }).list(),
-      catch: cloudEnvironmentLinkError("Could not check company publishing policy."),
+      catch: cloudEnvironmentLinkError(
+        m(msg("Could not check company publishing policy.")),
+        (detail) => m(msg("Could not check company publishing policy: {detail}", { detail })),
+      ),
     });
     const company = teams.organizations.find(
       (org) => org.organizationId === funding.organizationId,
     );
     if (!company?.hasAccess)
       return yield* new CloudEnvironmentLinkError({
-        message: "Company Connect access is not active.",
+        message: m(msg("Company Connect access is not active.")),
       });
     notificationsEnabled = company.policy.publishAgentActivity;
   }
+  // Publishing is a host-local setting, so enable it before committing a link a retry would skip,
+  // but only after the company policy has allowed it.
+  if (notificationsEnabled)
+    yield* executeConnectedEnvironmentHttpRequest({
+      group: "connect",
+      method: "POST",
+      url: (urls) => urls.preferences(),
+      timeoutMs: CLOUD_LINK_REQUEST_TIMEOUT_MS,
+      request: ({ client, headers }) =>
+        client.preferences({ headers, payload: { publishAgentActivity: true } }),
+    }).pipe(
+      Effect.mapError(
+        cloudEnvironmentLinkError(
+          m(msg("Could not turn on agent activity publishing.")),
+          (detail) => m(msg("Could not turn on agent activity publishing: {detail}", { detail })),
+        ),
+      ),
+    );
   const liveActivitiesEnabled = input.liveActivitiesEnabled && notificationsEnabled;
   const challenge = yield* relayClient
     .createEnvironmentLinkChallenge({
-      clerkToken: clerkToken,
+      clerkToken,
       payload: {
         notificationsEnabled,
         liveActivitiesEnabled,
-        managedTunnelsEnabled: true,
+        managedTunnelsEnabled,
       },
     })
     .pipe(
@@ -230,62 +347,80 @@ export const linkEnvironmentToCloudWithPreference = Effect.fn(
         decodedRelayClientError(`${relayUrl}/v1/client/environment-link-challenges failed`),
       ),
     );
-  const proof = yield* environmentClient.connect
-    .linkProof({
-      headers: { authorization: `Bearer ${localBearerToken}` },
-      payload: {
-        challenge: challenge.challenge,
-        relayIssuer: relayUrl,
-        endpoint: {
-          httpBaseUrl: input.connection.httpBaseUrl,
-          wsBaseUrl: input.connection.wsBaseUrl,
-          providerKind: MANAGED_ENDPOINT_PROVIDER_KIND,
+  const proof = yield* executeConnectedEnvironmentHttpRequest({
+    group: "connect",
+    method: "POST",
+    url: (urls) => urls.linkProof(),
+    timeoutMs: CLOUD_LINK_REQUEST_TIMEOUT_MS,
+    request: ({ client, headers }) =>
+      client.linkProof({
+        headers,
+        payload: {
+          challenge: challenge.challenge,
+          relayIssuer: relayUrl,
+          endpoint: { httpBaseUrl, wsBaseUrl, providerKind },
+          origin: endpointOrigin(httpBaseUrl),
         },
-        origin: endpointOrigin(input.connection.httpBaseUrl),
-      },
-    })
-    .pipe(Effect.mapError(cloudEnvironmentLinkError("Could not obtain environment link proof.")));
+      }),
+  }).pipe(
+    Effect.mapError(
+      cloudEnvironmentLinkError(m(msg("Could not obtain environment link proof.")), (detail) =>
+        m(msg("Could not obtain environment link proof: {detail}", { detail })),
+      ),
+    ),
+  );
   const link = yield* relayClient
     .linkEnvironment({
-      clerkToken: clerkToken,
+      clerkToken,
       payload: {
         deviceId,
         ...funding,
         proof,
         notificationsEnabled,
         liveActivitiesEnabled,
-        managedTunnelsEnabled: true,
+        managedTunnelsEnabled,
       },
     })
     .pipe(
       Effect.mapError(decodedRelayClientError(`${relayUrl}/v1/client/environment-links failed`)),
     );
-  if (ownerAccountId && link.cloudUserId !== ownerAccountId)
+  if (link.cloudUserId !== ownerAccountId)
     return yield* new CloudEnvironmentLinkError({
-      message: "Relay returned link credentials for a different account.",
+      message: m(msg("Relay returned link credentials for a different account.")),
     });
   yield* ensureLinkedEnvironmentMatches({
-    expectedEnvironmentId: input.connection.environmentId,
-    expectedProviderKind: MANAGED_ENDPOINT_PROVIDER_KIND,
+    expectedEnvironmentId: environmentId,
+    expectedProviderKind: providerKind,
     link,
   });
 
-  yield* environmentClient.connect
-    .relayConfig({
-      headers: { authorization: `Bearer ${localBearerToken}` },
-      payload: {
-        relayUrl,
-        relayIssuer: link.relayIssuer,
-        cloudUserId: link.cloudUserId,
-        ...(link.organizationId ? { organizationId: link.organizationId } : {}),
-        environmentCredential: link.environmentCredential,
-        cloudMintPublicKey: link.cloudMintPublicKey,
-        endpointRuntime: link.endpointRuntime,
-      },
-    })
-    .pipe(
-      Effect.mapError(cloudEnvironmentLinkError("Could not configure environment relay access.")),
-    );
+  yield* executeConnectedEnvironmentHttpRequest({
+    group: "connect",
+    method: "POST",
+    url: (urls) => urls.relayConfig(),
+    timeoutMs: CLOUD_LINK_REQUEST_TIMEOUT_MS,
+    request: ({ client, headers }) =>
+      client.relayConfig({
+        headers,
+        payload: {
+          relayUrl,
+          relayIssuer: link.relayIssuer,
+          cloudUserId: link.cloudUserId,
+          ...(link.organizationId ? { organizationId: link.organizationId } : {}),
+          environmentCredential: link.environmentCredential,
+          cloudMintPublicKey: link.cloudMintPublicKey,
+          endpointRuntime: link.endpointRuntime,
+        },
+      }),
+  }).pipe(
+    Effect.mapError(
+      cloudEnvironmentLinkError(
+        m(msg("Could not configure environment relay access.")),
+        (detail) => m(msg("Could not configure environment relay access: {detail}", { detail })),
+        { relayLinkCommitted: true },
+      ),
+    ),
+  );
 });
 
 // An undecodable token funds the link personally, as before.

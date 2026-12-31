@@ -16,6 +16,7 @@ import {
 } from "@lecturn/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
+import { useGT, useMessages } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { useEnvironmentIdentities } from "../../state/environments";
@@ -61,6 +62,8 @@ function SquireKnockEnvironment(props: {
   /** Set when more than one environment could knock, so the toast says which. */
   readonly label: string | null;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId } = props;
   const navigate = useNavigate();
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
@@ -91,14 +94,18 @@ function SquireKnockEnvironment(props: {
     if (result._tag === "Success") return true;
     toastManager.add({
       type: "error",
-      title: "Setting not saved",
-      description: "Try again from Settings → Squires.",
+      title: gt("Setting not saved"),
+      description: gt("Try again from Settings → Squires."),
     });
     return false;
   };
 
   const meetLead = async () => {
-    const toastId = toastManager.add({ type: "loading", title: "Waking your Lead…", timeout: 0 });
+    const toastId = toastManager.add({
+      type: "loading",
+      title: gt("Waking your Lead…"),
+      timeout: 0,
+    });
     // Waiting before the save returns, so a Lead that is quicker than the reply is not missed.
     setMeetingToast(toastId);
     const timer = setTimeout(() => {
@@ -106,8 +113,8 @@ function SquireKnockEnvironment(props: {
       setMeetingToast(null);
       toastManager.update(toastId, {
         type: "info",
-        title: "Squires are on",
-        description: "Your Lead will appear in the sidebar once it is ready.",
+        title: gt("Squires are on"),
+        description: gt("Your Lead will appear in the sidebar once it is ready."),
         timeout: 8_000,
       });
     }, MEET_LEAD_TIMEOUT_MS);
@@ -134,15 +141,17 @@ function SquireKnockEnvironment(props: {
       if (shownToast.current !== null) toastManager.close(shownToast.current);
     };
     shownToast.current = toastManager.add({
-      title: SQUIRE_KNOCK_TITLE,
+      title: m(SQUIRE_KNOCK_TITLE),
       description:
-        props.label === null ? SQUIRE_KNOCK_BODY : `On ${props.label}. ${SQUIRE_KNOCK_BODY}`,
+        props.label === null
+          ? m(SQUIRE_KNOCK_BODY)
+          : `${gt("On {environment}.", { environment: props.label })} ${m(SQUIRE_KNOCK_BODY)}`,
       timeout: 0,
       onClose: () => {
         shownToast.current = null;
       },
       actionProps: {
-        children: "Meet your Lead",
+        children: gt("Meet your Lead"),
         onClick: () => {
           close();
           void meetLead();
@@ -157,12 +166,12 @@ function SquireKnockEnvironment(props: {
             hood={portrait.hood}
             palette={portrait.palette}
             size={PORTRAIT_PX}
-            label="A Squire"
+            label={gt("A Squire")}
           />
         ),
         actionLayout: "stacked-end",
         secondaryActionProps: {
-          children: "Enable",
+          children: gt("Enable"),
           onClick: () => {
             close();
             void save({ squire: { enabled: true } });
@@ -174,7 +183,7 @@ function SquireKnockEnvironment(props: {
             id: "dismiss",
             variant: "ghost",
             props: {
-              children: "Don't show again",
+              children: gt("Don't show again"),
               onClick: () => {
                 close();
                 void save({ squire: { knock: { dismissed: true } } });
@@ -185,7 +194,7 @@ function SquireKnockEnvironment(props: {
             id: "snooze",
             variant: "ghost",
             props: {
-              children: "Not now",
+              children: gt("Not now"),
               onClick: () => {
                 close();
                 void save({

@@ -156,7 +156,8 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
                 "worktree",
                 "pull-requests",
                 ...(request.capabilities ?? (browserToolsAvailable ? (["preview"] as const) : [])),
-                ...(request.app === undefined ? [] : (["app"] as const)),
+                // Issues reach every project the user's accounts can read, so an app's thread has none.
+                request.app === undefined ? ("issues" as const) : ("app" as const),
               ])
             : new Set<McpInvocationContext.McpCapability>(["squire"]),
         ...(request.squire === undefined

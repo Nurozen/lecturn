@@ -1,5 +1,6 @@
 import { squireUndoOffer, type SquireSnapshotEntry } from "@lecturn/client-runtime/state/squire";
 import type { EnvironmentId, SquireCardId, SquireRuleOffer } from "@lecturn/contracts";
+import { T, useMessages } from "gt-react";
 import { GaugeIcon, TimerIcon } from "lucide-react";
 import { memo, useState } from "react";
 
@@ -16,9 +17,10 @@ export const SquireBanners = memo(function SquireBanners(props: {
   readonly environmentId: EnvironmentId;
   readonly entry: SquireSnapshotEntry;
 }) {
+  const m = useMessages();
   const { environmentId, entry } = props;
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
-  const budget = squireBudgetBanner(entry, (iso) => formatShortTimestamp(iso, timestampFormat));
+  const budget = squireBudgetBanner(entry, (iso) => formatShortTimestamp(iso, timestampFormat), m);
   const held = entry.held;
   // Kept here because the undone hold, and its banner, leave the snapshot at once.
   const [undoOffer, setUndoOffer] = useState<{
@@ -43,7 +45,7 @@ export const SquireBanners = memo(function SquireBanners(props: {
           environmentId={environmentId}
           card={{ id: undoOffer.cardId, squireId: entry.squire.id }}
           offer={undoOffer.offer}
-          prompt={squireUndoOffer(undoOffer.offer)}
+          prompt={squireUndoOffer(undoOffer.offer, m)}
           onClose={() => setUndoOffer(null)}
         />
       )}
@@ -83,7 +85,7 @@ function SquireHoldBanner(props: Parameters<typeof useSquireHoldUndo>[0]) {
         </ComposerBanner.Content>
         <ComposerBanner.Actions>
           <Button size="xs" variant="outline" disabled={hold.undoDisabled} onClick={hold.undo}>
-            Undo
+            <T>Undo</T>
           </Button>
         </ComposerBanner.Actions>
       </ComposerBanner.Row>

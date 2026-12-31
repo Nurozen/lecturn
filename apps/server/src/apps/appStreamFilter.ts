@@ -23,18 +23,21 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadStreamItem,
+  type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
   type Project,
   type ProjectId,
   type ProjectSnapshot,
   type ProviderInstallState,
   type ProviderInstanceConfig,
+  type ProviderOptionDescriptor,
   type RepositoryIdentity,
   type ServerConfig,
   type ServerConfigStreamEvent,
   type ServerLifecycleStreamEvent,
   type ServerProvider,
   type ServerProviderDelta,
+  type ServerProviderModel,
   type ServerProviderSkill,
   type ServerProviderUsageLimits,
   type ServerSettings,
@@ -58,6 +61,7 @@ import {
   outsideMessage,
   outsideProviderSession,
   outsideProviderThread,
+  outsideProviderTurn,
   outsideRows,
   outsideRun,
   outsideSubagent,
@@ -335,6 +339,8 @@ const filterThreadEvent = (
     case "provider-session.attached":
     case "provider-session.updated":
       return withPayload(event, outsideProviderSession(event.payload));
+    case "provider-turn.updated":
+      return withPayload(event, outsideProviderTurn(event.payload));
     case "thread.pull-request-link-updated":
       return withPayload(event, withPlainAddresses(event.payload));
     case "checkpoint-scope.created":
@@ -346,7 +352,6 @@ const filterThreadEvent = (
     case "run-attempt.updated":
     case "node.updated":
     case "provider-session.detached":
-    case "provider-turn.updated":
     case "runtime-request.updated":
     case "plan.updated":
     case "checkpoint.captured":
@@ -355,6 +360,9 @@ const filterThreadEvent = (
     case "context-transfer.created":
     case "context-transfer.updated":
       return event;
+    // What a workflow's run returned as data is for the workflow.
+    case "run.output-submitted":
+      return null;
     default:
       return withheldEvent(event);
   }
@@ -412,7 +420,10 @@ export const filterTimelineForSubject =
   (subject: string, ownEnvironmentId: EnvironmentId) =>
   <
     Row extends { readonly item: OrchestrationV2TurnItem },
-    Timeline extends { readonly items: ReadonlyArray<Row> },
+    Timeline extends {
+      readonly items: ReadonlyArray<Row>;
+      readonly subagents?: ReadonlyArray<OrchestrationV2Subagent> | undefined;
+    },
   >(
     timeline: Timeline & { readonly items: ReadonlyArray<Row> },
   ): Timeline =>
@@ -421,7 +432,14 @@ export const filterTimelineForSubject =
       : {
           ...timeline,
           items: outsideRows(timeline.items, (item) => outsideTurnItem(item, ownEnvironmentId)),
+          ...(timeline.subagents && { subagents: timeline.subagents.map(outsideSubagent) }),
         };
+
+/** For a turn's diff. The other repositories of a thread are folders elsewhere on the host. */
+export const filterTurnDiffForSubject =
+  (subject: string) =>
+  <Diff extends object>(diff: Diff): Diff =>
+    parseAppSubject(subject) === null ? diff : withoutFields(diff, ["repositories"]);
 
 /** For the HTTP shell snapshot, which has the subject but no apps services in reach. */
 export const filterShellSnapshotForSubject =
@@ -535,6 +553,24 @@ const filterSkill = (skill: ServerProviderSkill): ServerProviderSkill => {
   return { ...skill, path: `${WITHHELD}${plugins}${opaque(skill.path).slice(0, 12)}` };
 };
 
+/** Which option is an agent's own mode matters to the server alone. */
+const filterDescriptors = (descriptors: ReadonlyArray<ProviderOptionDescriptor>) =>
+  descriptors.map(({ agentMode: _, ...descriptor }) => descriptor);
+
+const filterModels = (models: ReadonlyArray<ServerProviderModel>) =>
+  models.map((model) => {
+    const descriptors = model.capabilities?.optionDescriptors;
+    return descriptors?.some(({ agentMode }) => agentMode)
+      ? {
+          ...model,
+          capabilities: {
+            ...model.capabilities,
+            optionDescriptors: filterDescriptors(descriptors),
+          },
+        }
+      : model;
+  });
+
 /** What the page says about a provider; the host's own message can quote its folders. */
 const providerMessage = ({ installed, auth, status }: ServerProviderDelta): string | undefined => {
   // The page names a provider that is not installed and says how to go on.
@@ -576,6 +612,7 @@ const filterProvider = <Provider extends ServerProviderDelta>(whole: Provider): 
     continuation,
     discovery,
     message,
+    models,
     skills,
     workspaceSnapshots,
     usageLimits,
@@ -586,11 +623,16 @@ const filterProvider = <Provider extends ServerProviderDelta>(whole: Provider): 
   const shown: ServerProviderDelta = {
     ...provider,
     auth: filterProviderAuth(whole),
+    ...(models && { models: filterModels(models) }),
     ...(skills && { skills: skills.map(filterSkill) }),
     ...(workspaceSnapshots && {
       workspaceSnapshots: workspaceSnapshots.map((snapshot) => ({
         ...snapshot,
         skills: snapshot.skills.map(filterSkill),
+        ...(snapshot.optionDescriptors && {
+          optionDescriptors: filterDescriptors(snapshot.optionDescriptors),
+        }),
+        ...(snapshot.models && { models: filterModels(snapshot.models) }),
       })),
     }),
     ...(shownMessage && { message: shownMessage }),
@@ -672,18 +714,35 @@ export const filterProviderInstallForSubject =
       ? state
       : { ...Struct.omit(state, ["executablePath"]), message: null };
 
-/** The folder the server is installed in is for the command that updates it by hand. */
+/** For the owner's sessions alone: issues, linking environments, feedback and the server itself. */
+const OWNER_CAPABILITIES = [
+  "accessTokenRenewal",
+  "agentFeedback",
+  "issueLinkedThreads",
+  "issueTrackerAccounts",
+  "issues",
+  "linkClientPairing",
+  "linkPairingForLink",
+  "linkThreadStream",
+  "peerLinkPairingCodes",
+  "previewTunnelSetting",
+  "serverInstallation",
+  "serverUpdateStaging",
+] as const;
+
 const filterEnvironment = (
   environment: ServerConfig["environment"],
 ): ServerConfig["environment"] => ({
   ...environment,
-  capabilities: Struct.omit(environment.capabilities, ["serverInstallation"]),
+  capabilities: Struct.omit(environment.capabilities, OWNER_CAPABILITIES),
 });
 
-/** The palettes the page can be drawn in. A theme's CSS restyles Lecturn's own pages only. */
-const withoutThemeCss = <Theme extends { readonly css?: string | undefined }>(
+/** The palettes the page can be drawn in. A theme's CSS and image are for Lecturn's own pages. */
+const withoutThemeCss = <
+  Theme extends { readonly background?: string | undefined; readonly css?: string | undefined },
+>(
   themes: ReadonlyArray<Theme>,
-) => themes.map((theme) => Struct.omit(theme, ["css"]) as Theme);
+) => themes.map((theme) => Struct.omit(theme, ["background", "css"]) as Theme);
 
 /** The host's folders and addresses stay on the host; an embed knows its project's own folder. */
 const filterServerConfig = (app: AppSubject, config: ServerConfig): ServerConfig => {

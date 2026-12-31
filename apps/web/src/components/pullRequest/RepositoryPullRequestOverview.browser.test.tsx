@@ -41,6 +41,6 @@ it.each([
       threadRef={{ environmentId, threadId: ThreadId.make("thread") }}
     />,
   );
-  await screen.getByText("Pull requests across 1 repositories").click();
+  await screen.getByText("Pull requests across 1 repository").click();
   await expect.element(screen.getByText(label, { exact: true })).toBeInTheDocument();
 });

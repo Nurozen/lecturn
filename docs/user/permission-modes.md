@@ -46,6 +46,15 @@ repository's hooks in every mode, and so does the automatic pull of a project. A
 Git for itself starts no hooks for anyone: checkpoints, diffs, review guides, commit message drafts,
 the background check of the remote and storage cleanup.
 
+With Lecturn's own tools, an agent can open, change, review, answer and merge pull requests, run CI
+again, and create, answer and close issues only if its thread is in **Full access** and not in Plan
+mode. Otherwise it uses your host's command line, such as `gh`, and the approvals above apply. The
+agent can read pull requests, CI logs and issues in every mode. Lecturn's other own tools run
+without a question on Claude and OpenCode 2. On Antigravity, the ones that only read run
+without a question in **Auto-accept edits** and **Auto**. The ones that change something, such as
+starting or deleting a thread, and the ones that run a web page ask you first in **Auto-accept
+edits**. In **Auto**, Antigravity's own review decides, and what it does not approve comes to you.
+
 Approve or reject requests in the conversation to let the agent continue. Permission modes do
 not prevent the agent from asking questions about the task. Subagent approval requests appear in
 the parent conversation with the subagent's name, so you can respond without switching threads.
@@ -53,15 +62,19 @@ the parent conversation with the subagent's name, so you can respond without swi
 ## Provider differences
 
 Providers enforce permissions differently. Some read-only actions can proceed in **Supervised**.
-**Auto** uses automatic review on Codex, Claude, Cursor, Grok, and fx; providers without an equivalent,
-including OpenCode, GitHub Copilot, and Antigravity, fall back to asking. On Grok, commands its review
-blocks come to you for approval. On fx, prompts it still sends also come to you.
+**Auto** uses automatic review on Codex, Claude, Cursor, Grok, Antigravity, and fx; providers without
+an equivalent, including OpenCode and GitHub Copilot, fall back to asking. On Grok and Antigravity, actions their review
+does not approve come to you for approval. On fx, prompts it still sends also come to you.
+
+Antigravity offers **Auto** only when your Antigravity sign-in provides its Auto mode; some accounts,
+including some personal Google accounts, do not. Without it, an Antigravity thread already set to
+**Auto** runs in **Supervised**.
 
 Muse Code offers only **Supervised** and **Full access**. A Muse thread already set to another mode
 runs in **Supervised**.
 
-Lecturn offers no **Auto-accept edits** or **Full access** for fx. An fx thread already set to either runs in
-**Supervised**.
+Lecturn offers no **Auto-accept edits** for fx, and **Full access** only with fx 0.0.14 or later. An fx
+thread set to a mode its fx lacks runs in **Supervised**.
 
 Grok offers no **Auto-accept edits**. A Grok thread already set to it runs in **Supervised**. Grok
 file-change approvals offer **Allow all edits this session**. Its command approvals have no
@@ -69,6 +82,10 @@ session-wide choice, because Grok would remember that command for the whole proj
 
 ACP Registry agents run their own tools in their own mode; Lecturn answers their approval requests
 by the permission mode. See [ACP Registry permissions](./providers-acp.md#permissions-and-terminals).
+
+In **Full access**, commands that Codex's dangerous-command check would ask about run without
+asking. Codex still asks before network access its managed network settings don't allow, unless
+you already allowed commands for the session.
 
 Claude can still ask in **Full access** when its settings disable bypass permissions or require
 approval for an action. Dangerous-removal safety checks in bypass mode reject the command with

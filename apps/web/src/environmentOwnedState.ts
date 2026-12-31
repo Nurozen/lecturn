@@ -47,10 +47,6 @@ export function clearEnvironmentOwnedState(environmentId: EnvironmentId): void {
       projectOrder:
         projectOrder.length === state.projectOrder.length ? state.projectOrder : projectOrder,
       threadLastVisitedAtById: withoutEnvironment(state.threadLastVisitedAtById, environmentId),
-      threadChangedFilesExpandedById: withoutEnvironment(
-        state.threadChangedFilesExpandedById,
-        environmentId,
-      ),
     };
   });
   sweep(useTerminalUiStateStore, (state) => ({

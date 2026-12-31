@@ -37,6 +37,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
+import { layerRuntimeNeeds } from "../orchestration-v2/ProviderTurnStartService.testkit.ts";
 
 const driver = ProviderDriverKind.make("codex");
 const instanceId = ProviderInstanceId.make("codex");
@@ -73,6 +74,7 @@ const TestLayer = Layer.mergeAll(
   Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(Layer.mock(CheckpointStore.CheckpointStore)({})),
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-squire-marker-" })),
+  Layer.provide(layerRuntimeNeeds),
   Layer.provideMerge(ServerSettings.layerTest()),
   Layer.provide(
     Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {

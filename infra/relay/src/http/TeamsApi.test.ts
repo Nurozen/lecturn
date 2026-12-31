@@ -212,6 +212,8 @@ function run(
               getForUser: () => Effect.succeed(null),
               revokeForUser: () => Effect.succeed(false),
               findActiveManagedForEnvironment: () => Effect.succeed([]),
+              updateLiveActivityPreference: () =>
+                Effect.die("unexpected Live Activity preference update"),
               setHoldWebhooksWhileOffline: () => Effect.void,
             }),
             Layer.succeed(TeamStore, f.store),

@@ -1,3 +1,4 @@
+import { isHiddenInProjectsMode } from "@lecturn/client-runtime/state/app-projects";
 import { sourceControlClients } from "@lecturn/client-runtime/source-control-clients";
 import {
   resolveProjectGitTargets,
@@ -27,6 +28,7 @@ export interface AssignableProject {
     | null
     | undefined;
   readonly stave?: OrchestrationProjectShell["stave"];
+  readonly appBinding?: OrchestrationProjectShell["appBinding"];
 }
 
 export type PullRequestHostAvailability = ReadonlyMap<
@@ -145,6 +147,7 @@ export function assignProjectsToEnvironments(
   environmentIds: ReadonlyArray<EnvironmentId>,
   preferredEnvironmentId?: EnvironmentId | null,
   hostAvailability?: PullRequestHostAvailability,
+  unreachableEnvironmentIds: ReadonlySet<EnvironmentId> = new Set(),
 ): Map<EnvironmentId, ProjectId[]> {
   const rank = new Map(environmentIds.map((id, index) => [id, index] as const));
   const owner = new Map<string, AssignableProject>();
@@ -166,6 +169,8 @@ export function assignProjectsToEnvironments(
         )
       : isUnconfigured(project.repositoryIdentity, availability.projectHosts.get(project.id)?.host);
   };
+  const cost = (project: AssignableProject) =>
+    (unreachableEnvironmentIds.has(project.environmentId) ? 2 : 0) + (unreadable(project) ? 1 : 0);
   for (const project of projects) {
     const key = repositoryKey(project);
     if (!key) continue;
@@ -176,10 +181,10 @@ export function assignProjectsToEnvironments(
       owner.set(key, project);
       continue;
     }
-    const currentUnreadable = unreadable(current);
-    const candidateUnreadable = unreadable(project);
-    if (currentUnreadable !== candidateUnreadable) {
-      if (currentUnreadable) owner.set(key, project);
+    const currentCost = cost(current);
+    const candidateCost = cost(project);
+    if (currentCost !== candidateCost) {
+      if (candidateCost < currentCost) owner.set(key, project);
       continue;
     }
     if (current.environmentId === preferredEnvironmentId) continue;
@@ -263,12 +268,14 @@ export function pullRequestProjectQueries(
   projects: ReadonlyArray<AssignableProject>,
   environmentIds: ReadonlyArray<EnvironmentId>,
   hostAvailability?: PullRequestHostAvailability,
+  unreachableEnvironmentIds?: ReadonlySet<EnvironmentId>,
 ): ReadonlyArray<PullRequestProjectQuery> {
   const assignment = assignProjectsToEnvironments(
     projects,
     environmentIds,
     environmentIds[0],
     hostAvailability,
+    unreachableEnvironmentIds,
   );
   const totals = new Map<EnvironmentId, number>();
   for (const project of projects)
@@ -325,6 +332,7 @@ export function resolvePickableEnvironments(
     if (environment.environmentId === current.environmentId) return [];
     const copy = projects.find(
       (project) =>
+        !isHiddenInProjectsMode(project) &&
         project.environmentId === environment.environmentId &&
         (current.repository
           ? projectPullRequestRepository(project, {

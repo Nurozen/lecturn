@@ -1,3 +1,4 @@
+import { T } from "gt-react";
 import { useConnectSignIn } from "./useConnectSignIn";
 
 /**
@@ -14,7 +15,7 @@ export default function SidebarSignInAgainButton({ accountId }: { readonly accou
         className="shrink-0 cursor-pointer rounded px-1 text-2xs font-medium text-warning hover:bg-sidebar-row-hover"
         onClick={() => signInAgainAs(accountId)}
       >
-        Sign in again
+        <T>Sign in again</T>
       </button>
       {authPrompt}
     </>

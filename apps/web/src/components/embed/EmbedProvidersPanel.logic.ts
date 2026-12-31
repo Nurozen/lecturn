@@ -1,3 +1,5 @@
+import { msg } from "gt-react";
+import type { MessageResolver } from "~/i18n/messages";
 import { resolveProviderInstanceDisplayName } from "@lecturn/client-runtime/state/provider-instance-display";
 import type {
   ModelSelection,
@@ -56,12 +58,12 @@ function pointsAtProviderSetup(status: ServerProvider): boolean {
   );
 }
 
-function embedProviderStatusMessage(status: ServerProvider): string {
-  if (!pointsAtProviderSetup(status)) return getProviderStatusMessage(status);
+function embedProviderStatusMessage(status: ServerProvider, resolve: MessageResolver): string {
+  if (!pointsAtProviderSetup(status)) return getProviderStatusMessage(status, resolve);
   const name = resolveProviderInstanceDisplayName(status);
   return status.installed
-    ? "Sign in via the CLI to authenticate again."
-    : `Install ${name} on this computer, then check again.`;
+    ? resolve(msg("Sign in via the CLI to authenticate again."))
+    : resolve(msg("Install {name} on this computer, then check again.", { name }));
 }
 
 function rowState(status: ServerProvider): EmbedProviderState {
@@ -74,6 +76,7 @@ function rowState(status: ServerProvider): EmbedProviderState {
 /** Status only: install and sign-in stay with the provider's own CLI. */
 export function deriveEmbedProviderRows(
   providers: ReadonlyArray<ServerProvider>,
+  resolve: MessageResolver,
 ): ReadonlyArray<EmbedProviderRow> {
   return providers
     .filter((status) => status.enabled && status.status !== "disabled")
@@ -86,10 +89,10 @@ export function deriveEmbedProviderRows(
         name: resolveProviderInstanceDisplayName(status),
         version: status.version,
         state,
-        detail: settled ? null : embedProviderStatusMessage(status),
+        detail: settled ? null : embedProviderStatusMessage(status, resolve),
         account:
           state === "ready" && status.auth.status === "authenticated"
-            ? (status.auth.label ?? "Signed in")
+            ? (status.auth.label ?? resolve(msg("Signed in")))
             : null,
       };
     });

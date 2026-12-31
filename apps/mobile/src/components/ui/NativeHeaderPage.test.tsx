@@ -50,7 +50,7 @@ vi.mock("./WorkspaceAppBar.android", () => ({
   useHasWorkspaceAppBar: () => false,
   WorkspaceAppBar: () => <p>workspace bar</p>,
 }));
-vi.mock("./Menu", () => ({ Menu: (props: { readonly children?: ReactNode }) => props.children }));
+vi.mock("./AndroidAnchoredMenu.android", () => ({ AndroidAnchoredMenu: () => null }));
 vi.mock("./ScreenHeaderButton.android", () => ({ ScreenHeaderButton: () => null }));
 vi.mock("./SearchField", () => ({ SearchField: () => null }));
 vi.mock("./Button", () => ({ Button: () => null }));

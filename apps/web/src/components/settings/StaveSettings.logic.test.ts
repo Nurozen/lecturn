@@ -1,3 +1,4 @@
+import { m } from "~/i18n/messages";
 import type { StaveStatus } from "@lecturn/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -24,20 +25,20 @@ function makeStatus(overrides: Partial<StaveStatus> = {}): StaveStatus {
 
 describe("summarizeStaveStatus", () => {
   it("reports a check in progress before any data arrives", () => {
-    expect(summarizeStaveStatus({ status: null, error: null, isPending: true })).toEqual({
+    expect(summarizeStaveStatus({ status: null, error: null, isPending: true }, m)).toEqual({
       text: "Checking…",
       detail: null,
       detailIsPath: false,
       needsSetup: false,
     });
-    expect(summarizeStaveStatus({ status: null, error: null, isPending: false }).text).toBe(
+    expect(summarizeStaveStatus({ status: null, error: null, isPending: false }, m).text).toBe(
       "Checking…",
     );
   });
 
   it("surfaces a query failure without data as a detail line", () => {
     expect(
-      summarizeStaveStatus({ status: null, error: "connection lost", isPending: false }),
+      summarizeStaveStatus({ status: null, error: "connection lost", isPending: false }, m),
     ).toEqual({
       text: "Status unavailable",
       detail: "connection lost",
@@ -47,7 +48,9 @@ describe("summarizeStaveStatus", () => {
   });
 
   it("formats a runnable binary with its version, source, and path", () => {
-    expect(summarizeStaveStatus({ status: makeStatus(), error: null, isPending: false })).toEqual({
+    expect(
+      summarizeStaveStatus({ status: makeStatus(), error: null, isPending: false }, m),
+    ).toEqual({
       text: "stave 0.4.1 (on PATH)",
       detail: "/usr/local/bin/stave",
       detailIsPath: true,
@@ -59,17 +62,17 @@ describe("summarizeStaveStatus", () => {
     const status = makeStatus({
       runnable: { path: "/opt/stave", source: "settings", version: null, commit: null },
     });
-    expect(summarizeStaveStatus({ status, error: null, isPending: false }).text).toBe(
+    expect(summarizeStaveStatus({ status, error: null, isPending: false }, m).text).toBe(
       "stave unknown version (from settings)",
     );
   });
 
   it("labels every binary source", () => {
-    expect(formatStaveBinarySource("settings")).toBe("from settings");
-    expect(formatStaveBinarySource("env")).toBe("from LECTURN_STAVE_PATH");
-    expect(formatStaveBinarySource("bootstrap")).toBe("from the desktop bundle");
-    expect(formatStaveBinarySource("bundled")).toBe("bundled");
-    expect(formatStaveBinarySource("path")).toBe("on PATH");
+    expect(formatStaveBinarySource("settings", m)).toBe("from settings");
+    expect(formatStaveBinarySource("env", m)).toBe("from LECTURN_STAVE_PATH");
+    expect(formatStaveBinarySource("bootstrap", m)).toBe("from the desktop bundle");
+    expect(formatStaveBinarySource("bundled", m)).toBe("bundled");
+    expect(formatStaveBinarySource("path", m)).toBe("on PATH");
   });
 
   it("reports a missing binary with the lookup error", () => {
@@ -77,7 +80,7 @@ describe("summarizeStaveStatus", () => {
       runnable: null,
       runnableError: { code: "binary_missing", message: "no stave on PATH" },
     });
-    expect(summarizeStaveStatus({ status, error: null, isPending: false })).toEqual({
+    expect(summarizeStaveStatus({ status, error: null, isPending: false }, m)).toEqual({
       text: "Stave binary not found",
       detail: "no stave on PATH",
       detailIsPath: false,
@@ -86,11 +89,14 @@ describe("summarizeStaveStatus", () => {
   });
 
   it("offers setup when the config file is missing, with or without a binary", () => {
-    const withBinary = summarizeStaveStatus({
-      status: makeStatus({ configExists: false }),
-      error: null,
-      isPending: false,
-    });
+    const withBinary = summarizeStaveStatus(
+      {
+        status: makeStatus({ configExists: false }),
+        error: null,
+        isPending: false,
+      },
+      m,
+    );
     expect(withBinary).toEqual({
       text: "Stave is not set up on this machine",
       detail: "/usr/local/bin/stave",
@@ -98,11 +104,14 @@ describe("summarizeStaveStatus", () => {
       needsSetup: true,
     });
 
-    const withoutBinary = summarizeStaveStatus({
-      status: makeStatus({ configExists: false, runnable: null, runnableError: null }),
-      error: null,
-      isPending: false,
-    });
+    const withoutBinary = summarizeStaveStatus(
+      {
+        status: makeStatus({ configExists: false, runnable: null, runnableError: null }),
+        error: null,
+        isPending: false,
+      },
+      m,
+    );
     expect(withoutBinary).toEqual({
       text: "Stave is not set up on this machine",
       detail: null,
@@ -113,7 +122,7 @@ describe("summarizeStaveStatus", () => {
 
   it("prefers a refresh error over the binary path when stale data is still shown", () => {
     expect(
-      summarizeStaveStatus({ status: makeStatus(), error: "timed out", isPending: false }),
+      summarizeStaveStatus({ status: makeStatus(), error: "timed out", isPending: false }, m),
     ).toMatchObject({ text: "stave 0.4.1 (on PATH)", detail: "timed out", detailIsPath: false });
   });
 });

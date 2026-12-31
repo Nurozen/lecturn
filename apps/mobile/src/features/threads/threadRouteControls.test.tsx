@@ -3,12 +3,15 @@ import { SquireId } from "@lecturn/contracts";
 import * as AssistantCitations from "@lecturn/shared/assistantCitations";
 import * as ComposerContextReferences from "@lecturn/shared/composerContextReferences";
 import * as PromptLinks from "@lecturn/shared/promptLinks";
+import * as Gt from "gt-react-native";
 import * as React from "react";
 import * as ReactCompilerRuntime from "react/compiler-runtime";
 import * as ReactJsxRuntime from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeAll, describe, expect, it } from "vite-plus/test";
 
+import { m } from "../../i18n/messages";
+import * as Messages from "../../i18n/messages";
 import * as Cn from "../../lib/cn";
 import { loadCompiledMobileModule } from "../../lib/reactCompilerModule.test-support";
 import * as WideMarkdownBlocks from "../../lib/wideMarkdownBlocks";
@@ -42,6 +45,10 @@ const EVERY_CONTROL: Record<ThreadRouteControl, true> = {
   "squire-tracking": true,
   fork: true,
   "fork-from-response": true,
+  cite: true,
+  goal: true,
+  "mcp-sign-in": true,
+  feedback: true,
   "edit-pending-message": true,
   git: true,
   "merge-back": true,
@@ -55,6 +62,8 @@ const EVERY_CONTROL: Record<ThreadRouteControl, true> = {
   "usage-limits": true,
   contextual: true,
   "queued-runs": true,
+  "dismiss-question": true,
+  "issue-links": true,
   agents: true,
   previews: true,
   "artifact-templates": true,
@@ -118,10 +127,10 @@ describe("thread route controls resolver", () => {
       tracking: [{ kind: "track" as const, squireId: "docs", label: "Track with docs" }],
     };
     expect(
-      threadRouteHeaderActions({ ...input, controls: homeControls, homeSquireId: "release" }),
+      threadRouteHeaderActions({ ...input, controls: homeControls, homeSquireId: "release" }, m),
     ).toEqual([{ kind: "squire-details", label: "Squire details", squireId: "release" }]);
     expect(
-      threadRouteHeaderActions({ ...input, controls: ordinaryControls }).map(
+      threadRouteHeaderActions({ ...input, controls: ordinaryControls }, m).map(
         (action) => action.label,
       ),
     ).toEqual(["Decisions", "Fork thread", "Track with docs"]);
@@ -150,10 +159,23 @@ function CopyTextButton(props: { readonly accessibilityLabel: string }) {
   pressed.push(props.accessibilityLabel);
   return null;
 }
-/** The `planSaveEnabled` each rendered work log received. */
-let planSaves: Array<boolean | undefined> = [];
-function ThreadWorkLog(props: { readonly planSaveEnabled?: boolean }) {
-  planSaves.push(props.planSaveEnabled);
+/** The switches each rendered work log received. */
+let workLogs: Array<{
+  readonly planSaveEnabled: boolean | undefined;
+  readonly mcpSignInEnabled: boolean | undefined;
+}> = [];
+function ThreadWorkLog(props: {
+  readonly planSaveEnabled?: boolean;
+  readonly mcpSignInEnabled?: boolean;
+}) {
+  workLogs.push({
+    planSaveEnabled: props.planSaveEnabled,
+    mcpSignInEnabled: props.mcpSignInEnabled,
+  });
+  return null;
+}
+function FeedbackRequestCard() {
+  pressed.push("Send feedback");
   return null;
 }
 
@@ -167,6 +189,8 @@ const stubs: Record<string, unknown> = {
   react: React,
   "react/jsx-runtime": ReactJsxRuntime,
   "react/compiler-runtime": ReactCompilerRuntime,
+  "gt-react-native": Gt,
+  "../../i18n/messages": Messages,
   "react-native": {
     Platform: { OS: "ios", select: (options: { ios?: unknown }) => options.ios },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
@@ -196,11 +220,13 @@ const stubs: Record<string, unknown> = {
   "./userMessageIntentBadge": UserMessageIntentBadge,
   "./CopyTextButton": { CopyTextButton },
   "./thread-work-log": { ThreadWorkLog },
+  "./FeedbackRequestCard": { FeedbackRequestCard },
   "./pending-thread-feed": { isCompactionCommandFeedEntry: () => false },
   "../../lib/threadActivity": {
     isContextCompactionActivityGroup: () => false,
     isContextHandoffActivityGroup: () => false,
     isSecretRequestActivityGroup: () => false,
+    isFeedbackRequestActivityGroup: (entry: { readonly id: string }) => entry.id === "feedback",
     isLinkRequestActivityGroup: () => false,
   },
   "./ThreadMarkdownImage": { MarkdownImageAvailableWidthContext: Nothing },
@@ -269,6 +295,7 @@ function interactiveLabels(resolved: typeof homeControls): ReadonlyArray<string>
   pressed = [];
   const props = {
     environmentId: "environment-1",
+    formatMessageTime: () => "9:41",
     threadId: "thread-1",
     threadTitle: "Release",
     dispatchingMessageId: null,
@@ -280,6 +307,7 @@ function interactiveLabels(resolved: typeof homeControls): ReadonlyArray<string>
     failedRunIds: new Set(),
     runlessForkPoints: new Map(),
     unsettledTurnId: null,
+    expandedWorkRows: {},
     userMessageGrouping: { continuesSteer: false, groupedWithNext: false },
     replyActionSize: { button: 32, icon: 13 },
     workflowOpening: null,
@@ -288,6 +316,7 @@ function interactiveLabels(resolved: typeof homeControls): ReadonlyArray<string>
     userBubbleMaxWidth: 320,
     markdownContentWidth: 320,
     reviewCommentBubbleWidth: 320,
+    m: Messages.m,
   };
   renderToStaticMarkup(
     <>
@@ -313,9 +342,11 @@ describe("thread mode label", () => {
     );
     const normal = threadWithDraftSettings(makeThreadShellFixture(), draft);
     expect(plan).toMatchObject({ interactionMode: "plan", runtimeMode: "approval-required" });
-    expect(threadModeLabels(plan)).toEqual(["Plan mode"]);
-    expect(threadModeLabels(normal)).toEqual([]);
-    expect([...threadModeLabels(plan), ...threadModeLabels(normal)]).not.toContain("Chat mode");
+    expect(threadModeLabels(plan, m)).toEqual(["Plan mode"]);
+    expect(threadModeLabels(normal, m)).toEqual([]);
+    expect([...threadModeLabels(plan, m), ...threadModeLabels(normal, m)]).not.toContain(
+      "Chat mode",
+    );
   });
 });
 
@@ -347,9 +378,9 @@ describe("proposed plan controls", () => {
     activities: [{ projectedItem: { item: { type: "proposed_plan", markdown: "# Plan" } } }],
   };
 
-  /** The work log's plan save switch as ThreadDetailScreen wires it from the resolved controls. */
-  function planSaveEnabled(resolved: typeof homeControls) {
-    planSaves = [];
+  /** The work log's switches as ThreadDetailScreen wires them from the resolved controls. */
+  function workLogSwitches(resolved: typeof homeControls) {
+    workLogs = [];
     renderToStaticMarkup(
       <>
         {renderFeedEntry(
@@ -358,19 +389,55 @@ describe("proposed plan controls", () => {
             environmentId: "environment-1",
             threadId: "thread-1",
             planSaveEnabled: allowsThreadRouteControl(resolved, "files"),
+            mcpSignInEnabled: allowsThreadRouteControl(resolved, "mcp-sign-in"),
             workRowSizing: { textSizeKey: "default" },
           },
         )}
       </>,
     );
-    return planSaves;
+    return workLogs;
   }
 
-  it("hides Save to workspace on a home thread", () => {
-    expect(planSaveEnabled(homeControls)).toEqual([false]);
+  it("hides Save to workspace and MCP sign-in on a home thread", () => {
+    expect(workLogSwitches(homeControls)).toEqual([
+      { planSaveEnabled: false, mcpSignInEnabled: false },
+    ]);
   });
 
-  it("keeps Save to workspace on an ordinary thread", () => {
-    expect(planSaveEnabled(ordinaryControls)).toEqual([true]);
+  it("keeps both on an ordinary thread", () => {
+    expect(workLogSwitches(ordinaryControls)).toEqual([
+      { planSaveEnabled: true, mcpSignInEnabled: true },
+    ]);
+  });
+});
+
+describe("feedback request", () => {
+  const feedbackLabels = (resolved: typeof homeControls) => {
+    pressed = [];
+    renderToStaticMarkup(
+      <>
+        {renderFeedEntry(
+          {
+            item: {
+              type: "activity-group",
+              id: "feedback",
+              activities: [{ projectedItem: { item: { type: "feedback_request" } } }],
+            },
+            index: 0,
+          },
+          {
+            environmentId: "environment-1",
+            threadId: "thread-1",
+            feedbackEnabled: allowsThreadRouteControl(resolved, "feedback"),
+          },
+        )}
+      </>,
+    );
+    return pressed;
+  };
+
+  it("is left out of a home thread and shown on an ordinary one", () => {
+    expect(feedbackLabels(homeControls)).toEqual([]);
+    expect(feedbackLabels(ordinaryControls)).toEqual(["Send feedback"]);
   });
 });

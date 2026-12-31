@@ -13,9 +13,15 @@ import {
 // Separate keys: a stale window saving ordinary preferences must not restore either grant.
 const AUDIO_KEY = "lecturn:voice-audio-grant:v1";
 const CLEANUP_KEY = "lecturn:voice-cleanup-grant:v1";
+// "device" is Apple Speech in the macOS desktop app. Audio stays on this device, so it stays out of the shared contract.
+const AudioDestination = Schema.Union([
+  VoiceTranscriptionDestination,
+  Schema.Struct({ kind: Schema.Literal("device") }),
+]);
+export type AudioDestination = typeof AudioDestination.Type;
 const Grant = Schema.Struct({
   id: Schema.String,
-  destination: VoiceTranscriptionDestination,
+  destination: AudioDestination,
   // Lecturn: the Connect account that owned the environment when the grant was given.
   accountId: Schema.optional(Schema.NullOr(Schema.String)),
 });
@@ -68,7 +74,7 @@ function replaceChoice(choice: AudioChoice, previous = readChoice()) {
 }
 
 export function chooseAudioDestination(
-  destination: VoiceTranscriptionDestination | null,
+  destination: AudioDestination | null,
   accountId: string | null = null,
 ) {
   replaceChoice(destination ? { id: randomUUID(), destination, accountId } : "off");
@@ -115,7 +121,9 @@ export function bindAudioGrant(
       try {
         return (
           sameGrant(current(), bound) &&
-          ownerOf(bound.destination.environmentId) === (bound.accountId ?? null)
+          // Apple Speech sends to no environment, so no account owns its destination.
+          (bound.destination.kind === "device" ||
+            ownerOf(bound.destination.environmentId) === (bound.accountId ?? null))
         );
       } catch {
         return false;

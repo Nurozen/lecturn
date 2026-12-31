@@ -1,3 +1,4 @@
+import { T, useGT } from "gt-react";
 import { CreditCardIcon, Link2Icon } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
@@ -44,6 +45,7 @@ export function BillingSettingsDialog({
   onConnections?: () => void;
   initialTab?: "billing" | "teams";
 }) {
+  const gt = useGT();
   const navigate = useNavigate();
   const [tab, setTab] = useState<"billing" | "teams">(initialTab);
   return (
@@ -53,14 +55,18 @@ export function BillingSettingsDialog({
         className="h-[min(760px,85dvh)] max-w-4xl overflow-hidden"
         bottomStickOnMobile={false}
       >
-        <DialogTitle className="sr-only">Account settings</DialogTitle>
+        <DialogTitle className="sr-only">
+          <T>Account settings</T>
+        </DialogTitle>
         <DialogDescription className="sr-only">
-          Manage your Lecturn Connect subscription and payment settings.
+          <T>Manage your Lecturn Connect subscription and payment settings.</T>
         </DialogDescription>
         <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
           <aside className="lecturn-celestial-sidebar shrink-0 border-b bg-sidebar/70 p-4 sm:w-52 sm:border-e sm:border-b-0 sm:p-5">
-            <p className="mb-4 pe-8 text-lg font-semibold">Account settings</p>
-            <nav aria-label="Account settings" className="flex gap-2 sm:flex-col">
+            <p className="mb-4 pe-8 text-lg font-semibold">
+              <T>Account settings</T>
+            </p>
+            <nav aria-label={gt("Account settings")} className="flex gap-2 sm:flex-col">
               <button
                 type="button"
                 onClick={() => setTab("billing")}
@@ -68,7 +74,7 @@ export function BillingSettingsDialog({
                 className="flex items-center gap-2 rounded-lg border border-primary/25 bg-primary/10 px-3 py-2 text-sm font-medium"
               >
                 <CreditCardIcon className="size-4" />
-                Billing
+                <T>Billing</T>
               </button>
               <button
                 type="button"
@@ -76,7 +82,7 @@ export function BillingSettingsDialog({
                 onClick={() => setTab("teams")}
                 className="rounded-lg px-3 py-2 text-left text-sm hover:bg-muted"
               >
-                Teams
+                <T>Teams</T>
               </button>
               <button
                 type="button"
@@ -91,11 +97,11 @@ export function BillingSettingsDialog({
                 }}
               >
                 <Link2Icon className="size-4" />
-                Connections
+                <T>Connections</T>
               </button>
             </nav>
             <p className="mt-8 hidden text-xs leading-relaxed text-muted-foreground sm:block">
-              Your workspace stays yours. Connect brings it with you.
+              <T>Your workspace stays yours. Connect brings it with you.</T>
             </p>
           </aside>
           <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain sm:pt-3">
@@ -115,7 +121,9 @@ export function BillingSettingsMenuItem({ labelClassName }: { readonly labelClas
       <SidebarMenuItem>
         <SidebarMenuButton onClick={() => setOpen(true)}>
           <CreditCardIcon />
-          <span className={labelClassName}>Billing</span>
+          <span className={labelClassName}>
+            <T>Billing</T>
+          </span>
         </SidebarMenuButton>
       </SidebarMenuItem>
       <BillingSettingsDialog open={open} onOpenChange={setOpen} />

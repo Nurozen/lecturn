@@ -1,4 +1,4 @@
-import { parseAppsSidebarSearch } from "@lecturn/shared/appLinks";
+import { parseAppsSidebarSearch } from "@lecturn/shared/connectedAppLinks";
 import { useLocation } from "@tanstack/react-router";
 import { useEffect } from "react";
 

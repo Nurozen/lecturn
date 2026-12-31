@@ -255,6 +255,7 @@ const FILTERS: Readonly<Record<string, (value: any) => unknown>> = {
   "orchestration.getThreadProjection": projection,
   "orchestration.launchThread": (r) => ({ ...r, projection: projection(r.projection) }),
   "orchestration.getTurnItem": Filter.filterTurnItemForSubject(embed, own),
+  "orchestration.getTurnDiff": Filter.filterTurnDiffForSubject(embed),
   "assets.createUrl": Filter.filterAssetForSubject(embed),
   "contextual.status": Filter.filterContextualStatusForSubject(embed),
   "server.getConfig": Filter.filterServerConfigForSubject(embed),
@@ -342,8 +343,8 @@ it.effect("sends outside readers the declared fields and no others", () =>
         item && Struct.omit(item, ["projection", "event"]),
       ]),
       filled(OrchestrationV2TurnItem, "item").map((item) => GuestView.guestTurnItem(item, own)),
-      filled(OrchestrationV2ThreadHistoryPage, "history").map(({ items, ...page }) => [
-        page,
+      filled(OrchestrationV2ThreadHistoryPage, "history").map(({ items, subagents, ...page }) => [
+        { ...page, subagents: subagents.map(GuestView.guestSubagent) },
         items.map((row: any) => ({ ...row, item: GuestView.guestTurnItem(row.item, own) })),
       ]),
     ].map((value) => ["guest", value] as const);

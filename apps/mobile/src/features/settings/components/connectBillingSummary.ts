@@ -1,6 +1,12 @@
+import { msg } from "gt-react-native";
+import type { MessageResolver } from "../../../i18n/messages";
 import type { RelayBillingStatus } from "@lecturn/contracts";
 
-export function connectBillingSummary(status: RelayBillingStatus, now = Date.now()) {
+export function connectBillingSummary(
+  status: RelayBillingStatus,
+  resolve: MessageResolver,
+  now = Date.now(),
+) {
   const expiry = status.accessUntil ? Date.parse(status.accessUntil) : NaN;
   const expired = Number.isFinite(expiry) && expiry <= now;
   const unavailable = status.state === "unavailable" || status.accessReason === "unavailable";
@@ -11,35 +17,53 @@ export function connectBillingSummary(status: RelayBillingStatus, now = Date.now
     status.state !== "disabled" &&
     status.accessReason !== "suspended";
   const label = unavailable
-    ? "Connect status unavailable"
+    ? resolve(msg("Connect status unavailable"))
     : status.accessReason === "suspended"
-      ? "Connect access suspended"
+      ? resolve(msg("Connect access suspended"))
       : status.state === "disabled"
-        ? "Connect status is not enabled"
+        ? resolve(msg("Connect status is not enabled"))
         : active
           ? status.accessReason === "grant"
-            ? "Complimentary Connect access active"
-            : "Connect access active"
-          : "Connect access is not active";
+            ? resolve(msg("Complimentary Connect access active"))
+            : resolve(msg("Connect access active"))
+          : resolve(msg("Connect access is not active"));
   return {
     label,
     quota: unavailable
       ? null
-      : `${status.quota.used} of ${status.quota.limit} managed environments used`,
+      : resolve(
+          msg(
+            "{used} of {limit, plural, one {{limit} managed environment used} other {{limit} managed environments used}}",
+            {
+              used: status.quota.used,
+              limit: status.quota.limit,
+            },
+          ),
+        ),
     expiry:
       active && Number.isFinite(expiry)
-        ? `Access through ${new Date(expiry).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}`
+        ? resolve(
+            msg("Access through {date}", {
+              date: new Date(expiry).toLocaleDateString(undefined, {
+                year: "numeric",
+                month: "short",
+                day: "numeric",
+              }),
+            }),
+          )
         : expired
-          ? "Your last confirmed access period has ended. Refresh to check your status."
+          ? resolve(
+              msg("Your last confirmed access period has ended. Refresh to check your status."),
+            )
           : null,
     features: active
       ? [
-          status.features.managedConnect ? "Managed Connect" : null,
-          status.features.pushNotifications ? "Push notifications" : null,
-          status.features.liveActivities ? "Live Activities" : null,
+          status.features.managedConnect ? resolve(msg("Managed Connect")) : null,
+          status.features.pushNotifications ? resolve(msg("Push notifications")) : null,
+          status.features.liveActivities ? resolve(msg("Live Activities")) : null,
         ]
           .filter(Boolean)
-          .join(" · ") || "Managed features are not enabled for this account yet."
+          .join(" · ") || resolve(msg("Managed features are not enabled for this account yet."))
       : null,
   };
 }

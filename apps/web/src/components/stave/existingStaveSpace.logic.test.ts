@@ -1,5 +1,6 @@
 import type { StaveSpaceListRow } from "@lecturn/contracts";
 import { describe, expect, it } from "vite-plus/test";
+import { m } from "../../i18n/messages";
 
 import {
   archivedSagaRow,
@@ -38,25 +39,25 @@ describe("staveArchiveTaskLabel", () => {
 describe("existingStaveSpaceEmptyMessage", () => {
   it("points at hidden archives only while they are hidden", () => {
     expect(
-      existingStaveSpaceEmptyMessage({ kind: "space", showArchived: false, archivedCount: 2 }),
+      existingStaveSpaceEmptyMessage({ kind: "space", showArchived: false, archivedCount: 2 }, m),
     ).toBe("No spaces to add. 2 archived hidden.");
     expect(
-      existingStaveSpaceEmptyMessage({ kind: "saga", showArchived: true, archivedCount: 0 }),
+      existingStaveSpaceEmptyMessage({ kind: "saga", showArchived: true, archivedCount: 0 }, m),
     ).toBe("No sagas to add.");
   });
 });
 
 describe("deleteStaveArchiveCopy", () => {
   it("adds the saga member rules only for sagas", () => {
-    const space = deleteStaveArchiveCopy({ spaceId: "feat", isSaga: false });
-    const saga = deleteStaveArchiveCopy({ spaceId: "epic", isSaga: true });
+    const space = deleteStaveArchiveCopy({ spaceId: "feat", isSaga: false }, m);
+    const saga = deleteStaveArchiveCopy({ spaceId: "epic", isSaga: true }, m);
     expect(space.title).toBe("Delete feat permanently?");
     expect(saga.paragraphs.length).toBe(space.paragraphs.length + 1);
     expect(saga.paragraphs.at(-1)).toContain("live members is restored but not deleted");
   });
 
   it("warns that a saga member leaves its saga", () => {
-    const member = deleteStaveArchiveCopy({ spaceId: "feat", isSaga: false, memberOf: "epic" });
+    const member = deleteStaveArchiveCopy({ spaceId: "feat", isSaga: false, memberOf: "epic" }, m);
     expect(member.paragraphs.at(-1)).toContain("If saga epic still lists it");
   });
 });

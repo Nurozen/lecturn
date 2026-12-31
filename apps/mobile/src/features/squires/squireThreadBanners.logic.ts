@@ -1,5 +1,8 @@
+import { msg } from "gt-react-native";
 import { holdRemaining, type SquireSnapshotEntry } from "@lecturn/client-runtime/state/squire";
 import type { SquireCardId, SquireCardKind, SquireCardRow, ThreadId } from "@lecturn/contracts";
+
+import type { MessageResolver } from "../../i18n/messages";
 
 export interface SquireHoldBannerState {
   readonly cardId: SquireCardId;
@@ -21,21 +24,28 @@ export type SquireComposerBannerState =
 function squireBudgetLine(
   entry: Pick<SquireSnapshotEntry, "budget" | "squire">,
   formatTime: (iso: string) => string,
+  resolve: MessageResolver,
 ): { readonly text: string; readonly detail: string | null } | null {
   const { budget } = entry;
   const { steersPerDay, threadsPerDay } = entry.squire.budgets;
   const spent = [
-    steersPerDay > 0 && budget.steersLeft === 0 ? `0 of ${steersPerDay} steers left today` : null,
+    steersPerDay > 0 && budget.steersLeft === 0
+      ? resolve(msg("{left} of {total} steers left today", { left: 0, total: steersPerDay }))
+      : null,
     threadsPerDay > 0 && budget.threadsLeft === 0
-      ? `0 of ${threadsPerDay} threads left today`
+      ? resolve(msg("{left} of {total} threads left today", { left: 0, total: threadsPerDay }))
       : null,
   ].filter((line) => line !== null);
   if (budget.recommendingUntil === undefined && spent.length === 0) return null;
   return {
     text:
       budget.recommendingUntil === undefined
-        ? "Budget reached, recommending only"
-        : `Budget reached, recommending only until ${formatTime(budget.recommendingUntil)}`,
+        ? resolve(msg("Budget reached, recommending only"))
+        : resolve(
+            msg("Budget reached, recommending only until {time}", {
+              time: formatTime(budget.recommendingUntil),
+            }),
+          ),
     detail: spent.length === 0 ? null : spent.join(" · "),
   };
 }
@@ -45,9 +55,10 @@ export function squireComposerBannerState(
   entry: Pick<SquireSnapshotEntry, "budget" | "squire" | "held" | "receivedAt"> | null,
   now: number,
   formatTime: (iso: string) => string,
+  resolve: MessageResolver,
 ): SquireComposerBannerState {
   if (entry === null) return { kind: "none" };
-  const budget = squireBudgetLine(entry, formatTime);
+  const budget = squireBudgetLine(entry, formatTime, resolve);
   if (entry.held.length === 0 && budget === null) return { kind: "none" };
   return {
     kind: "banners",
@@ -65,16 +76,24 @@ export function squireHoldText(
   kind: SquireCardKind,
   targetTitle: string | null,
   seconds: number,
+  resolve: MessageResolver,
 ): string {
-  const action =
-    kind === "steer"
-      ? targetTitle === null
-        ? "Sending a steer"
-        : `Sending a steer to ${targetTitle}`
-      : kind === "proposal"
-        ? "Creating a thread"
-        : "Acting";
-  return seconds > 0 ? `${action} in ${seconds}s` : `${action} now`;
+  if (kind === "steer") {
+    if (targetTitle === null)
+      return seconds > 0
+        ? resolve(msg("Sending a steer in {seconds}s", { seconds }))
+        : resolve(msg("Sending a steer now"));
+    return seconds > 0
+      ? resolve(msg("Sending a steer to {title} in {seconds}s", { title: targetTitle, seconds }))
+      : resolve(msg("Sending a steer to {title} now", { title: targetTitle }));
+  }
+  if (kind === "proposal")
+    return seconds > 0
+      ? resolve(msg("Creating a thread in {seconds}s", { seconds }))
+      : resolve(msg("Creating a thread now"));
+  return seconds > 0
+    ? resolve(msg("Acting in {seconds}s", { seconds }))
+    : resolve(msg("Acting now"));
 }
 
 export interface TrackedThreadBannerState {
@@ -86,10 +105,16 @@ export function trackedThreadBanner(
   rows: ReadonlyArray<Pick<SquireCardRow, "status" | "targetThreadId">>,
   threadId: string,
   squireName: string,
+  resolve: MessageResolver,
 ): TrackedThreadBannerState | null {
   const open = rows.filter((row) => row.status === "open" && row.targetThreadId === threadId);
   if (open.length === 0) return null;
   return {
-    text: `${squireName} · ${open.length} ${open.length === 1 ? "needs" : "need"} a decision`,
+    text: resolve(
+      msg(
+        "{count, plural, one {{name} · {count} needs a decision} other {{name} · {count} need a decision}}",
+        { name: squireName, count: open.length },
+      ),
+    ),
   };
 }

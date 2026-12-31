@@ -14,18 +14,8 @@ import { McpSchema } from "effect/ai";
 
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import { DeviceToolkit } from "../mcp/toolkits/device/tools.ts";
-import { EnvironmentToolkit } from "../mcp/toolkits/environment/tools.ts";
-import { HtmlToolkit } from "../mcp/toolkits/html/tools.ts";
-import { OrchestratorToolkit } from "../mcp/toolkits/orchestrator/tools.ts";
-import { PreviewToolkit } from "../mcp/toolkits/preview/tools.ts";
-import { PreviewControlsToolkit } from "../mcp/toolkits/previewControls/tools.ts";
-import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
-import { PullRequestsToolkit } from "../mcp/toolkits/pullRequests/tools.ts";
-import { ThreadToolkit } from "../mcp/toolkits/thread/tools.ts";
-import { WorktreeToolkit } from "../mcp/toolkits/worktree/tools.ts";
-import { AttachmentToolkit } from "../mcp/toolkits/attachment/tools.ts";
 import { EMBED_TOKEN_SCOPES } from "./appAuthorization.ts";
+import { APP_THREAD_TOOLS } from "../mcp/toolkits/app/appThreadTools.ts";
 import { RESERVED_APP_TOOL_PREFIXES } from "./AppRegistryService.ts";
 import { AppLeaseService, AppRegistryService } from "./services.ts";
 import { formatEmbedSubject } from "./subjects.ts";
@@ -651,21 +641,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AppRegistryServi
 });
 
 it("reserves the first segment of every built-in Lecturn tool name", () => {
-  const toolkits = [
-    AttachmentToolkit,
-    DeviceToolkit,
-    EnvironmentToolkit,
-    HtmlToolkit,
-    OrchestratorToolkit,
-    PreviewToolkit,
-    PreviewControlsToolkit,
-    ProjectToolkit,
-    PullRequestsToolkit,
-    ThreadToolkit,
-    WorktreeToolkit,
-  ];
-  const unreserved = toolkits
-    .flatMap((toolkit) => Object.keys(toolkit.tools))
-    .filter((name) => !RESERVED_APP_TOOL_PREFIXES.has(name.split("_")[0] ?? name));
+  // The app-thread table names every built-in tool; `AgentContextBudget.test.ts` keeps it whole.
+  const unreserved = Object.keys(APP_THREAD_TOOLS).filter(
+    (name) => !RESERVED_APP_TOOL_PREFIXES.has(name.split("_")[0]!),
+  );
   assert.deepEqual(unreserved, []);
 });

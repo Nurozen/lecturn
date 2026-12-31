@@ -1,3 +1,4 @@
+import { useMessages } from "gt-react";
 import { useAtomValue } from "@effect/atom-react";
 import { LogOutIcon, PanelLeftIcon, UserPlusIcon } from "lucide-react";
 
@@ -20,6 +21,7 @@ import { UNKNOWN_ACCOUNT_NAME } from "./ConnectAccountMenu.logic";
 
 /** The command palette's Lecturn Connect account actions. */
 export function useConnectAccountPaletteItems(): CommandPaletteActionItem[] {
+  const resolveMessage = useMessages();
   const known = useAtomValue(knownConnectAccountsAtom);
   const profiles = useAtomValue(connectAccountProfilesAtom);
   const commands = useAtomValue(connectAccountCommandsAtom);
@@ -28,20 +30,23 @@ export function useConnectAccountPaletteItems(): CommandPaletteActionItem[] {
     NO_SEGMENTS_COLLAPSED,
     SegmentCollapsedSchema,
   );
-  return buildConnectAccountActionItems({
-    accounts: known.accountIds.map((accountId) => ({
-      accountId,
-      name: profiles.get(accountId)?.email ?? UNKNOWN_ACCOUNT_NAME,
-    })),
-    commands,
-    goToAccount: (accountId) => {
-      setCollapsedSegmentIds((collapsed) => expandSegment(collapsed, accountId));
-      scrollToAccountSegment(accountId);
+  return buildConnectAccountActionItems(
+    {
+      accounts: known.accountIds.map((accountId) => ({
+        accountId,
+        name: profiles.get(accountId)?.email ?? resolveMessage(UNKNOWN_ACCOUNT_NAME),
+      })),
+      commands,
+      goToAccount: (accountId) => {
+        setCollapsedSegmentIds((collapsed) => expandSegment(collapsed, accountId));
+        scrollToAccountSegment(accountId);
+      },
+      icons: {
+        add: <UserPlusIcon className={ITEM_ICON_CLASS} />,
+        goTo: <PanelLeftIcon className={ITEM_ICON_CLASS} />,
+        signOut: <LogOutIcon className={ITEM_ICON_CLASS} />,
+      },
     },
-    icons: {
-      add: <UserPlusIcon className={ITEM_ICON_CLASS} />,
-      goTo: <PanelLeftIcon className={ITEM_ICON_CLASS} />,
-      signOut: <LogOutIcon className={ITEM_ICON_CLASS} />,
-    },
-  });
+    resolveMessage,
+  );
 }

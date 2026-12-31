@@ -6,6 +6,9 @@ import {
   parseMcpApprovalCode,
 } from "@lecturn/contracts";
 import { isLoopbackHost } from "@lecturn/shared/preview";
+import { msg } from "gt-react";
+
+import { m, type MessageResolver } from "../../i18n/messages";
 
 /**
  * The picker's access, lowered to a managed ceiling: the user's choice, else Auto for a typed
@@ -75,15 +78,28 @@ export function redirectsToThisComputer(redirectHost: string): boolean {
 export function hostedApprovalRefusal(
   details: AuthMcpApprovalDetails,
   access: AuthMcpClientAccess | null,
+  resolve: MessageResolver = m,
 ): string | null {
   if (details.csrfToken === undefined) {
-    return "This account cannot approve agents on this environment. Use another account, or go back and use a sign-in code.";
+    return resolve(
+      msg(
+        "This account cannot approve agents on this environment. Use another account, or go back and use a sign-in code.",
+      ),
+    );
   }
   if (access === null) return null;
   if (access === "full-access" && !redirectsToThisComputer(details.redirectHost)) {
-    return "Full access for an app on another computer needs a sign-in code. Pick another level, or go back and use a code.";
+    return resolve(
+      msg(
+        "Full access for an app on another computer needs a sign-in code. Pick another level, or go back and use a code.",
+      ),
+    );
   }
   return (details.oneClickAccess ?? []).includes(access)
     ? null
-    : "This account cannot give an agent that level. Pick another level, or go back and use a sign-in code.";
+    : resolve(
+        msg(
+          "This account cannot give an agent that level. Pick another level, or go back and use a sign-in code.",
+        ),
+      );
 }

@@ -7,6 +7,7 @@ import { render } from "../../../test/render";
 
 vi.mock(import("./useAvailableSettingsSearchItems"), () => ({
   useAvailableSettingsSearchItems: () => [],
+  useHasSecretProvidersEnvironment: () => false,
 }));
 vi.mock(import("../clerk/LecturnConnectSidebarSignIn"), () => ({
   LecturnConnectSidebarSignIn: ({ labelClassName }: { readonly labelClassName?: string } = {}) => (

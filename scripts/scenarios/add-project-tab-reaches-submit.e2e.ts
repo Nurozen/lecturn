@@ -9,7 +9,8 @@ test(
     await lecturn.project("demo");
     await lecturn.open();
 
-    await screen.getByRole("button", "Add project").tap();
+    await screen.getByRole("combobox", "Projects").tap();
+    await screen.getByRole("option", "Add project").tap();
     await screen.getByText("Git URL").tap();
     await screen.getByRole("combobox").fill("https://github.com/Nurozen/lecturn.git");
     const submit = screen.getByRole("button", "Continue (Enter)");

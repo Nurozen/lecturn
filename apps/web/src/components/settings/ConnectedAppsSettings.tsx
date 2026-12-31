@@ -1,3 +1,4 @@
+import { msg, T, useGT, useMessages } from "gt-react";
 import {
   APP_PAIRING_APPROVE_LABEL,
   appPairingKind,
@@ -30,7 +31,7 @@ import {
   deleteConnectedAppConfirmMessage,
   type ConnectedAppStatusTone,
 } from "./ConnectedAppsSettings.logic";
-import { searchableSetting } from "./settingsSearch";
+import { useSearchableSetting } from "./settingsSearch";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 
 const STATUS_BADGE_VARIANT = {
@@ -41,16 +42,18 @@ const STATUS_BADGE_VARIANT = {
 } as const satisfies Record<ConnectedAppStatusTone, string>;
 
 const PAIRING_ROW_DESCRIPTIONS = {
-  new: "Waiting for your approval to connect.",
-  changed:
+  new: msg("Waiting for your approval to connect."),
+  changed: msg(
     "Asks to run a different command, environment or origins than you approved. Its access is paused until you decide.",
-  renew: "Asks for a new credential with the command you already approved.",
-  repair: "Asks to pair again. Approving restores its access.",
+  ),
+  renew: msg("Asks for a new credential with the command you already approved."),
+  repair: msg("Asks to pair again. Approving restores its access."),
 } as const;
 
 type ConnectedAppCommands = ReturnType<typeof useConnectedAppCommands>;
 
 export function ConnectedAppsSettings() {
+  const searchableSetting = useSearchableSetting();
   const environmentId = usePrimaryEnvironmentId();
   const canRead = useEnvironmentScope(environmentId, AuthAccessReadScope);
   const commands = useConnectedAppCommands(environmentId);
@@ -66,14 +69,16 @@ export function ConnectedAppsSettings() {
       {!canRead ? (
         <Alert variant="warning">
           <AlertDescription>
-            This connection cannot view connected apps. Pair with administrative access to manage
-            them.
+            <T>
+              This connection cannot view connected apps. Pair with administrative access to manage
+              them.
+            </T>
           </AlertDescription>
         </Alert>
       ) : !commands.canManage ? (
         <Alert variant="info">
           <AlertDescription>
-            This connection can view connected apps but not approve, revoke or remove them.
+            <T>This connection can view connected apps but not approve, revoke or remove them.</T>
           </AlertDescription>
         </Alert>
       ) : null}
@@ -94,9 +99,11 @@ export function ConnectedAppsSettings() {
               <BlocksIcon />
             </EmptyMedia>
             <EmptyHeader>
-              <EmptyTitle>No connected apps</EmptyTitle>
+              <EmptyTitle>
+                <T>No connected apps</T>
+              </EmptyTitle>
               <EmptyDescription>
-                Apps built on Lecturn appear here when they ask to pair with this machine.
+                <T>Apps built on Lecturn appear here when they ask to pair with this machine.</T>
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
@@ -123,11 +130,13 @@ function ConnectedAppSection({
   readonly commands: ConnectedAppCommands;
   readonly id?: string;
 }) {
-  const status = connectedAppStatus(app);
+  const gt = useGT();
+  const resolveMessage = useMessages();
+  const status = connectedAppStatus(app, resolveMessage);
   const pairingKind = appPairingKind(app);
   const busy = commands.busyAppId === app.appId;
   const disabled = busy || !commands.canManage;
-  const access = connectedAppAccess(app);
+  const access = connectedAppAccess(app, resolveMessage);
 
   const remove = async (deleteThreads: boolean) => {
     const confirmed = await requestConfirmDialog(
@@ -138,7 +147,10 @@ function ConnectedAppSection({
   };
   const revoke = async () => {
     const confirmed = await requestConfirmDialog(
-      `Revoke ${app.name}?\n\nIts credential stops working and its tools stop running. Its threads stay visible, and you can pair it again later.`,
+      gt(
+        "Revoke {name}?\n\nIts credential stops working and its tools stop running. Its threads stay visible, and you can pair it again later.",
+        { name: app.name },
+      ),
       { variant: "destructive" },
     );
     if (confirmed === true) await commands.revoke(app);
@@ -162,7 +174,7 @@ function ConnectedAppSection({
                 type="button"
                 variant="ghost-muted"
                 size="icon-xs"
-                aria-label={`More actions for ${app.name}`}
+                aria-label={gt("More actions for {name}", { name: app.name })}
                 disabled={disabled}
               />
             }
@@ -171,10 +183,10 @@ function ConnectedAppSection({
           </MenuTrigger>
           <MenuPopup align="end">
             <MenuItem variant="destructive" onClick={() => void remove(false)}>
-              Remove app
+              <T>Remove app</T>
             </MenuItem>
             <MenuItem variant="destructive" onClick={() => void remove(true)}>
-              Remove app and its threads
+              <T>Remove app and its threads</T>
             </MenuItem>
           </MenuPopup>
         </Menu>
@@ -182,8 +194,8 @@ function ConnectedAppSection({
     >
       {pairingKind !== null ? (
         <SettingsRow
-          title="Pairing request"
-          description={PAIRING_ROW_DESCRIPTIONS[pairingKind]}
+          title={gt("Pairing request")}
+          description={resolveMessage(PAIRING_ROW_DESCRIPTIONS[pairingKind])}
           control={
             <>
               <Button
@@ -192,37 +204,44 @@ function ConnectedAppSection({
                 disabled={disabled}
                 onClick={() => void commands.deny(app)}
               >
-                Deny
+                <T>Deny</T>
               </Button>
               <Button size="sm" disabled={disabled} onClick={() => void commands.approve(app)}>
-                {APP_PAIRING_APPROVE_LABEL[pairingKind]}
+                {resolveMessage(APP_PAIRING_APPROVE_LABEL[pairingKind])}
               </Button>
             </>
           }
         >
           {pairingKind === "changed" && app.pendingRequest !== null ? (
             <div className="space-y-1.5 pb-2">
-              <p className="text-xs font-medium text-foreground/80">Requested command</p>
+              <p className="text-xs font-medium text-foreground/80">
+                <T>Requested command</T>
+              </p>
               <ConnectedAppCommand tools={app.pendingRequest.registration.headlessTools ?? null} />
             </div>
           ) : null}
         </SettingsRow>
       ) : app.state === "revoked" || app.state === "denied" ? (
         <SettingsRow
-          title="Re-pair"
-          description={`Open ${app.name} to ask for pairing again; you approve the request here or in the prompt that appears.`}
+          title={gt("Re-pair")}
+          description={gt(
+            "Open {name} to ask for pairing again; you approve the request here or in the prompt that appears.",
+            { name: app.name },
+          )}
         />
       ) : null}
       <SettingsRow
-        title="Status"
+        title={gt("Status")}
         description={app.appId}
         status={
           app.lastSeenAt === null
-            ? "Not seen yet"
-            : `Last seen ${formatRelativeTimeLabel(app.lastSeenAt)}`
+            ? gt("Not seen yet")
+            : gt("Last seen {time}", {
+                time: formatRelativeTimeLabel(app.lastSeenAt, undefined, resolveMessage),
+              })
         }
       />
-      <SettingsRow title="Scopes" description="What the app's credential allows.">
+      <SettingsRow title={gt("Scopes")} description={gt("What the app's credential allows.")}>
         <ul className="space-y-1 pb-2 text-xs">
           {access.map((item) => (
             <li key={item.title}>
@@ -232,19 +251,24 @@ function ConnectedAppSection({
           ))}
         </ul>
       </SettingsRow>
-      <SettingsRow title="Pinned command" description="Approved at pairing; a change asks again.">
+      <SettingsRow
+        title={gt("Pinned command")}
+        description={gt("Approved at pairing; a change asks again.")}
+      >
         <div className="pb-2">
           <ConnectedAppCommand tools={app.headlessTools} />
         </div>
       </SettingsRow>
       <SettingsRow
-        title="Gated tools"
-        description="Tools the app marked as needing approval."
+        title={gt("Gated tools")}
+        description={gt("Tools the app marked as needing approval.")}
         status={<ConnectedAppGatedTools toolPrefix={app.toolPrefix} gatedTools={app.gatedTools} />}
       />
       <SettingsRow
-        title="Runtime ceiling"
-        description="The most the app's gated tools may run without asking, whatever the thread's mode."
+        title={gt("Runtime ceiling")}
+        description={gt(
+          "The most the app's gated tools may run without asking, whatever the thread's mode.",
+        )}
         control={
           <RuntimeCeilingSelect
             value={app.runtimeCeiling}
@@ -255,8 +279,8 @@ function ConnectedAppSection({
       />
       {app.state === "granted" ? (
         <SettingsRow
-          title="Revoke access"
-          description="Stops its tools and rejects its credential. Threads stay visible."
+          title={gt("Revoke access")}
+          description={gt("Stops its tools and rejects its credential. Threads stay visible.")}
           control={
             <Button
               variant="destructive-outline"
@@ -264,7 +288,7 @@ function ConnectedAppSection({
               disabled={disabled}
               onClick={() => void revoke()}
             >
-              Revoke
+              <T>Revoke</T>
             </Button>
           }
         />

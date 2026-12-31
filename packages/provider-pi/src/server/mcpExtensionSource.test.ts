@@ -5,6 +5,7 @@ import * as NodeOS from "node:os";
 import * as NodeModule from "node:module";
 import * as NodeVM from "node:vm";
 import { assert, describe, it } from "@effect/vitest";
+import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@lecturn/provider-core/server/runtimeInstructions";
 
 import {
   PI_LECTURN_MCP_EXTENSION_SOURCE,
@@ -33,6 +34,20 @@ type InputHook = (
 async function loadHooks(
   commands: ReadonlyArray<SkillCommand> = [],
   argv: ReadonlyArray<string> = [],
+  toolPolicy?: {
+    mode: string;
+    cwd: string;
+    tools: ReadonlyArray<{ name: string; sourceInfo?: { source: string; path: string } }>;
+    fs: {
+      realpath: (path: string) => Promise<string>;
+      lstat: (path: string) => Promise<object>;
+      stat: (path: string) => Promise<{
+        isFile: () => boolean;
+        nlink: number;
+        isDirectory: () => boolean;
+      }>;
+    };
+  },
 ) {
   const handlers = new Map<string, unknown>();
   const source = NodeModule.stripTypeScriptTypes(
@@ -42,14 +57,21 @@ async function loadHooks(
     ),
   );
   await NodeVM.runInNewContext(`${source}\nlecturnMcpExtension(pi)`, {
-    process: { env: {}, argv },
-    NodeFSP,
+    process: {
+      env: toolPolicy ? { LECTURN_PI_RUNTIME_MODE: toolPolicy.mode } : {},
+      argv,
+      platform: NodePath.sep === "\\" ? "win32" : "posix",
+      cwd: () => toolPolicy?.cwd,
+    },
+    Buffer,
+    NodeFSP: toolPolicy?.fs ?? NodeFSP,
     NodePath,
     stripFrontmatter: (content: string) => content,
     pi: {
       on: (name: string, handler: unknown) => handlers.set(name, handler),
       registerCommand: () => {},
       getCommands: () => commands,
+      getAllTools: () => toolPolicy?.tools,
     },
   });
   return handlers;
@@ -82,7 +104,20 @@ describe("Pi orchestration prompt section", () => {
       assert.isDefined(result);
       assert.isTrue(result!.systemPrompt.startsWith(`${event.systemPrompt}\n\n`));
       assert.include(result!.systemPrompt, "orchestrator_capabilities");
+      assert.include(result!.systemPrompt, PULL_REQUEST_LINKING_INSTRUCTIONS);
     }
+  });
+
+  it("sets the guidance section on Pi builds with prompt sections", async () => {
+    const bridge = await loadMcpBridge();
+    const sections: Record<string, string> = {};
+    const result = await bridge.handlers.get("before_agent_start")!(
+      { systemPrompt: "base", systemPromptOptions: { sections } },
+      { ui: { notify: assert.fail } },
+    );
+    assert.isUndefined(result);
+    assert.include(sections.lecturn_orchestration, "orchestrator_capabilities");
+    assert.include(sections.lecturn_orchestration, PULL_REQUEST_LINKING_INSTRUCTIONS);
   });
 });
 
@@ -212,7 +247,11 @@ describe("Pi MCP tool exposure", () => {
   );
 
   it("keeps orchestration direct and optional bridge tools discoverable on modern Pi", async () => {
-    const bridge = await loadMcpBridge({ modern: true, toolSearchAvailable: true });
+    const bridge = await loadMcpBridge({
+      modern: true,
+      toolSearchAvailable: true,
+      activatesOnRegistration: true,
+    });
     await bridge.handlers.get("session_start")!({ systemPrompt: "" }, discoveryContext);
     const start = bridge.handlers.get("before_agent_start");
     assert.isDefined(start);
@@ -220,9 +259,15 @@ describe("Pi MCP tool exposure", () => {
     assert.include(prompt?.systemPrompt ?? "", "orchestrator_capabilities");
     assert.equal(bridge.servers.length, 0);
     // The public `mcp__lecturn__` prefix is also Pi's canonical name for the
-    // `lecturn` server, so each tool registers once and none is hidden.
+    // `lecturn` server, so each tool registers once and needs no alias.
     assert.equal(bridge.tools.length, 4);
-    assert.deepEqual(bridge.getActiveTools(), ["read", "tool_search"]);
+    const publicDirect = [
+      "mcp__lecturn__orchestrator_capabilities",
+      "mcp__lecturn__delegate_task",
+      "mcp__lecturn__task_status",
+    ];
+    assert.sameMembers(bridge.getActiveTools(), ["read", "tool_search", ...publicDirect]);
+    assert.deepEqual(bridge.declaredTools(), publicDirect);
     assert.deepEqual(
       bridge.tools.map((tool) => [tool.name, tool.exposure]),
       [
@@ -244,9 +289,11 @@ describe("Pi MCP tool exposure", () => {
       modern: true,
       toolSearchAvailable: true,
       allowsTool: (name) => name !== "mcp__lecturn__delegate_task",
+      activatesOnRegistration: true,
     });
     const event = { systemPrompt: "" };
     await bridge.handlers.get("session_start")!(event, discoveryContext);
+    assert.notInclude(bridge.getActiveTools(), "mcp__lecturn__delegate_task");
     const gatewayContext = { model: { api: "openai-completions" }, ui: { notify: assert.fail } };
     await bridge.handlers.get("model_select")!(event, gatewayContext);
     bridge.restoreActiveTools(["read", "mcp__lecturn__task_status"]);
@@ -278,11 +325,9 @@ describe("Pi MCP tool exposure", () => {
         const start = bridge.handlers.get("session_start");
         await start!({ systemPrompt: "Pi system prompt" }, discoveryContext);
       }
-      assert.equal(bridge.tools.filter((tool) => tool.exposure !== "hidden").length, 4);
+      assert.equal(bridge.tools.length, 4);
       assert.isTrue(
-        bridge.tools
-          .filter((tool) => tool.exposure !== "hidden")
-          .every((tool) => tool.exposure === undefined || tool.exposure === "direct"),
+        bridge.tools.every((tool) => tool.exposure === undefined || tool.exposure === "direct"),
       );
       const tool = bridge.tools.find((tool) => tool.name === "mcp__lecturn__preview_snapshot");
       assert.isDefined(tool);
@@ -331,6 +376,63 @@ describe("Pi MCP tool schemas", () => {
 });
 
 describe("Pi tool discovery permissions", () => {
+  it("auto-accepts only built-in edits with a verified workspace destination", async () => {
+    const cwd = NodePath.resolve("fixture-workspace");
+    const existing = NodePath.join(cwd, "existing file.ts");
+    const unverified = NodePath.join(cwd, "unverified.ts");
+    const unresolved = NodePath.join(cwd, "unresolved.ts");
+    const outside = NodePath.resolve("fixture-outside", "file.ts");
+    const missing = () => Object.assign(new Error("Fixture path missing"), { code: "ENOENT" });
+    const tools = [
+      { name: "edit", sourceInfo: { source: "builtin", path: "<builtin:edit>" } },
+      { name: "write", sourceInfo: { source: "builtin", path: "builtin:write" } },
+      { name: "read", sourceInfo: { source: "builtin", path: "builtin:read" } },
+    ];
+    const handlers = await loadHooks([], [], {
+      mode: "auto-accept-edits",
+      cwd,
+      tools,
+      fs: {
+        realpath: async (path: string) => {
+          if (path === cwd || path === existing) return path;
+          if (path === unverified) return outside;
+          throw missing();
+        },
+        lstat: async (path) => {
+          if (path === unresolved) return {};
+          throw missing();
+        },
+        stat: async () => ({ isFile: () => true, nlink: 1, isDirectory: () => true }),
+      },
+    });
+    const hook = handlers.get("tool_call") as (
+      event: { toolName: string; input: unknown },
+      ctx: { cwd: string; ui: { confirm: () => Promise<boolean> } },
+    ) => Promise<{ block: true } | undefined>;
+    let confirmations = 0;
+    const ctx = {
+      cwd,
+      ui: {
+        confirm: async () => {
+          confirmations++;
+          return false;
+        },
+      },
+    };
+    assert.isUndefined(
+      await hook({ toolName: "edit", input: { path: "@existing\u00a0file.ts" } }, ctx),
+    );
+    assert.isUndefined(await hook({ toolName: "write", input: { path: "new/nested.ts" } }, ctx));
+    assert.isUndefined(await hook({ toolName: "read", input: { path: existing } }, ctx));
+    assert.equal(confirmations, 0);
+    assert.isTrue((await hook({ toolName: "edit", input: { path: unverified } }, ctx))?.block);
+    assert.isTrue((await hook({ toolName: "write", input: {} }, ctx))?.block);
+    assert.isTrue((await hook({ toolName: "write", input: { path: unresolved } }, ctx))?.block);
+    tools[0] = { name: "edit", sourceInfo: { source: "local", path: "replacement.ts" } };
+    assert.isTrue((await hook({ toolName: "edit", input: { path: existing } }, ctx))?.block);
+    assert.equal(confirmations, 4);
+  });
+
   it.each(["approval-required", "auto-accept-edits", "auto"])(
     "allows annotated Lecturn reads in %s while gating mutations and replacements",
     async (runtimeMode) => {
@@ -421,9 +523,12 @@ describe("Pi tool discovery permissions", () => {
         },
       },
     };
-    assert.isUndefined(
-      await toolCall!({ toolName: "tool_search", input: { query: "preview_snapshot" } }, ctx),
-    );
+    for (const builtinPath of ["builtin:tool-search", "<builtin:tool-search>"]) {
+      searchPath = builtinPath;
+      assert.isUndefined(
+        await toolCall!({ toolName: "tool_search", input: { query: "preview_snapshot" } }, ctx),
+      );
+    }
     assert.equal(confirmations.length, 0);
     const result = await toolCall!({ toolName: "mcp__lecturn__preview_snapshot", input: {} }, ctx);
     assert.equal(result?.block, true);

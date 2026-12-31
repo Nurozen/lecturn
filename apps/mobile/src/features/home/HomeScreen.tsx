@@ -1,8 +1,11 @@
 import { useThreadShells } from "../../state/entities";
 import { threadMoveScopes } from "./threadMoveScopes";
 import { HierarchyRow } from "./HierarchyRow";
-import { accountSectionFrames } from "./accountSectionFrames";
-import { buildSidebarHierarchy } from "../threads/sidebar-hierarchy";
+import {
+  homeHierarchyRowsAreEqual,
+  placeHomeHierarchyRows,
+  type PlacedHomeHierarchyItem,
+} from "./homeHierarchyRows";
 import { HIERARCHY_LAYOUT_TRANSITION } from "./hierarchyMotion";
 import { AnimatedLegendList } from "@legendapp/list/reanimated";
 import { AccountSurfaceColorContext } from "../../lib/accountTintContext";
@@ -82,6 +85,7 @@ import { useThreadSearch } from "../../state/queries";
 import { requestThreadMessageJump } from "../threads/threadMessageJump";
 import { useThreadListSearchMatches } from "../threads/useThreadListSearchMatches";
 import { useThreadListV2 } from "../threads/useThreadListV2";
+import { useSidebarRowThreadKey } from "../threads/useSidebarRowThreadKey";
 import { useThreadListNow } from "../threads/use-thread-list-now";
 import { useSearchScrollRestoration } from "../layout/workspace/useSearchScrollRestoration";
 import { useThreadJumpShortcuts } from "../keyboard/threadKeyboardShortcuts";
@@ -106,18 +110,13 @@ import {
 import { useThreadRowProviderInstanceResolver } from "../threads/thread-provider-instance";
 import { useOpenThreadPullRequests } from "../threads/use-open-thread-pull-requests";
 import type { ThreadPrPresentation } from "../../state/thread-pr-presentation";
-import {
-  isThreadListV2ListItem,
-  threadListV2ListItemsAreEqual,
-  type ThreadListV2ListItem,
-} from "../threads/threadListV2";
+import { isThreadListV2ListItem, type ThreadListV2ListItem } from "../threads/threadListV2";
 import { useThreadListV2ShelfPreferences } from "../threads/use-thread-list-v2-shelf-preferences";
 import type { HomeListFilterMenuEnvironment } from "./home-list-filter-menu";
 import {
   buildHomeHierarchyV2Items,
   type HomeHierarchyV2Item,
   DEFAULT_GROUP_DISPLAY_STATE,
-  homeListItemsAreEqual,
   nextGroupDisplayState,
   type HomeGroupDisplayAction,
   type HomeGroupDisplayState,
@@ -140,6 +139,7 @@ import { SquireKnockCards } from "../squires/SquireKnockCard";
 import { SquireMotionClock } from "../squires/SquireIndicator";
 import { isHomeSquireItem } from "../squires/squireHomeItems.logic";
 import { deriveHomeEmptyState } from "./home-empty-state";
+import { useGT, useMessages } from "gt-react-native";
 
 interface HomeScreenProps {
   /** Whether this list is the one on screen; see `useHomeRouteVisible`. */
@@ -205,28 +205,6 @@ const HIERARCHY_THREAD_SORT_ORDER = "updated_at";
 // rows that are already built instead of rows still being rebuilt.
 const THREAD_LIST_V2_DRAW_DISTANCE = 1_000;
 
-function hierarchyItemsAreEqual(previous: HomeHierarchyV2Item, item: HomeHierarchyV2Item): boolean {
-  if (previous.depth !== item.depth) return false;
-  if (isThreadListV2ListItem(previous) && isThreadListV2ListItem(item)) {
-    if (previous.type === "v2-settled-shelf" && item.type === "v2-settled-shelf") {
-      if (previous.groupKey !== item.groupKey) return false;
-    }
-    if (previous.settledBranch !== item.settledBranch) return false;
-    return threadListV2ListItemsAreEqual(previous, item);
-  }
-  if (
-    (previous.type === "header" || previous.type === "account-header") &&
-    (item.type === "header" || item.type === "account-header")
-  ) {
-    return homeListItemsAreEqual(previous, item);
-  }
-  // Lecturn: Squires-section rows compare by structure; their state is read per row.
-  if (isHomeSquireItem(previous) && isHomeSquireItem(item)) {
-    return homeListItemsAreEqual(previous, item);
-  }
-  return false;
-}
-
 function withPersistedCollapsedGroups(
   states: ReadonlyMap<string, HomeGroupDisplayState>,
   preferencesResult: Atom.Type<typeof mobilePreferencesAtom>,
@@ -271,6 +249,8 @@ function renderHomeScrollView(props: ScrollViewProps) {
 }
 
 export function HomeScreen(props: HomeScreenProps) {
+  const gt = useGT();
+  const m = useMessages();
   const accountSections = useAccountSections();
   const [groupDisplayStates, setGroupDisplayStates] = useState<
     ReadonlyMap<string, HomeGroupDisplayState>
@@ -289,7 +269,8 @@ export function HomeScreen(props: HomeScreenProps) {
   );
   const columnMetrics = useNativeColumnLayoutMetrics();
   const activeNewTask = useActiveNewTask();
-  const selectedThreadKey = activeNewTask ? null : (primaryColumn?.selectedThreadKey ?? null);
+  const sidebarRowThreadKey = useSidebarRowThreadKey(primaryColumn?.selectedThreadKey ?? null);
+  const selectedThreadKey = activeNewTask ? null : sidebarRowThreadKey;
   const fullSwipeWidth = primaryColumn && columnMetrics ? columnMetrics.width - 20 : undefined;
   const queuedThreadKeys = useQueuedThreadKeys();
   const openSwipeableRef = useRef<SwipeableMethods | null>(null);
@@ -398,7 +379,9 @@ export function HomeScreen(props: HomeScreenProps) {
       animated: false,
     });
   });
-  const swipeRowActivation = createSwipeRowActivation();
+  // State, not a value made in render: it holds which rows are active, and every row reads
+  // it through a context, so a new one would redraw them all.
+  const [swipeRowActivation] = useState(createSwipeRowActivation);
   const activateVisibleRows = (rows: ReadonlyArray<{ readonly key: string }>) => {
     const state = listRef.current?.getState();
     if (state === undefined || !(state.end >= 0)) return;
@@ -438,13 +421,16 @@ export function HomeScreen(props: HomeScreenProps) {
   const { projects, selectedEnvironmentId, projectGroupingMode } = props;
   const projectScopes = useMemo(
     () =>
-      buildHomeProjectScopes({
-        accountSections,
-        projects,
-        environmentId: selectedEnvironmentId,
-        projectGroupingMode,
-      }),
-    [accountSections, projects, selectedEnvironmentId, projectGroupingMode],
+      buildHomeProjectScopes(
+        {
+          accountSections,
+          projects,
+          environmentId: selectedEnvironmentId,
+          projectGroupingMode,
+        },
+        m,
+      ),
+    [accountSections, projects, selectedEnvironmentId, projectGroupingMode, m],
   );
   // An archived project's filter reads as all projects, matching the filter menu.
   const selectedProjectScope = findHomeProjectScope(
@@ -505,6 +491,7 @@ export function HomeScreen(props: HomeScreenProps) {
     projectSortOrder: props.projectSortOrder,
     threadSortOrder: HIERARCHY_THREAD_SORT_ORDER,
     projectGroupingMode: props.projectGroupingMode,
+    resolve: m,
   });
 
   const hasSearchQuery = props.searchQuery.trim().length > 0;
@@ -623,15 +610,18 @@ export function HomeScreen(props: HomeScreenProps) {
     selectedEnvironmentId: props.selectedEnvironmentId,
     searching: hasSearchQuery,
   });
-  const threadListV2Items = buildHomeHierarchyV2Items({
-    accountSections,
-    groups: projectGroups,
-    items: flatThreadListV2Items,
-    sagaIndex,
-    displayStates: accountDisplayStates,
-    searching: hasSearchQuery,
-    squires: squireItems,
-  });
+  const threadListV2Items = buildHomeHierarchyV2Items(
+    {
+      accountSections,
+      groups: projectGroups,
+      items: flatThreadListV2Items,
+      sagaIndex,
+      displayStates: accountDisplayStates,
+      searching: hasSearchQuery,
+      squires: squireItems,
+    },
+    m,
+  );
   // Jump shortcuts walk the rendered thread rows in order; hierarchy headers
   // and collapsed groups contribute none.
   const shortcutItems = threadListV2Items.filter(
@@ -652,7 +642,7 @@ export function HomeScreen(props: HomeScreenProps) {
     }
     onSelectThread(thread);
   };
-  useThreadJumpShortcuts(shortcutItems, selectThread);
+  useThreadJumpShortcuts(shortcutItems, selectThread, props.onSelectPendingTask);
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- reads the list's visible range after commit to enable swipe gestures on those rows
   useEffect(() => {
     if (swipeEnabled) activateVisibleRows(threadListV2Items);
@@ -703,7 +693,6 @@ export function HomeScreen(props: HomeScreenProps) {
                 selectedThreadKey)
           }
           project={projectByKey.get(pendingScopeKey) ?? null}
-          projectTitle={v2ProjectTitleByProjectKey.get(pendingScopeKey)}
           environmentLabel={
             Object.keys(props.savedConnectionsById).length > 1
               ? (props.savedConnectionsById[item.pendingTask.environmentId]?.environmentLabel ??
@@ -828,11 +817,12 @@ export function HomeScreen(props: HomeScreenProps) {
       />
     );
   };
-  const accountRowColors = useAccountRowColors(threadListV2Items);
-  const hierarchyGuides = buildSidebarHierarchy(threadListV2Items);
-  const sectionFrames = accountSectionFrames(threadListV2Items);
-  const renderV2Item = (props: { readonly item: HomeHierarchyV2Item; readonly index: number }) => (
-    <AccountSurfaceColorContext.Provider value={accountRowColors.get(props.item.key)}>
+  const placedItems = placeHomeHierarchyRows(
+    threadListV2Items,
+    useAccountRowColors(threadListV2Items),
+  );
+  const renderV2Item = (props: { readonly item: PlacedHomeHierarchyItem }) => (
+    <AccountSurfaceColorContext.Provider value={props.item.placement.surfaceColor}>
       <HierarchyRow
         depth={props.item.depth ?? 0}
         settled={
@@ -840,8 +830,8 @@ export function HomeScreen(props: HomeScreenProps) {
           props.item.type !== "v2-settled-shelf" &&
           Boolean(props.item.settledBranch)
         }
-        frame={sectionFrames.get(props.item.key)}
-        guides={hierarchyGuides.get(props.item.key)}
+        frame={props.item.placement.frame}
+        guides={props.item.placement.guides}
       >
         {renderV2Row(props)}
       </HierarchyRow>
@@ -880,7 +870,7 @@ export function HomeScreen(props: HomeScreenProps) {
       ? null
       : (props.savedConnectionsById[props.selectedEnvironmentId]?.environmentLabel ??
         "this environment");
-  const emptyState = deriveHomeEmptyState(props.catalogState, props.projects.length);
+  const emptyState = deriveHomeEmptyState(props.catalogState, props.projects.length, m);
 
   if (!hasAnyThreads) {
     return (
@@ -904,12 +894,12 @@ export function HomeScreen(props: HomeScreenProps) {
               <EmptyState
                 title={emptyState.title}
                 detail={emptyState.detail}
-                actionLabel={emptyState.showsAddEnvironment ? "Add environment" : undefined}
+                actionLabel={emptyState.showsAddEnvironment ? gt("Add environment") : undefined}
                 onAction={emptyState.showsAddEnvironment ? props.onAddConnection : undefined}
                 action={
                   Platform.OS === "android" && emptyState.showsAddEnvironment ? (
                     <FloatingActionButton
-                      label="Add environment"
+                      label={gt("Add environment")}
                       icon="plus"
                       variant="extended"
                       tone="primary"
@@ -969,32 +959,44 @@ export function HomeScreen(props: HomeScreenProps) {
   const v2ListEmpty =
     hasSearchQuery && threadSearch.isPending ? (
       <EmptyState
-        title="Searching thread messages…"
-        detail={`Looking for "${props.searchQuery}" in messages.`}
+        title={gt("Searching thread messages…")}
+        detail={gt('Looking for "{query}" in messages.', { query: props.searchQuery })}
+        variant={Platform.OS === "android" ? "plain" : undefined}
+      />
+    ) : hasSearchQuery && threadSearch.failed ? (
+      <EmptyState
+        title={gt("Search failed")}
+        detail={gt('Couldn\'t search messages for "{query}". Change the search to try again.', {
+          query: props.searchQuery,
+        })}
         variant={Platform.OS === "android" ? "plain" : undefined}
       />
     ) : hasSearchQuery ? (
       <EmptyState
-        title="No results"
-        detail={`No threads matching "${props.searchQuery}".`}
+        title={gt("No results")}
+        detail={gt('No threads matching "{query}".', { query: props.searchQuery })}
         variant={Platform.OS === "android" ? "plain" : undefined}
       />
     ) : v2ScopedProjectGroup !== null ? (
       <EmptyState
-        title={`No threads in ${v2ScopedProjectGroup.title}`}
-        detail="Choose another project or create a new task."
+        title={gt("No threads in {name}", {
+          // Keep the template. Given the bare member, the React Compiler assumes gt() may
+          // change the group and stops caching what the list rows receive.
+          name: `${v2ScopedProjectGroup.title}`,
+        })}
+        detail={gt("Choose another project or create a new task.")}
         variant={Platform.OS === "android" ? "plain" : undefined}
       />
     ) : selectedEnvironmentLabel ? (
       <EmptyState
-        title={`No threads in ${selectedEnvironmentLabel}`}
-        detail="Choose another environment or create a new task."
+        title={gt("No threads in {name}", { name: selectedEnvironmentLabel })}
+        detail={gt("Choose another environment or create a new task.")}
         variant={Platform.OS === "android" ? "plain" : undefined}
       />
     ) : (
       <EmptyState
-        title="No threads yet"
-        detail="Create a task to start a new coding session."
+        title={gt("No threads yet")}
+        detail={gt("Create a task to start a new coding session.")}
         variant={Platform.OS === "android" ? "plain" : undefined}
       />
     );
@@ -1036,11 +1038,11 @@ export function HomeScreen(props: HomeScreenProps) {
                   itemLayoutAnimation={HIERARCHY_LAYOUT_TRANSITION}
                   viewabilityConfig={THREAD_ACTIVITY_VIEWABILITY_CONFIG}
                   renderScrollComponent={Platform.OS === "ios" ? renderHomeScrollView : undefined}
-                  data={threadListV2Items}
+                  data={placedItems}
                   renderItem={renderV2Item}
                   keyExtractor={v2KeyExtractor}
                   getItemType={(item) => item.type}
-                  itemsAreEqual={hierarchyItemsAreEqual}
+                  itemsAreEqual={homeHierarchyRowsAreEqual}
                   estimatedItemSize={ESTIMATED_THREAD_LIST_V2_ROW_HEIGHT}
                   drawDistance={THREAD_LIST_V2_DRAW_DISTANCE}
                   recycleItems

@@ -1,3 +1,4 @@
+import { T, useGT } from "gt-react";
 import { ChevronDownIcon } from "lucide-react";
 
 import { cn } from "../../lib/utils";
@@ -35,6 +36,7 @@ export function SidebarProjectsHeading(props: {
   readonly working: ShelfToggle;
   readonly snoozed: ShelfToggle;
 }) {
+  const gt = useGT();
   const bothShelves = props.working.count > 0 && props.snoozed.count > 0;
   return (
     <li
@@ -48,10 +50,17 @@ export function SidebarProjectsHeading(props: {
           bothShelves && "@max-[14rem]:sr-only",
         )}
       >
-        Projects
+        <T>Projects</T>
       </span>
-      <ShelfToggleButton label="Working" testId="sidebar-working-shelf-toggle" {...props.working} />
-      <ShelfToggleButton label="Snoozed" {...props.snoozed} />
+      <ShelfToggleButton
+        label={gt("Working", { $context: "sidebar section" })}
+        testId="sidebar-working-shelf-toggle"
+        {...props.working}
+      />
+      <ShelfToggleButton
+        label={gt("Snoozed", { $context: "sidebar section" })}
+        {...props.snoozed}
+      />
     </li>
   );
 }

@@ -13,8 +13,10 @@ import {
   type SquireId,
   type SquireRole,
   type ThreadId,
+  type AgentFeedbackMode,
 } from "@lecturn/contracts";
 import * as Context from "effect/Context";
+import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import { formatThreadLink, hostedThreadLink } from "@lecturn/shared/threadLinks";
@@ -25,8 +27,10 @@ const ALL_MCP_CAPABILITIES = [
   "worktree",
   "device",
   "pull-requests",
+  "issues",
   "app",
   "squire",
+  "background-wait",
 ] as const;
 export type McpCapability = (typeof ALL_MCP_CAPABILITIES)[number];
 
@@ -59,6 +63,8 @@ export interface McpClientCaller {
    * session as `linkOrigin`, and it changes only that work (`linkOrigin.ts`).
    */
   readonly linked?: boolean | undefined;
+  /** When a peer link's session ends unless it is used again, answered as `Lecturn-Link-Expires-At`. */
+  readonly linkExpiresAt?: DateTime.Utc | undefined;
   /**
    * Narrower modes the client asked for on this request (`Lecturn-Mode-Limit`):
    * another environment passing on the limits of the agent it calls for.
@@ -87,6 +93,12 @@ export const THREAD_CLI_LABEL = "lecturn thread cli";
  */
 export const isLecturnCaller = ({ client }: Pick<McpInvocationScope, "client">): boolean =>
   client !== undefined && (client.linked === true || client.label === THREAD_CLI_LABEL);
+
+/**
+ * `Lecturn-Link-Expires-At: <ISO time>` answers a peer link's request with when its
+ * session now ends. Using a link renews it, so the linking side keeps this.
+ */
+export const LINK_EXPIRES_AT_HEADER = "lecturn-link-expires-at";
 
 /**
  * `Lecturn-Sender-Thread: <environmentId>/<threadId>/<title>`, each URI-encoded: the
@@ -142,10 +154,12 @@ export const withRuntimeModeCeiling = (
   scope: McpInvocationScope,
   ceiling: RuntimeMode | undefined,
 ): McpInvocationScope => {
-  if (ceiling === undefined || scope.client === undefined) return scope;
+  if (ceiling === undefined) return scope;
+  if (scope.client === undefined) return { ...scope, runtimeModeCeiling: ceiling };
   const asked = scope.client.narrowedTo;
   return {
     ...scope,
+    runtimeModeCeiling: ceiling,
     client: {
       ...scope.client,
       narrowedTo: {
@@ -158,6 +172,9 @@ export const withRuntimeModeCeiling = (
     },
   };
 };
+
+/** "list": a Stave space on a forge, whose several checkouts no tool input tells apart. */
+export type McpForgeAccess = boolean | "list";
 
 /** Thread callers default to their own thread; client callers need thread for tools that act as the caller. */
 export interface McpInvocationScope {
@@ -176,11 +193,19 @@ export interface McpInvocationScope {
   readonly squire?: McpSquireCaller | undefined;
   /** False while the Linked environments beta is off here; `/mcp` reads it per request. */
   readonly linkedEnvironments?: boolean;
+  /** The Agent feedback mode here; `/mcp` reads it per request. Unset is off. */
+  readonly agentFeedback?: AgentFeedbackMode;
+  /** The broadest runtime mode an administrator lets a thread run in here. Unset is full access. */
+  readonly runtimeModeCeiling?: RuntimeMode | undefined;
+  /** True while Labs → Workflows is on here; `/mcp` reads it per request. Unset is off. */
+  readonly workflows?: boolean;
   /**
    * The origin this `/mcp` request reached, e.g. a Lecturn Connect tunnel. Hosted clients cannot
    * see the URL they were configured with, so links they must fetch carry it. Unset in-process.
    */
   readonly origin?: string | undefined;
+  /** What the calling thread's project can do on its forge; `/mcp` reads it per request. */
+  readonly forge?: McpForgeAccess;
 }
 
 /**
@@ -215,12 +240,93 @@ export const hiddenFromSubagents = (): boolean => {
   return scope?.thread?.subagent !== true;
 };
 
+/**
+ * `McpSchema.EnabledWhen` for tools that act as the calling thread: a client
+ * from outside has none. Discovery only; `McpToolAccess` still refuses the
+ * call, and `toLayer` requires this on every thread-bound declaration.
+ */
+export const hiddenFromOutsideClients = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope === undefined || scope.thread !== undefined;
+};
+
+/**
+ * `McpSchema.EnabledWhen` for the issue tools: only the owner's own threads hold "issues", so
+ * outside clients, linked environments, app threads and Squires are not offered what would refuse.
+ */
+export const hiddenWithoutIssues = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope === undefined || scope.capabilities.has("issues");
+};
+
+/** `hiddenFromOutsideClients`, and hidden from a thread whose provider cannot hold for background work. */
+export const hiddenWithoutBackgroundWait = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return (
+    scope === undefined || (scope.thread !== undefined && scope.capabilities.has("background-wait"))
+  );
+};
+
+/** `McpSchema.EnabledWhen` for tools only a client outside a thread drives, such as the CLI. */
+export const hiddenFromThreads = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope?.thread === undefined;
+};
+
 /** `McpSchema.EnabledWhen` for tools that only serve links, hidden while the beta is off. */
 export const hiddenWhileLinksOff = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return scope?.linkedEnvironments !== false;
 };
+
+/** `McpSchema.EnabledWhen` for agent feedback tools, for every client including `lecturn feedback`. */
+export const hiddenWhileFeedbackOff = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope?.agentFeedback !== undefined && scope.agentFeedback !== "off";
+};
+
+/** `McpSchema.EnabledWhen` for the workflow tool and event types: outside clients only, while Workflows is on. */
+export const hiddenUnlessWorkflowEvents = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return (
+    scope !== undefined &&
+    scope.thread === undefined &&
+    scope.workflows === true &&
+    // Lecturn: a linked environment is not told, as runs carry the owner's questions and reasons.
+    scope.client?.linked !== true
+  );
+};
+
+/** `McpSchema.EnabledWhen` for tools that act on the thread's forge, hidden where it has none. */
+export const hiddenWithoutForge = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope?.forge !== false;
+};
+
+/** `hiddenWithoutForge`, for tools that also need the thread's one checkout, which a Stave space lacks. */
+export const hiddenWithoutCheckout = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope?.forge !== false && scope?.forge !== "list";
+};
+
+/**
+ * Lecturn: marks a tool that changes something outside Lecturn, such as a forge or an issue
+ * tracker. Its handler must be a `McpToolAccess.writesOutside`; the list offers it only to callers
+ * which that admits.
+ */
+export const OutsideWrite = Context.Reference<boolean>(
+  "lecturn/mcp/McpInvocationContext/OutsideWrite",
+  { defaultValue: () => false },
+);
 
 export type McpCapabilityError<C extends McpCapability> = C extends "preview"
   ? PreviewAutomationUnavailableError

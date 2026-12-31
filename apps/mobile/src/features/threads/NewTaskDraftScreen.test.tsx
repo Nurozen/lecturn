@@ -45,6 +45,7 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("react-native-keyboard-controller", () => ({
   KeyboardController: { dismiss: vi.fn() },
+  KeyboardStickyView: native.noop,
 }));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({
@@ -67,10 +68,13 @@ vi.mock("../sharing/IncomingShareProvider", async () => {
   const { makeIncomingShareImports } = await import("./incomingShareImport");
   const { selectIncomingShareAttachmentsForServer } =
     await import("../sharing/incoming-share-model");
+  const { Atom } = await import("effect/reactivity");
   const { appAtomRegistry } = await import("../../state/atom-registry");
   const drafts = await import("../../state/use-composer-drafts");
   return {
     useIncomingShare: () => native.shareInbox,
+    handedShareIdAtom: Atom.family(() => Atom.make<string | null>(null)),
+    noHandedShareIdAtom: Atom.make<string | null>(null),
     // Share imports run as a service outside the screen; this one reads the fixture inbox.
     incomingShareImports: makeIncomingShareImports({
       registry: appAtomRegistry,
@@ -138,6 +142,13 @@ vi.mock("../../state/entities", () => ({
   useEnvironmentServerConfig: () => null,
   useServerConfigs: () => new Map(),
   useThreadListingCapabilities: () => new Map(),
+}));
+vi.mock("../../state/preferences", async () => {
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  return { mobilePreferencesAtom: Atom.make(AsyncResult.success({})) };
+});
+vi.mock("../../state/use-worktree-repository-choices", () => ({
+  useWorktreeRepositoryChoices: () => ({ choices: [], tracksGitRepositories: false }),
 }));
 vi.mock("../../state/project-has-threads", () => ({ useProjectHasThreads: () => false }));
 vi.mock("../triage/usePrepareTriage", () => ({ usePrepareTriage: () => vi.fn() }));

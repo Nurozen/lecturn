@@ -1,3 +1,4 @@
+import { T, useGT } from "gt-react-native";
 import { AppBar } from "../../components/ui/AppBar";
 import { Button } from "../../components/ui/Button";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
@@ -16,6 +17,10 @@ import { useRemoteConnections } from "../../state/use-remote-environment-registr
 import { CloudEnvironmentRows } from "../connection/CloudEnvironmentRows";
 import { splitEnvironmentSections } from "../connection/environmentSections";
 import { useConnectionController } from "../connection/useConnectionController";
+import {
+  ConnectionTracesSwitch,
+  connectionTracesAvailable,
+} from "../observability/ConnectionTracesSwitch";
 import { optOutOfConnectOnboarding } from "./connectOnboardingOptOut";
 import { TeamSelector } from "./TeamSelector";
 import { useConnectAccounts } from "./knownAccounts";
@@ -32,6 +37,7 @@ export function ConnectOnboardingRouteScreen(
 }
 
 function ConfiguredConnectOnboardingRouteScreen(props: { readonly accountId?: string }) {
+  const gt = useGT();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const auth = useAuth({ treatPendingAsSignedOut: false });
@@ -71,10 +77,10 @@ function ConfiguredConnectOnboardingRouteScreen(props: { readonly accountId?: st
     <View collapsable={false} className="flex-1 bg-sheet">
       <ArcaneBackdrop />
       <AppBar
-        title="Set up Lecturn Connect"
+        title={gt("Set up {product}", { product: "Lecturn Connect" })}
         onClose={handleClose}
         refresh={{
-          accessibilityLabel: "Refresh environments",
+          accessibilityLabel: gt("Refresh environments"),
           disabled: isRefreshing,
           onPress: handleRefresh,
         }}
@@ -85,17 +91,19 @@ function ConfiguredConnectOnboardingRouteScreen(props: { readonly accountId?: st
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
         className="flex-1"
-        contentInset={{ bottom: Math.max(insets.bottom, 18) + 18 }}
         contentContainerStyle={{
           gap: 16,
           paddingHorizontal: 20,
           paddingTop: 16,
+          paddingBottom: Math.max(insets.bottom, 18) + 18,
         }}
         refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={handleRefresh} />}
       >
         <Text className="text-sm leading-normal text-foreground-muted">
-          Managed Connect uses your account’s active subscription, trial, or complimentary access.
-          Signing in alone does not activate managed access.
+          <T>
+            Managed Connect uses your account’s active subscription, trial, or complimentary access.
+            Signing in alone does not activate managed access.
+          </T>
         </Text>
         {isSignedIn ? (
           <CloudEnvironmentRows
@@ -108,13 +116,28 @@ function ConfiguredConnectOnboardingRouteScreen(props: { readonly accountId?: st
         ) : (
           <View collapsable={false} className="rounded-[24px] bg-grouped-card p-5">
             <Text className="text-sm leading-normal text-foreground-muted">
-              Sign in to your Lecturn account to set up Lecturn Connect.
+              {gt("Sign in to your Lecturn account to set up {product}.", {
+                product: "Lecturn Connect",
+              })}
             </Text>
           </View>
         )}
 
+        {isSignedIn && connectionTracesAvailable ? (
+          <View collapsable={false} className="gap-2">
+            <View collapsable={false} className="overflow-hidden rounded-[24px] bg-grouped-card">
+              <ConnectionTracesSwitch />
+            </View>
+            <Text className="px-2 text-sm leading-normal text-foreground-muted">
+              {gt(
+                "Helps the Lecturn team fix connection problems. Traces hold timings, error types, an ID for this app session, and the app version, never your threads, prompts, or code. You can change this in Settings > About Lecturn > Diagnostics.",
+              )}
+            </Text>
+          </View>
+        ) : null}
+
         {userId ? (
-          <Button label={"Don't show this again"} tone="text" onPress={handleDontShowAgain} />
+          <Button label={gt("Don't show this again")} tone="text" onPress={handleDontShowAgain} />
         ) : null}
         <TeamSelector accountId={userId} />
       </ScrollView>

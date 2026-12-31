@@ -1,3 +1,5 @@
+import { msg, useGT } from "gt-react";
+import { m } from "~/i18n/messages";
 import { useAuth, useClerk } from "@clerk/react";
 import { useAtomValue } from "@effect/atom-react";
 import { accountOwnerTarget } from "@lecturn/client-runtime/connection";
@@ -41,16 +43,19 @@ function settleSignInAgain(clerk: Clerk, known: KnownConnectAccounts): void {
     stopWatching();
     return;
   }
-  const rejected = unexpectedSignInToReject({
-    pending,
-    knownAccountIds: known.accountIds,
-    needsSignIn: known.needsSignIn,
-  });
+  const rejected = unexpectedSignInToReject(
+    {
+      pending,
+      knownAccountIds: known.accountIds,
+      needsSignIn: known.needsSignIn,
+    },
+    m,
+  );
   if (rejected === null) return;
   stopWatching();
   toastManager.add({
     type: "warning",
-    title: "That account was not added",
+    title: m(msg("That account was not added")),
     description: rejected.reason,
   });
   void runConnectSignOut({
@@ -63,7 +68,7 @@ function settleSignInAgain(clerk: Clerk, known: KnownConnectAccounts): void {
   }).catch((cause: unknown) =>
     toastManager.add({
       type: "error",
-      title: "Could not sign that account out",
+      title: m(msg("Could not sign that account out")),
       description: cause instanceof Error ? cause.message : undefined,
     }),
   );
@@ -85,8 +90,8 @@ const reportPendingFlow = (event: PromiseRejectionEvent) => {
   event.preventDefault();
   toastManager.add({
     type: "warning",
-    title: "A sign-in is already waiting in your browser",
-    description: "Finish or close it there, then try again.",
+    title: m(msg("A sign-in is already waiting in your browser")),
+    description: m(msg("Finish or close it there, then try again.")),
   });
 };
 
@@ -96,6 +101,7 @@ const reportPendingFlow = (event: PromiseRejectionEvent) => {
  * new who comes out of "Sign in again" past a closed gate is signed out again.
  */
 export function useConnectSignIn() {
+  const gt = useGT();
   const clerk = useClerk();
   // `clerk` keeps one identity while its environment loads behind it, so the
   // read below is keyed on `isLoaded` to run again once Clerk is ready.
@@ -135,10 +141,10 @@ export function useConnectSignIn() {
       toastManager.add({
         type: "error",
         title: isOAuthFlowPendingError(cause)
-          ? "A sign-in is already waiting in your browser"
-          : "Could not open sign-in",
+          ? gt("A sign-in is already waiting in your browser")
+          : gt("Could not open sign-in"),
         description: isOAuthFlowPendingError(cause)
-          ? "Finish or close it there, then try again."
+          ? gt("Finish or close it there, then try again.")
           : cause instanceof Error
             ? cause.message
             : undefined,

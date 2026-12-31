@@ -1,3 +1,4 @@
+import { T, useGT } from "gt-react-native";
 import { useEffect } from "react";
 import { Pressable, View } from "react-native";
 import Animated, {
@@ -20,6 +21,7 @@ export function AccountSectionHeader({
   readonly item: HomeAccountHeaderListItem;
   readonly onToggle: () => void;
 }) {
+  const gt = useGT();
   const { accent, dark } = useGlassPalette();
   const angle = useSharedValue(item.collapsed ? 0 : 90);
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- animates the Reanimated chevron rotation to the collapsed state
@@ -33,7 +35,7 @@ export function AccountSectionHeader({
     );
   }, [angle, item.collapsed]);
   const chevronStyle = useAnimatedStyle(() => ({ transform: [{ rotate: `${angle.value}deg` }] }));
-  const label = item.account?.label ?? "Direct connections";
+  const label = item.account?.label ?? gt("Direct connections");
   return (
     <Pressable
       onPress={onToggle}
@@ -56,7 +58,9 @@ export function AccountSectionHeader({
         </AppText>
       </View>
       {item.account && !item.account.signedIn ? (
-        <AppText className="mt-1 text-xs text-foreground-muted">Sign in again</AppText>
+        <AppText className="mt-1 text-xs text-foreground-muted">
+          <T>Sign in again</T>
+        </AppText>
       ) : null}
       {item.attention ? (
         <AppText className="mt-1 text-xs text-primary">{item.attention}</AppText>

@@ -4,6 +4,7 @@ import {
   type SquireSnapshotEntry,
 } from "@lecturn/client-runtime/state/squire";
 import type { EnvironmentId, SquireCompanion as SquireCompanionChoice } from "@lecturn/contracts";
+import { msg, T, useGT, useMessages } from "gt-react";
 
 import { SquireCompanion } from "../SquireCompanion";
 import { useSquireIndicator } from "../SquireHeader";
@@ -19,17 +20,51 @@ import {
 } from "./SquireSetupLayout";
 
 const PRESENCE = [
-  { value: "figure", label: "Figure" },
-  { value: "emblem", label: "Emblem" },
+  { value: "figure", label: msg("Figure", { $context: "how a Squire is shown, a person" }) },
+  { value: "emblem", label: msg("Emblem", { $context: "how a Squire is shown, a badge" }) },
 ] as const;
-const APPEARANCE = setupOptions(RIG_CHOICES.appearance);
-const HOOD = setupOptions(RIG_CHOICES.hood);
-const EQUIPMENT = setupOptions(RIG_CHOICES.equipment);
-const FRAME = setupOptions(EMBLEM_CHOICES.frame);
-const WEIGHT = setupOptions(EMBLEM_CHOICES.weight);
-const GLOW = setupOptions(EMBLEM_CHOICES.glow);
-const MOTION = setupOptions(RIG_CHOICES.motion);
-const PALETTE = setupOptions(SQUIRE_PALETTE_CHOICES);
+const APPEARANCE = setupOptions(RIG_CHOICES.appearance, {
+  female: msg("Female", { $context: "a Squire's figure" }),
+  male: msg("Male", { $context: "a Squire's figure" }),
+});
+const HOOD = setupOptions(RIG_CHOICES.hood, {
+  down: msg("Down", { $context: "the figure's hood is down" }),
+  up: msg("Up", { $context: "the figure's hood is up" }),
+});
+const EQUIPMENT = setupOptions(RIG_CHOICES.equipment, {
+  helmet: msg("Helmet"),
+  lance: msg("Lance", { $context: "a knight's weapon" }),
+  astrolabe: msg("Astrolabe"),
+  grimoire: msg("Grimoire"),
+  armillary: msg("Armillary", { $context: "an armillary sphere" }),
+  none: msg("None", { $context: "the figure holds nothing" }),
+});
+const FRAME = setupOptions(EMBLEM_CHOICES.frame, {
+  bare: msg("Bare", { $context: "frame of an emblem" }),
+  orbit: msg("Orbit", { $context: "frame of an emblem" }),
+  seal: msg("Seal", { $context: "frame of an emblem" }),
+});
+const WEIGHT = setupOptions(EMBLEM_CHOICES.weight, {
+  regular: msg("Regular", { $context: "line weight of an emblem" }),
+  fine: msg("Fine", { $context: "line weight of an emblem" }),
+  bold: msg("Bold", { $context: "line weight of an emblem" }),
+});
+const GLOW = setupOptions(EMBLEM_CHOICES.glow, {
+  soft: msg("Soft", { $context: "glow of an emblem" }),
+  bright: msg("Bright", { $context: "glow of an emblem" }),
+  none: msg("None", { $context: "glow of an emblem" }),
+});
+const MOTION = setupOptions(RIG_CHOICES.motion, {
+  subtle: msg("Subtle", { $context: "how much a Squire's figure moves" }),
+  lively: msg("Lively", { $context: "how much a Squire's figure moves" }),
+  still: msg("Still", { $context: "how much a Squire's figure moves" }),
+});
+const PALETTE = setupOptions(SQUIRE_PALETTE_CHOICES, {
+  brass: msg("Brass", { $context: "colour name" }),
+  moonstone: msg("Moonstone", { $context: "colour name" }),
+  sage: msg("Sage", { $context: "colour name" }),
+  rose: msg("Rose", { $context: "colour name" }),
+});
 
 /** The companion choice, with a live preview that outranks the view's panel for the one live rig. */
 export function SquireCompanionSection(
@@ -40,6 +75,7 @@ export function SquireCompanionSection(
     readonly entry: SquireSnapshotEntry | null;
   },
 ) {
+  const gt = useGT();
   const { draft, update, disabled, isLead, environmentId, entry } = props;
   const companion = draft.companion;
   const set = (patch: Partial<SquireCompanionChoice>) =>
@@ -47,9 +83,9 @@ export function SquireCompanionSection(
       companion: squireCompanionForRole({ ...companion, ...patch }, isLead ? "lead" : "squire"),
     });
   const figure = companion.presence === "figure";
-  const name = draft.name.trim() || "New Squire";
+  const name = draft.name.trim() || gt("New Squire");
   return (
-    <SetupSection title="Companion">
+    <SetupSection title={gt("Companion", { $context: "a Squire's figure or emblem" })}>
       <div className="flex flex-col gap-3">
         {entry === null ? (
           <SquirePreviewFigure
@@ -57,7 +93,7 @@ export function SquireCompanionSection(
             isLead={isLead}
             name={name}
             figureState="idle"
-            stateLine="Idle · new Squire"
+            stateLine={gt("Idle · new Squire")}
           />
         ) : (
           <SquireLivePreview
@@ -69,9 +105,9 @@ export function SquireCompanionSection(
           />
         )}
         <div className="flex flex-col gap-2">
-          <SetupRow label="Presence">
+          <SetupRow label={gt("Presence", { $context: "how a Squire is shown, figure or emblem" })}>
             <SetupSegmented
-              label="Presence"
+              label={gt("Presence", { $context: "how a Squire is shown, figure or emblem" })}
               value={companion.presence}
               options={PRESENCE}
               disabled={disabled}
@@ -80,27 +116,27 @@ export function SquireCompanionSection(
           </SetupRow>
           {figure ? (
             <>
-              <SetupRow label="Appearance">
+              <SetupRow label={gt("Appearance")}>
                 <SetupSegmented
-                  label="Appearance"
+                  label={gt("Appearance")}
                   value={companion.appearance}
                   options={APPEARANCE}
                   disabled={disabled}
                   onChange={(appearance) => set({ appearance })}
                 />
               </SetupRow>
-              <SetupRow label="Hood">
+              <SetupRow label={gt("Hood", { $context: "part of a Squire's look" })}>
                 <SetupSegmented
-                  label="Hood"
+                  label={gt("Hood", { $context: "part of a Squire's look" })}
                   value={companion.hood}
                   options={HOOD}
                   disabled={disabled}
                   onChange={(hood) => set({ hood })}
                 />
               </SetupRow>
-              <SetupRow label="Equipment">
+              <SetupRow label={gt("Equipment")}>
                 <SetupSelect
-                  label="Equipment"
+                  label={gt("Equipment")}
                   value={companion.equipment}
                   options={EQUIPMENT}
                   disabled={disabled}
@@ -110,27 +146,27 @@ export function SquireCompanionSection(
             </>
           ) : (
             <>
-              <SetupRow label="Frame">
+              <SetupRow label={gt("Frame", { $context: "part of an emblem's look" })}>
                 <SetupSelect
-                  label="Frame"
+                  label={gt("Frame", { $context: "part of an emblem's look" })}
                   value={companion.frame}
                   options={FRAME}
                   disabled={disabled}
                   onChange={(frame) => set({ frame })}
                 />
               </SetupRow>
-              <SetupRow label="Weight">
+              <SetupRow label={gt("Weight", { $context: "line weight of an emblem" })}>
                 <SetupSelect
-                  label="Weight"
+                  label={gt("Weight", { $context: "line weight of an emblem" })}
                   value={companion.weight}
                   options={WEIGHT}
                   disabled={disabled}
                   onChange={(weight) => set({ weight })}
                 />
               </SetupRow>
-              <SetupRow label="Glow">
+              <SetupRow label={gt("Glow", { $context: "part of an emblem's look" })}>
                 <SetupSelect
-                  label="Glow"
+                  label={gt("Glow", { $context: "part of an emblem's look" })}
                   value={companion.glow}
                   options={GLOW}
                   disabled={disabled}
@@ -139,12 +175,14 @@ export function SquireCompanionSection(
               </SetupRow>
             </>
           )}
-          <SetupRow label="Palette">
+          <SetupRow label={gt("Palette", { $context: "colour palette of a Squire" })}>
             {isLead ? (
-              <span className="text-sm text-muted-foreground">Gold, the Lead's</span>
+              <span className="text-sm text-muted-foreground">
+                <T>Gold, the Lead's</T>
+              </span>
             ) : (
               <SetupSelect
-                label="Palette"
+                label={gt("Palette", { $context: "colour palette of a Squire" })}
                 value={companion.palette === "gold" ? "brass" : companion.palette}
                 options={PALETTE}
                 disabled={disabled}
@@ -152,9 +190,9 @@ export function SquireCompanionSection(
               />
             )}
           </SetupRow>
-          <SetupRow label="Motion">
+          <SetupRow label={gt("Motion")}>
             <SetupSelect
-              label="Motion"
+              label={gt("Motion")}
               value={companion.motion}
               options={MOTION}
               disabled={disabled}
@@ -175,6 +213,7 @@ function SquireLivePreview(props: {
   readonly isLead: boolean;
   readonly name: string;
 }) {
+  const m = useMessages();
   const { entry } = props;
   const indicator = useSquireIndicator(props.environmentId, entry);
   return (
@@ -183,12 +222,15 @@ function SquireLivePreview(props: {
       isLead={props.isLead}
       name={props.name}
       figureState={squireFigureState(indicator.state)}
-      stateLine={squireStateLine({
-        squire: entry.squire,
-        indicator,
-        openDecisionCount: entry.openDecisionCount,
-        heldCount: entry.held.length,
-      })}
+      stateLine={squireStateLine(
+        {
+          squire: entry.squire,
+          indicator,
+          openDecisionCount: entry.openDecisionCount,
+          heldCount: entry.held.length,
+        },
+        m,
+      )}
     />
   );
 }
@@ -200,6 +242,7 @@ function SquirePreviewFigure(props: {
   readonly figureState: ReturnType<typeof squireFigureState>;
   readonly stateLine: string;
 }) {
+  const gt = useGT();
   return (
     // On the sheet's own surface, as the view's panel shows it (facing the same way): a figure
     // 240 x 300 on the 1122 x 1402 stage, an emblem 240 square.
@@ -209,7 +252,7 @@ function SquirePreviewFigure(props: {
         state={props.figureState}
         placement="overlay"
         crest={props.isLead}
-        label={`${props.name} preview: ${props.stateLine}`}
+        label={gt("{name} preview: {state}", { name: props.name, state: props.stateLine })}
         className="w-60"
         facesContent
       />

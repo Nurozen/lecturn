@@ -1,3 +1,4 @@
+import { T, useGT } from "gt-react";
 import { FolderIcon } from "lucide-react";
 
 import { useThreadSelectionStore } from "../../threadSelectionStore";
@@ -22,20 +23,26 @@ interface AppScopeItem {
   readonly iconDataUrl: string | null;
 }
 
-const ALL_APPS: AppScopeItem = { value: "all", label: "All apps", iconDataUrl: null };
+const ALL_APPS_VALUE = "all";
 
 /** Apps mode's scope row picker: every app, or one app with its header and workspaces. */
 export function AppsScopePicker() {
+  const gt = useGT();
   const apps = useAppsSidebarApps({ withThreads: false });
   const scopeKey = useUiStateStore((state) => state.sidebarAppScopeKey);
   const setScopeKey = useUiStateStore((state) => state.setSidebarAppScopeKey);
   const clearSelection = useThreadSelectionStore((state) => state.clearSelection);
   const selected = resolveAppsSidebarScope(apps, scopeKey);
+  const allApps: AppScopeItem = {
+    value: ALL_APPS_VALUE,
+    label: gt("All apps"),
+    iconDataUrl: null,
+  };
   const items: AppScopeItem[] = [
-    ALL_APPS,
+    allApps,
     ...apps.map((app) => ({ value: app.appId, label: app.name, iconDataUrl: app.iconDataUrl })),
   ];
-  const selectedItem = items.find((item) => item.value === selected?.appId) ?? ALL_APPS;
+  const selectedItem = items.find((item) => item.value === selected?.appId) ?? allApps;
 
   return (
     <Combobox
@@ -47,7 +54,7 @@ export function AppsScopePicker() {
       onValueChange={(item) => {
         if (!item) return;
         clearSelection();
-        setScopeKey(item.value === ALL_APPS.value ? null : item.value);
+        setScopeKey(item.value === ALL_APPS_VALUE ? null : item.value);
       }}
     >
       <ComboboxTrigger
@@ -65,12 +72,14 @@ export function AppsScopePicker() {
         align="start"
         className="max-w-[min(18rem,var(--available-width))] overflow-hidden"
       >
-        <ComboboxSearchInput aria-label="Search apps" placeholder="Search apps..." />
-        <ComboboxEmpty>No matching apps.</ComboboxEmpty>
+        <ComboboxSearchInput aria-label={gt("Search apps")} placeholder={gt("Search apps...")} />
+        <ComboboxEmpty>
+          <T>No matching apps.</T>
+        </ComboboxEmpty>
         <ComboboxList>
           {(item: AppScopeItem) => (
             <ComboboxItem key={item.value} hideIndicator value={item}>
-              {item === ALL_APPS ? (
+              {item.value === ALL_APPS_VALUE ? (
                 <FolderIcon aria-hidden className="size-4 shrink-0" />
               ) : (
                 <AppIcon iconDataUrl={item.iconDataUrl} />

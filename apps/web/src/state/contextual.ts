@@ -1,3 +1,6 @@
+import { msg } from "gt-react";
+import { m } from "~/i18n/messages";
+import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
 import { createContextualEnvironmentAtoms } from "@lecturn/client-runtime/state/contextual";
 import {
   AuthAccessWriteScope,
@@ -42,7 +45,8 @@ export function useContextualAvailable(environmentId: EnvironmentId | null) {
 }
 
 export function contextualErrorMessage(error: unknown): string {
-  return error instanceof Error
-    ? error.message
-    : "The Contextual request could not be completed. Try again.";
+  return (
+    thrownErrorMessage(error, m) ??
+    m(msg("The Contextual request could not be completed. Try again."))
+  );
 }

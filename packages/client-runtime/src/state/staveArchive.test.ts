@@ -1,3 +1,4 @@
+import { mFallback } from "gt-i18n";
 import {
   ProjectId,
   type StaveDryRunPlan,
@@ -113,11 +114,9 @@ describe("existingStaveSpaces", () => {
   it("labels archives with their date and entry, active spaces with their repos", () => {
     const listed = existingStaveSpaces({ rows, projects, kind: "space", showArchived: true });
     const format = (iso: string) => iso.slice(0, 10);
-    expect(listed.entries.map((entry) => existingStaveSpaceDetail(entry, format))).toEqual([
-      "api",
-      "Archived 2026-09-05 · alpha-20260905",
-      "Archived 2026-09-02 · alpha",
-    ]);
+    expect(
+      listed.entries.map((entry) => existingStaveSpaceDetail(entry, mFallback, format)),
+    ).toEqual(["api", "Archived 2026-09-05 · alpha-20260905", "Archived 2026-09-02 · alpha"]);
   });
 });
 
@@ -213,22 +212,40 @@ function fakeClient(options: {
 
 describe("archive undo", () => {
   it("builds the toast from a saga archive and restores forward from the listing", async () => {
-    const undo = staveArchiveUndo({
-      kind: "sagaArchive",
-      result: {
-        sagaId: "sg",
-        action: "archived",
-        memory: "keep",
-        notes: [],
-        sagaPath: `${WORK}/sg`,
-        sagaArchivedPath: `${WORK}/.archive/sg`,
-        members: [
-          { id: "m2", action: "archived", path: `${WORK}/m2`, archivedPath: `${WORK}/.archive/m2` },
-          { id: "m1", action: "archived", path: `${WORK}/m1`, archivedPath: `${WORK}/.archive/m1` },
-          { id: "m0", action: "skipped", path: `${WORK}/m0`, archivedPath: `${WORK}/.archive/m0` },
-        ],
+    const undo = staveArchiveUndo(
+      {
+        kind: "sagaArchive",
+        result: {
+          sagaId: "sg",
+          action: "archived",
+          memory: "keep",
+          notes: [],
+          sagaPath: `${WORK}/sg`,
+          sagaArchivedPath: `${WORK}/.archive/sg`,
+          members: [
+            {
+              id: "m2",
+              action: "archived",
+              path: `${WORK}/m2`,
+              archivedPath: `${WORK}/.archive/m2`,
+            },
+            {
+              id: "m1",
+              action: "archived",
+              path: `${WORK}/m1`,
+              archivedPath: `${WORK}/.archive/m1`,
+            },
+            {
+              id: "m0",
+              action: "skipped",
+              path: `${WORK}/m0`,
+              archivedPath: `${WORK}/.archive/m0`,
+            },
+          ],
+        },
       },
-    });
+      mFallback,
+    );
     expect(undo).toMatchObject({
       kind: "saga",
       title: "Saga archived",
@@ -242,7 +259,7 @@ describe("archive undo", () => {
       ],
     });
     const states: StaveArchiveTaskState[] = [];
-    const final = await undoStaveArchive(client, undo!, (state) => states.push(state));
+    const final = await undoStaveArchive(client, undo!, mFallback, (state) => states.push(state));
     expect(ran.map((operation) => operation.kind === "restoreSpace" && operation.from)).toEqual([
       "sg",
       "m1",
@@ -258,12 +275,15 @@ describe("archive undo", () => {
   });
 
   it("fails clearly when the archive is no longer listed", async () => {
-    const undo = staveArchiveUndo({
-      kind: "archiveSpace",
-      result: { spaceId: "a", archivedPath: `${WORK}/.archive/a`, memory: "keep", notes: [] },
-    })!;
+    const undo = staveArchiveUndo(
+      {
+        kind: "archiveSpace",
+        result: { spaceId: "a", archivedPath: `${WORK}/.archive/a`, memory: "keep", notes: [] },
+      },
+      mFallback,
+    )!;
     const { client, ran } = fakeClient({ rows: [] });
-    expect(await undoStaveArchive(client, undo)).toEqual({
+    expect(await undoStaveArchive(client, undo, mFallback)).toEqual({
       status: "failed",
       message: `The archive at ${WORK}/.archive/a is gone.`,
     });
@@ -279,7 +299,11 @@ describe("restoreStaveArchive", () => {
         operation.kind === "restoreSpace" && operation.from === "sg" ? "space_exists: sg" : null,
     });
     expect(
-      await restoreStaveArchive(client, { row: saga, rows: [saga, row("m1", { basename: "m1" })] }),
+      await restoreStaveArchive(
+        client,
+        { row: saga, rows: [saga, row("m1", { basename: "m1" })] },
+        mFallback,
+      ),
     ).toEqual({
       status: "failed",
       message: "space_exists: sg",
@@ -294,7 +318,11 @@ describe("restoreStaveArchive", () => {
         operation.kind === "restoreSpace" && operation.from === "m1" ? "space_exists: m1" : null,
     });
     expect(
-      await restoreStaveArchive(client, { row: saga, rows: [saga, row("m1", { basename: "m1" })] }),
+      await restoreStaveArchive(
+        client,
+        { row: saga, rows: [saga, row("m1", { basename: "m1" })] },
+        mFallback,
+      ),
     ).toEqual({
       status: "failed",
       message: "Restored sg, but restoring m1 failed: space_exists: m1",
@@ -305,7 +333,7 @@ describe("restoreStaveArchive", () => {
 describe("deleteStaveArchive", () => {
   it("restores then destroys a space through the ordinary destroy", async () => {
     const { client, ran } = fakeClient({});
-    const final = await deleteStaveArchive(client, row("a", { basename: "a-2026" }));
+    const final = await deleteStaveArchive(client, row("a", { basename: "a-2026" }), mFallback);
     expect(final.status).toBe("finished");
     expect(ran).toEqual([
       expect.objectContaining({ kind: "restoreSpace", from: "a-2026" }),
@@ -347,7 +375,11 @@ describe("deleteStaveArchive", () => {
         },
       },
     });
-    const final = await deleteStaveArchive(client, row("sg", { basename: "sg", isSaga: true }));
+    const final = await deleteStaveArchive(
+      client,
+      row("sg", { basename: "sg", isSaga: true }),
+      mFallback,
+    );
     expect(final).toMatchObject({ status: "failed" });
     expect(final.status === "failed" && final.message).toContain("members m1 are still live");
     expect(ran.map((operation) => operation.kind)).toEqual(["restoreSpace"]);
@@ -357,7 +389,7 @@ describe("deleteStaveArchive", () => {
     const { client } = fakeClient({
       fail: (operation) => (operation.kind === "destroySpace" ? "worktree is dirty" : null),
     });
-    const final = await deleteStaveArchive(client, row("a", { basename: "a-2026" }));
+    const final = await deleteStaveArchive(client, row("a", { basename: "a-2026" }), mFallback);
     expect(final).toEqual({
       status: "failed",
       message: "a was restored and is active again, but deleting it failed: worktree is dirty",
@@ -377,10 +409,14 @@ describe("restore results from older servers", () => {
         return { ...state, result: { kind: "restoreSpace", result } };
       },
     };
-    const final = await restoreStaveArchive(legacy, {
-      row: row("a", { basename: "a-2026" }),
-      rows: [],
-    });
+    const final = await restoreStaveArchive(
+      legacy,
+      {
+        row: row("a", { basename: "a-2026" }),
+        rows: [],
+      },
+      mFallback,
+    );
     expect(final).toMatchObject({ status: "finished", projectId: null, sequence: null });
   });
 });

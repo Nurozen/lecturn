@@ -14,6 +14,7 @@ import * as PreviewManager from "../preview/Manager.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import { listAttachmentIdsReferencedElsewhere } from "./fork/AttachmentReferences.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
 
 export class ResourceCleanupError extends Schema.TaggedError<ResourceCleanupError>()(
   "ResourceCleanupError",
@@ -55,6 +56,18 @@ export const layer = Layer.effect(
     const fileSystem = yield* FileSystem.FileSystem;
     const config = yield* ServerConfig.ServerConfig;
     const sql = yield* SqlClient.SqlClient;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    // Lecturn: a cleanup planned by an older version lists files a live native fork still shows.
+    const shownByLiveFork = Effect.fn("ResourceCleanupService.shownByLiveFork")(function* (
+      threadId: ThreadId,
+    ) {
+      const all = yield* projections.getThreadAttachmentIds(threadId, {
+        includeShownByLiveFork: true,
+      });
+      if (all.length === 0) return new Set<string>();
+      const removable = new Set(yield* projections.getThreadAttachmentIds(threadId));
+      return new Set(all.filter((id) => !removable.has(id)));
+    });
     const removeAttachments = (attachmentIds: ReadonlyArray<string>) =>
       Effect.forEach(
         attachmentIds,
@@ -138,13 +151,17 @@ export const layer = Layer.effect(
         attachmentIds: ReadonlyArray<string>,
         threadId: string,
       ) {
-        return listAttachmentIdsReferencedElsewhere({ threadId, attachmentIds }).pipe(
-          Effect.provideService(SqlClient.SqlClient, sql),
+        return Effect.all([
+          listAttachmentIdsReferencedElsewhere({ threadId, attachmentIds }).pipe(
+            Effect.provideService(SqlClient.SqlClient, sql),
+          ),
+          shownByLiveFork(ThreadId.make(threadId)),
+        ]).pipe(
           Effect.mapError(
             (cause) => new ResourceCleanupError({ operation: "attachment", threadId, cause }),
           ),
-          Effect.flatMap((shared) =>
-            removeAttachments(attachmentIds.filter((attachmentId) => !shared.has(attachmentId))),
+          Effect.flatMap(([copied, shown]) =>
+            removeAttachments(attachmentIds.filter((id) => !copied.has(id) && !shown.has(id))),
           ),
         );
       }),

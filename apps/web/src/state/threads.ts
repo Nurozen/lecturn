@@ -30,7 +30,11 @@ export const olderSettledThreads = createOlderSettledThreadAtoms(
   connectionAtomRuntime,
   environmentShell.stateAtom,
 );
-const commands = createThreadEnvironmentAtoms(connectionAtomRuntime, threadFamilies.snapshotAtom);
+const commands = createThreadEnvironmentAtoms(
+  connectionAtomRuntime,
+  threadFamilies.snapshotAtom,
+  environmentShell.statusAtom,
+);
 /** Sending a guest message starts a turn in the thread's own mode; dismissing starts nothing. */
 const sendGuestMessage = withAndroidAccessFor(
   commands.resolveGuestMessage,
@@ -70,6 +74,7 @@ export const threadEnvironment = {
   } satisfies typeof commands.resolveGuestMessage,
 };
 const environmentThreads = createEnvironmentThreadStateAtoms(connectionAtomRuntime);
+export const environmentThreadStateAtom = environmentThreads.stateAtom;
 export const environmentThreadDetails = createEnvironmentThreadDetailAtoms(
   environmentThreads.stateAtom,
 );

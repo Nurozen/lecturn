@@ -1,10 +1,13 @@
 import { useAuth, useClerk } from "@clerk/expo";
 import { type UserProfileCustomPage, UserProfileView } from "@clerk/expo/native-components";
+import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
 import { useNavigation } from "@react-navigation/native";
+import { msg, useGT } from "gt-react-native";
 import { useCallback, useEffect, useState } from "react";
 import { View } from "react-native";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { LoadingScreen } from "../../components/LoadingScreen";
+import { m } from "../../i18n/messages";
 import {
   mobileProfileOwnerMatches,
   selectMobileProfileAccount,
@@ -17,6 +20,7 @@ export function MobileAccountProfile({
   readonly accountId: string;
   readonly customPages?: UserProfileCustomPage[];
 }) {
+  const gt = useGT();
   const clerk = useClerk();
   const { isLoaded, userId } = useAuth({ treatPendingAsSignedOut: false });
   const navigation = useNavigation();
@@ -36,7 +40,7 @@ export function MobileAccountProfile({
         if (!cancelled)
           setSelection({
             accountId,
-            error: error instanceof Error ? error.message : "Could not open this account.",
+            error: thrownErrorMessage(error, m) ?? m(msg("Could not open this account.")),
           });
       },
     );
@@ -46,17 +50,17 @@ export function MobileAccountProfile({
   }, [clerk, accountId, isLoaded]);
   const close = useCallback(() => navigation.goBack(), [navigation]);
   if (!isLoaded || selection?.accountId !== accountId)
-    return <LoadingScreen message="Opening account…" messagePlacement="above-spinner" />;
+    return <LoadingScreen message={gt("Opening account…")} messagePlacement="above-spinner" />;
   if (selection.error || !mobileProfileOwnerMatches(accountId, userId, clerk.session?.user?.id))
     return (
       <View className="flex-1 justify-center bg-sheet p-5">
         <EmptyState
-          title="Account unavailable"
+          title={gt("Account unavailable")}
           detail={
             selection.error ??
-            "The selected account is no longer active. Reopen it from Settings to continue."
+            gt("The selected account is no longer active. Reopen it from Settings to continue.")
           }
-          actionLabel="Back to settings"
+          actionLabel={gt("Back to settings")}
           onAction={close}
         />
       </View>

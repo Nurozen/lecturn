@@ -1,3 +1,4 @@
+import { T, useGT, useMessages } from "gt-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   DndContext,
@@ -60,6 +61,7 @@ export function SagaWorkbenchBoard({
   onPick: (memberId: string) => SagaStageDragGesture | null;
   onMove: (gesture: SagaStageDragGesture, stage: string) => void;
 }) {
+  const gt = useGT();
   const gesture = useRef<SagaStageDragGesture | null>(null);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -71,17 +73,30 @@ export function SagaWorkbenchBoard({
       collisionDetection={rectIntersection}
       accessibility={{
         screenReaderInstructions: {
-          draggable:
+          draggable: gt(
             "Press Space to pick up this space. Use arrow keys to choose a workflow phase, then Space to drop. Press Escape to cancel.",
+          ),
         },
         announcements: {
           onDragStart: ({ active }) =>
-            `Picked up ${String(active.id)}. Use arrow keys to choose a phase.`,
+            gt("Picked up {space}. Use arrow keys to choose a phase.", {
+              space: String(active.id),
+            }),
           onDragOver: ({ over }) =>
-            over ? `Over ${String(over.id)} phase.` : "Outside phase columns.",
+            over
+              ? gt(
+                  "{phase, select, spec {Over spec phase.} plan {Over plan phase.} build {Over build phase.} review {Over review phase.} accept {Over accept phase.} other {Over {phase} phase.}}",
+                  { phase: String(over.id) },
+                )
+              : gt("Outside phase columns."),
           onDragEnd: ({ over }) =>
-            over ? `Dropped in ${String(over.id)}. Saving phase change.` : "Move cancelled.",
-          onDragCancel: () => "Move cancelled.",
+            over
+              ? gt(
+                  "{phase, select, spec {Dropped in spec. Saving phase change.} plan {Dropped in plan. Saving phase change.} build {Dropped in build. Saving phase change.} review {Dropped in review. Saving phase change.} accept {Dropped in accept. Saving phase change.} other {Dropped in {phase}. Saving phase change.}}",
+                  { phase: String(over.id) },
+                )
+              : gt("Move cancelled."),
+          onDragCancel: () => gt("Move cancelled."),
         },
       }}
       onDragStart={({ active }) => {
@@ -111,15 +126,16 @@ export function SagaPhaseColumn({
   count: number;
   children: ReactNode;
 }) {
+  const m = useMessages();
   const { setNodeRef, isOver } = useDroppable({ id: stage });
   return (
     <section
       ref={setNodeRef}
-      aria-label={sagaWorkbenchStageLabel(stage)}
+      aria-label={sagaWorkbenchStageLabel(stage, m)}
       className={`min-w-0 rounded-xl border p-2 ${isOver ? "border-primary bg-primary/10" : "border-transparent bg-muted/40"}`}
     >
       <h2 className="mb-3 px-1 text-xs font-semibold uppercase tracking-wide text-primary">
-        {sagaWorkbenchStageLabel(stage)} <span className="text-muted-foreground">{count}</span>
+        {sagaWorkbenchStageLabel(stage, m)} <span className="text-muted-foreground">{count}</span>
       </h2>
       <div className="min-h-16 space-y-2">{children}</div>
     </section>
@@ -145,6 +161,7 @@ export function SagaWorkbenchCard({
   running: boolean;
   children: ReactNode;
 }) {
+  const gt = useGT();
   const { setNodeRef, setActivatorNodeRef, listeners, attributes, transform, isDragging } =
     useDraggable({
       id,
@@ -168,7 +185,11 @@ export function SagaWorkbenchCard({
                 type="button"
                 data-lecturn-hover
                 className="rounded p-1 text-muted-foreground hover:bg-accent disabled:opacity-40"
-                aria-label={`${pinned ? "Unpin" : "Pin"} ${id} stage`}
+                aria-label={
+                  pinned
+                    ? gt("Unpin {space} stage", { space: id })
+                    : gt("Pin {space} stage", { space: id })
+                }
                 aria-pressed={pinned}
                 disabled={!canPin}
                 onClick={onPin}
@@ -183,8 +204,8 @@ export function SagaWorkbenchCard({
           />
           <TooltipPopup>
             {pinned
-              ? "Stage pinned; summaries continue updating"
-              : "Pin stage to prevent all movement"}
+              ? gt("Stage pinned; summaries continue updating")
+              : gt("Pin stage to prevent all movement")}
           </TooltipPopup>
         </Tooltip>
         {draggable ? (
@@ -196,14 +217,16 @@ export function SagaWorkbenchCard({
                   ref={setActivatorNodeRef}
                   {...listeners}
                   {...attributes}
-                  aria-label={`Move ${id} to another phase`}
+                  aria-label={gt("Move {space} to another phase", { space: id })}
                   className="touch-none cursor-grab rounded p-1 text-muted-foreground hover:bg-accent active:cursor-grabbing"
                 >
                   <GripVerticalIcon className="size-3.5" />
                 </button>
               }
             />
-            <TooltipPopup>Drag to a phase; keyboard: Space, arrows, Space</TooltipPopup>
+            <TooltipPopup>
+              <T>Drag to a phase; keyboard: Space, arrows, Space</T>
+            </TooltipPopup>
           </Tooltip>
         ) : null}
       </div>
@@ -220,8 +243,8 @@ function GoldThreadBorder() {
   useEffect(() => {
     let intersects = false;
     const update = () => setVisible(intersects && document.visibilityState === "visible");
-    const observer = new IntersectionObserver(([entry]) => {
-      intersects = !!entry?.isIntersecting;
+    const observer = new IntersectionObserver((entries) => {
+      intersects = entries.at(-1)?.isIntersecting === true;
       update();
     });
     if (ref.current) observer.observe(ref.current);

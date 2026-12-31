@@ -81,6 +81,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpSessionRegistry from "../../McpSessionRegistry.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as AppToolkitLayer from "./AppToolkit.ts";
+import { layerNoTrackedFolders } from "../../../orchestration-v2/ProviderTurnStartService.testkit.ts";
 
 const threadId = ThreadId.make("thread-app-integration");
 const providerInstanceId = ProviderInstanceId.make("codex");
@@ -242,6 +243,7 @@ const startLiveApp = Effect.acquireRelease(
 /** The real runtime policy over a provider that supports every mode. */
 const layerRuntimePolicy = (workspaceRoot: string) =>
   RuntimePolicy.layerFromProjectStore.pipe(
+    Layer.provide(layerNoTrackedFolders),
     Layer.provide(ServerSettings.layerTest()),
     Layer.provide(
       Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
@@ -269,6 +271,7 @@ const layerRuntimePolicy = (workspaceRoot: string) =>
             faviconPath: null,
             projectIcon: null,
             scripts: [],
+            trackedFolders: [],
             createdAt: "2026-10-25T12:00:00.000Z",
             updatedAt: "2026-10-25T12:00:00.000Z",
             deletedAt: null,

@@ -11,6 +11,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ElectronSafeStorage from "../electron/ElectronSafeStorage.ts";
 import * as DesktopSavedEnvironments from "../settings/DesktopSavedEnvironments.ts";
@@ -343,5 +344,60 @@ describe("DesktopConnectionCatalogStore", () => {
       yield* Ref.set(failDecrypt, false);
       assert.deepStrictEqual(yield* store.get, Option.some('{"schemaVersion":1,"targets":[]}'));
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("quarantines catalogs this build cannot read, and keeps the newest three", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "lecturn-desktop-connection-catalog-test-",
+      });
+      const stateDir = path.join(baseDir, "userdata");
+      const failDecrypt = yield* Ref.make(false);
+      const empty = {
+        schemaVersion: 1,
+        targets: [],
+        profiles: [],
+        credentials: [],
+        remoteDpopTokens: [],
+        disabledEnvironmentIds: [],
+      };
+      // Every launch of the app checks the file it finds before its first save.
+      const launchAndSave = Effect.fn(function* (catalog: unknown) {
+        yield* TestClock.adjust("1 second");
+        const found = yield* fileSystem
+          .readFileString(path.join(stateDir, "connection-catalog.json"))
+          .pipe(Effect.orElseSucceed(() => null));
+        const store = yield* DesktopConnectionCatalogStore.DesktopConnectionCatalogStore.pipe(
+          Effect.provide(layerFor(baseDir, true, failDecrypt)),
+        );
+        assert.isTrue(yield* store.set(encodeJson(catalog)));
+        assert.isTrue(yield* store.set(encodeJson(catalog)));
+        return found;
+      });
+      const quarantined = Effect.gen(function* () {
+        const names = (yield* fileSystem.readDirectory(stateDir)).filter((name) =>
+          name.startsWith("connection-catalog.quarantine-"),
+        );
+        return yield* Effect.forEach(names.toSorted(), (name) =>
+          fileSystem.readFileString(path.join(stateDir, name)),
+        );
+      });
+
+      yield* launchAndSave({
+        ...empty,
+        targets: [{ _tag: "FutureConnectionTarget", environmentId: "remote" }],
+      });
+      const undecodable = yield* launchAndSave(empty);
+      yield* launchAndSave(empty);
+      assert.deepStrictEqual(yield* quarantined, [undecodable]);
+
+      yield* Ref.set(failDecrypt, true);
+      const undecryptable = yield* Effect.forEach(["a", "b", "c", "d"], (disabled) =>
+        launchAndSave({ ...empty, disabledEnvironmentIds: [disabled] }),
+      );
+      assert.deepStrictEqual(yield* quarantined, undecryptable.slice(-3));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 });

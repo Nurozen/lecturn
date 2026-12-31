@@ -1,3 +1,4 @@
+import { useGT, useMessages } from "gt-react-native";
 import { useActiveNewTask } from "../../../state/active-new-task";
 import { Toolbar } from "../../../components/ui/Toolbar";
 import { useIsFocused, useNavigationState } from "@react-navigation/native";
@@ -17,15 +18,17 @@ import {
 import { useHardwareKeyboardCommand } from "../../keyboard/hardwareKeyboardCommands";
 import { useAdaptiveWorkspaceLayout, useWorkspacePaneState } from "../AdaptiveWorkspaceLayout";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
-import { shouldRestoreNativeSearch } from "./workspace-tabs-state";
+import { shouldRestoreNativeSearch, workspaceTabSearchLabel } from "./workspace-tabs-state";
 import { useFloatingWorkspaceTabs, useSidebarWorkspaceTabs } from "./useSystemWorkspaceTabBar";
 import { WorkspaceTabToolbarButtons } from "./WorkspaceSectionToolbar";
-import { workspaceTabSearchLabel } from "./workspace-tabs-state";
+import { useWorkspaceCompose } from "./useWorkspaceCompose";
 
 export function WorkspaceToolbar(props: {
   readonly onNewTask: () => void;
   readonly sidebar?: boolean;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const workspace = useWorkspaceTabs()!;
   const activeNewTask = useActiveNewTask();
   const deviceType = useDeviceType();
@@ -33,12 +36,10 @@ export function WorkspaceToolbar(props: {
   const floatingTabs = useFloatingWorkspaceTabs();
   const duoSearch = NATIVE_LIQUID_GLASS_SUPPORTED && isDuoDevice(deviceType);
   const bottomSearch = duoSearch && sidebarTabs !== "picker";
-  // On the Duo, compose belongs to the threads tab, in the detail column's bar when unfolded.
+  const compose = useWorkspaceCompose();
+  // On the Duo, compose sits in the list's bar when folded and the detail column's when unfolded.
   const nativeToolbarCompose =
-    deviceType === "duo-folded" &&
-    !workspace.settingsOpen &&
-    workspace.state.selectedTab === "threads" &&
-    activeNewTask === null;
+    deviceType === "duo-folded" && compose !== null && activeNewTask === null;
   const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
   const focused = useIsFocused();
   const { layout, togglePrimarySidebar } = useAdaptiveWorkspaceLayout();
@@ -50,7 +51,7 @@ export function WorkspaceToolbar(props: {
   // The Settings list takes the selected tab's place, so search follows it.
   const selectedTab = workspace.settingsOpen ? "settings" : workspace.state.selectedTab;
   const tab = workspace.state.tabs[selectedTab];
-  const searchLabel = workspaceTabSearchLabel(selectedTab);
+  const searchLabel = workspaceTabSearchLabel(selectedTab, m);
   const { isTabActive: isListTabActive } = workspace;
   // A retained tab slot stays mounted while another is shown.
   const isTabActive = (tab: typeof selectedTab) =>
@@ -105,42 +106,41 @@ export function WorkspaceToolbar(props: {
     searchRef.current?.setActive(true);
     if (tab.searchMode === "active") searchRef.current?.focus();
   };
-  const restoreSearch = () => {
+  const restoreSearch = (queryBefore: string) => {
     // A search cancelled while its screen was covered leaves its text in the native field.
     if (tab.searchMode === "resting") setNativeQuery("");
-    if (searchOpen()) setNativeQuery(tab.query);
+    // A field in use may hold a letter not reported yet, so only a query that was there before
+    // goes back: UIKit can empty a closed field without reporting it.
+    const typing = tab.searchMode === "active" && (tab.query === "" || tab.query !== queryBefore);
+    if (searchOpen() && !typing) setNativeQuery(tab.query);
     reopenSearch();
   };
-  const onSearchReappear = useEffectEvent(restoreSearch);
-  const onSearchModeChange = useEffectEvent((queryAtChange: string) => {
-    // A field the user has just focused may hold a letter not reported yet, so only a query that
-    // was there before goes back: UIKit can empty a closed field without reporting it.
-    const typing = tab.searchMode === "active" && (tab.query === "" || tab.query !== queryAtChange);
-    if (typing) reopenSearch();
-    else restoreSearch();
-  });
+  const onSearchChange = useEffectEvent(restoreSearch);
   // Clearing the text of a Duo's search must not close it, even with the keyboard away.
   const emptiedWhileExpanded = tab.searchMode === "expanded" && tab.query === "";
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- schedules a frame to restore the native search bar's text and focus when its screen gets the focus back
   useEffect(() => {
     if (!focused) return;
-    const frame = requestAnimationFrame(() => onSearchReappear());
+    const queryBefore = tab.query;
+    const frame = requestAnimationFrame(() => onSearchChange(queryBefore));
     return () => cancelAnimationFrame(frame);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The focus is the trigger, not the query it reads.
   }, [focused]);
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- schedules a frame to restore the native search bar's text and focus when its tab becomes active
   useEffect(() => {
     if (!tabActive) return;
-    const frame = requestAnimationFrame(() => onSearchReappear());
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Moving the search bar to the bottom toolbar restores its focus and query.
+    const queryBefore = tab.query;
+    const frame = requestAnimationFrame(() => onSearchChange(queryBefore));
     return () => cancelAnimationFrame(frame);
     // Never on a query change: the field already has typed text, and writing it back a frame
     // later drops the letters typed since.
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Moving the search bar to the bottom toolbar restores its focus and query.
   }, [tabActive, bottomSearch, searchHostVisible, searchVisible, selectedTab]);
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- schedules a frame to keep the native search open after its keyboard closes or its header is rebuilt
   useEffect(() => {
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The mode change itself is the trigger, not the query it reads.
-    const queryAtChange = tab.query;
-    const frame = requestAnimationFrame(() => onSearchModeChange(queryAtChange));
+    const queryBefore = tab.query;
+    const frame = requestAnimationFrame(() => onSearchChange(queryBefore));
     return () => cancelAnimationFrame(frame);
   }, [tab.searchMode, emptiedWhileExpanded]);
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- the native search bar keeps its own text; a query changed elsewhere, such as by a filter, has to be pushed into it
@@ -152,16 +152,16 @@ export function WorkspaceToolbar(props: {
   const composeButton = nativeToolbarCompose ? (
     <Toolbar.Button
       identifier="workspace-compose"
-      accessibilityLabel="New chat"
+      accessibilityLabel={compose?.label}
       icon="square.and.pencil"
-      onPress={props.onNewTask}
+      onPress={compose?.onPress}
       separateBackground
     />
   ) : null;
   const searchButton = foldedSearch ? (
     <Toolbar.Button
       identifier="workspace-search"
-      accessibilityLabel={searchVisible ? "Close search" : searchLabel}
+      accessibilityLabel={searchVisible ? gt("Close search") : searchLabel}
       icon={searchVisible ? "xmark" : "magnifyingglass"}
       onPress={searchVisible ? () => searchRef.current?.cancelSearch() : focusSearch}
       separateBackground
@@ -171,7 +171,7 @@ export function WorkspaceToolbar(props: {
     <>
       <NativeStackScreenOptions
         optionsVersion={[selectedTab, tab.searchMode]}
-        listeners={{ transitionEnd: restoreSearch }}
+        listeners={{ transitionEnd: () => restoreSearch(tab.query) }}
         options={{
           // Without Liquid Glass, Settings keeps its search field out instead of a search button,
           // which would take the header's trailing items from the scope filter.
@@ -225,15 +225,15 @@ export function WorkspaceToolbar(props: {
           {searchButton}
           {nativeToolbarCompose && foldedSearch ? <Toolbar.Spacer width={8} /> : null}
           {composeButton}
-          {selectedTab !== "threads" ||
+          {compose === null ||
           isDuoDevice(deviceType) ||
           (deviceType === "pad" && layout.usesSplitView) ||
           sidebarTabs === "picker" ||
           floatingTabs ? null : (
             <Toolbar.Button
-              accessibilityLabel="New chat"
+              accessibilityLabel={compose.label}
               icon="square.and.pencil"
-              onPress={props.onNewTask}
+              onPress={compose.onPress}
             />
           )}
           {NATIVE_LIQUID_GLASS_SUPPORTED ? null : (

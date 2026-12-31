@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { EnvironmentId, type AuthSessionState } from "@lecturn/contracts";
+import { EnvironmentId, type AuthSessionState, type ServerConfig } from "@lecturn/contracts";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -19,7 +19,11 @@ import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as RpcHttp from "../rpc/http.ts";
 import type { RpcSession } from "../rpc/session.ts";
-import { createEnvironmentSessionAtoms } from "./session.ts";
+import {
+  createEnvironmentSessionAtoms,
+  sessionCanConfigureRelay,
+  sessionDeniesScope,
+} from "./session.ts";
 
 const TARGET = new PrimaryConnectionTarget({
   environmentId: EnvironmentId.make("environment-1"),
@@ -130,4 +134,51 @@ describe("environment session state", () => {
       expect(yield* harness.nextSettled()).toMatchObject({ _tag: "Success", value: SESSION });
     }),
   );
+
+  // "Cannot control" must reflect the host's answer, not a lookup still pending or lost on the network.
+  it.effect("denies a scope only once the host has answered without it", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness((requestNumber) => {
+        if (requestNumber === 1) return Promise.resolve(Response.json(SESSION));
+        if (requestNumber === 2) return unreachable();
+        return Promise.resolve(new Response(null, { status: 401 }));
+      });
+      expect(sessionDeniesScope(AsyncResult.initial(), "orchestration:read")).toBe(false);
+
+      const answered = yield* harness.nextSettled();
+      expect(sessionDeniesScope(answered, "orchestration:read")).toBe(false);
+      expect(sessionDeniesScope(answered, "orchestration:operate")).toBe(true);
+
+      yield* SubscriptionRef.set(harness.transport, Option.some(rpcSession()));
+      const networkFailure = yield* harness.nextSettled();
+      expect(networkFailure._tag).toBe("Failure");
+      expect(sessionDeniesScope(networkFailure, "orchestration:operate")).toBe(false);
+
+      yield* SubscriptionRef.set(harness.transport, Option.some(rpcSession()));
+      expect(sessionDeniesScope(yield* harness.nextSettled(), "orchestration:read")).toBe(true);
+    }),
+  );
+});
+
+describe("sessionCanConfigureRelay", () => {
+  const session = (permissions: NonNullable<AuthSessionState["permissions"]>) =>
+    AsyncResult.success<AuthSessionState>({ ...SESSION, permissions });
+  const host = (capabilities: object) =>
+    ({ environment: { capabilities } }) as unknown as Pick<ServerConfig, "environment">;
+  const CURRENT = host({ accessTokenRenewal: true });
+  const OLDER = host({});
+
+  it.each([
+    ["a current host that grants it", ["relay:write", "relay:configure"], CURRENT, true],
+    ["a current host that grants only relay:write", ["relay:write"], CURRENT, false],
+    ["an older host, which asks for relay:write", ["relay:write"], OLDER, true],
+    ["an older host that grants only relay:read", ["relay:read"], OLDER, false],
+    ["a host whose version is not known yet", ["relay:write"], null, false],
+  ] as const)("answers for %s", (_name, permissions, config, expected) => {
+    expect(sessionCanConfigureRelay(session(permissions), config)).toBe(expected);
+  });
+
+  it("is false until the host has answered", () => {
+    expect(sessionCanConfigureRelay(AsyncResult.initial(), OLDER)).toBe(false);
+  });
 });

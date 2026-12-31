@@ -18,8 +18,10 @@ type Kind =
 
 const CALLS: Readonly<Record<string, Partial<Record<Kind, string>>>> = {
   "cli/thread.ts": { read: "worktree" },
-  "git/GitManager.ts": { read: "status", other: "branch commit push" },
+  "git/GitManager.ts": { asked: "push", read: "status", other: "branch commit push" },
   "git/GitWorkflowService.ts": { read: "symbolic-ref" },
+  "mcp/toolkits/project/handlers.ts": { read: "symbolic-ref" },
+  "orchestration-v2/ThreadLaunchService.ts": { other: "fetch" },
   "orchestration-v2/ThreadSettlementService.ts": { other: "branch branch" },
   "project/ManagedProjectFolders.ts": { fresh: "add commit" },
   "project/worktreeContainer.ts": { read: "worktree" },
@@ -29,24 +31,30 @@ const CALLS: Readonly<Record<string, Partial<Record<Kind, string>>>> = {
   "squire/SquireClock.ts": { own: "update-ref" },
   "stave/SagaWorkbenchEvidence.ts": { read: "symbolic-ref diff status" },
   "stave/StaveOperations.ts": { read: "branch" },
-  "storageCleanup.ts": { read: "status submodule submodule symbolic-ref symbolic-ref" },
+  "storageCleanup.ts": {
+    own: "update-ref",
+    read: "status submodule submodule submodule symbolic-ref symbolic-ref",
+  },
   "triage/TriageService.ts": { fresh: "fetch checkout" },
+  "vcs/checkpointCaptureIndex.ts": { own: "update-index" },
   "vcs/GitVcsDriver.ts": {
-    own: "add add diff diff diff diff diff read-tree read-tree read-tree read-tree reset restore update-index update-index update-index update-index update-index update-ref update-ref update-ref write-tree write-tree",
+    own: "add add diff diff diff diff diff diff read-tree read-tree read-tree read-tree reset restore update-index update-index update-index update-index update-index update-ref update-ref update-ref update-ref write-tree write-tree",
+    read: "sparse-checkout sparse-checkout status submodule",
   },
   "vcs/GitVcsDriverCore.ts": {
     own: "add diff diff diff diff fetch read-tree read-tree read-tree update-index update-index update-ref",
     // The commit's staging (reset, add, diff) also serves the draft of its message, which is own.
     asked:
-      "add add branch branch branch branch branch branch branch branch branch branch checkout checkout checkout checkout checkout commit diff diff fetch fetch fetch fetch fetch fetch merge pull pull pull pull push push push push push push reset reset submodule submodule update-index update-ref worktree",
-    read: "branch branch diff diff diff status status symbolic-ref symbolic-ref symbolic-ref symbolic-ref worktree worktree",
+      "add add add branch branch branch branch branch branch branch branch branch branch checkout checkout checkout checkout checkout checkout checkout commit diff diff diff diff diff fetch fetch fetch fetch fetch fetch merge pull pull pull pull push push push push push push reset reset reset sparse-checkout submodule submodule update-index update-ref worktree",
+    read: "branch branch diff diff status status symbolic-ref symbolic-ref symbolic-ref symbolic-ref symbolic-ref worktree worktree worktree worktree",
   },
   "vcs/worktreeCheckoutCache.ts": {
     own: "read-tree read-tree read-tree read-tree",
     asked: "hook worktree worktree",
+    read: "worktree",
   },
   // Storage cleanup removes a worktree as its own work, with hooks off around the whole removal.
-  "vcs/worktreeRemoval.ts": { asked: "worktree worktree", read: "status" },
+  "vcs/worktreeRemoval.ts": { asked: "worktree", read: "status" },
   "workspace/WorkspaceEntries.ts": { read: "worktree" },
   "packages/source-control-azure-devops/src/server/AzureDevOpsSourceControlProvider.ts": {
     read: "symbolic-ref",
@@ -67,10 +75,13 @@ const CALLS: Readonly<Record<string, Partial<Record<Kind, string>>>> = {
   "packages/source-control-gitlab/src/server/GitLabPullRequestCli.ts": {
     other: "merge merge rebase",
   },
+  "packages/source-control-tanstack-source/src/server/TanStackSourceSourceControlProvider.ts": {
+    asked: "checkout checkout fetch",
+  },
 };
 
 const HOOK_COMMANDS =
-  "add|am|apply|branch|checkout|cherry-pick|clone|commit|diff|fetch|gc|hook|maintenance|merge|mv|notes|pull|push|read-tree|rebase|reflog|reset|restore|revert|rm|stash|status|submodule|switch|symbolic-ref|tag|update-index|update-ref|worktree|write-tree";
+  "add|am|apply|branch|checkout|cherry-pick|clone|commit|diff|fetch|gc|hook|maintenance|merge|mv|notes|pull|push|read-tree|rebase|reflog|reset|restore|revert|rm|sparse-checkout|stash|status|submodule|switch|symbolic-ref|tag|update-index|update-ref|worktree|write-tree";
 // An argument list whose first word after Git's own options is one of the commands above. After a
 // name it is a property such as `Run["status"]`.
 const CALL = new RegExp(

@@ -1,9 +1,12 @@
+import { msg } from "gt-react";
+import { m } from "../i18n/messages";
 import {
   type EnvironmentThreadShell,
   type PendingSubagentRequest,
   presentThreadShell,
 } from "@lecturn/client-runtime/state/models";
 import { isListedThread, isShownUnderParent } from "@lecturn/client-runtime/state/threads";
+import { runAtomCommand } from "@lecturn/client-runtime/state/runtime";
 import type { AnyRouter } from "@tanstack/react-router";
 import { threadKey } from "@lecturn/client-runtime/state/entities";
 import type {
@@ -52,6 +55,7 @@ import { resolveBackgroundThreadRequest } from "./backgroundThreadAnnouncement";
 import { resolveSidebarThreadStatus, type SidebarThreadStatus } from "./Sidebar.logic";
 import {
   createThreadNotificationGate,
+  isSnoozedForNotification,
   type ThreadNotificationKind,
   type ThreadNotificationObservation,
 } from "./ThreadNotificationCoordinator.logic";
@@ -115,20 +119,28 @@ export function startThreadNotifications(
     squirePending.get(notification.tag)?.notification.close();
     squirePending.set(notification.tag, { environmentId, notification });
   };
-  // Toast ids by thread key, so hiding or opening a thread can close its open toasts.
-  // Lecturn: a Squire's toasts are here too, under `squireToastKey`.
-  const openToasts = new Map<string, Array<ToastId>>();
-  const trackToast = (key: string, toastId: ToastId) => {
-    openToasts.set(key, [...(openToasts.get(key) ?? []), toastId]);
+  // Toast ids by thread key, so hiding or opening a thread, or removing its environment, closes them.
+  // Lecturn: a Squire's toasts are here too, under `squireToastKey`, so the environment is kept apart.
+  const openToasts = new Map<
+    string,
+    { readonly environmentId: EnvironmentId; readonly toastIds: ReadonlyArray<ToastId> }
+  >();
+  const trackToast = (environmentId: EnvironmentId, key: string, toastId: ToastId) => {
+    openToasts.set(key, {
+      environmentId,
+      toastIds: [...(openToasts.get(key)?.toastIds ?? []), toastId],
+    });
   };
   const forgetToast = (key: string, toastId: ToastId) => {
-    const remaining = (openToasts.get(key) ?? []).filter((id) => id !== toastId);
-    if (remaining.length === 0) openToasts.delete(key);
-    else openToasts.set(key, remaining);
+    const open = openToasts.get(key);
+    if (open === undefined) return;
+    const toastIds = open.toastIds.filter((id) => id !== toastId);
+    if (toastIds.length === 0) openToasts.delete(key);
+    else openToasts.set(key, { ...open, toastIds });
   };
-  const closeToasts = (shouldClose: (key: string) => boolean) => {
-    for (const [key, toastIds] of openToasts) {
-      if (!shouldClose(key)) continue;
+  const closeToasts = (shouldClose: (key: string, environmentId: EnvironmentId) => boolean) => {
+    for (const [key, { environmentId, toastIds }] of openToasts) {
+      if (!shouldClose(key, environmentId)) continue;
       for (const toastId of toastIds) toastManager.close(toastId);
       openToasts.delete(key);
     }
@@ -206,16 +218,16 @@ export function startThreadNotifications(
     const active = activeThread();
     const title = threadNotificationTitle(
       kind === "completion"
-        ? "Thread completed"
+        ? m(msg("Thread completed"))
         : status === "approval"
-          ? "Approval needed"
+          ? m(msg("Approval needed"))
           : status === "limited"
-            ? "Usage limit reached"
+            ? m(msg("Usage limit reached"))
             : status === "failed"
-              ? "Thread failed"
+              ? m(msg("Thread failed"))
               : status === "request"
-                ? "Guest request"
-                : "Input needed",
+                ? m(msg("Guest request"))
+                : m(msg("Input needed")),
       app,
     );
     if (hasNotificationSound(mode)) {
@@ -251,14 +263,14 @@ export function startThreadNotifications(
             ),
         },
         actionProps: {
-          children: "Open thread",
+          children: m(msg("Open thread")),
           onClick: () => {
             toastManager.close(toastId);
             open();
           },
         },
       });
-      trackToast(toastKey, toastId);
+      trackToast(environmentId, toastKey, toastId);
       return;
     }
     if (
@@ -363,10 +375,12 @@ export function startThreadNotifications(
     entry.reconnecting = false;
     entry.previous = next;
     entry.gate.retain(new Set(next.keys()));
+    const now = Date.now();
     for (const [prior, state] of changed) {
       entry.gate.observe(state.thread.id, prior, state, {
         archived: state.thread.archivedAt !== null,
         quiet: state.raw.latestRunStopRequested === true,
+        snoozed: isSnoozedForNotification(state.thread, state.completedAt, now),
       });
     }
   };
@@ -459,6 +473,7 @@ export function startThreadNotifications(
 
   const pruneRemovedEnvironments = () => {
     const activeIds = new Set(registry.get(environmentSummaries.environmentIdsAtom));
+    closeToasts((_key, environmentId) => !activeIds.has(environmentId));
     const count = pending.size;
     for (const notifications of [pending, squirePending]) {
       for (const [tag, entry] of notifications) {
@@ -490,6 +505,8 @@ export function startThreadNotifications(
       });
     }
     if (hasNotificationSound(nextMode)) {
+      // Electron's default autoplay policy needs no gesture, unlike browsers.
+      if (window.desktopBridge) unlockNotificationAudio();
       document.addEventListener("pointerdown", unlockNotificationAudio);
       document.addEventListener("keydown", unlockNotificationAudio);
       stops.push(() => {
@@ -547,7 +564,7 @@ function startSquireAlerts(
   router: AnyRouter,
   trackNotification: (environmentId: EnvironmentId, notification: Notification) => void,
   openToasts: {
-    readonly track: (key: string, toastId: ToastId) => void;
+    readonly track: (environmentId: EnvironmentId, key: string, toastId: ToastId) => void;
     readonly forget: (key: string, toastId: ToastId) => void;
   },
 ): () => void {
@@ -570,7 +587,7 @@ function startSquireAlerts(
           ),
         ),
       report: (cardId) =>
-        squireEnvironment.notificationAlerted.run(registry, {
+        runAtomCommand(registry, squireEnvironment.notificationAlerted, {
           environmentId,
           input: {
             requestId: randomUUID(),
@@ -616,14 +633,14 @@ function startSquireAlerts(
           leadingIcon: <BellIcon aria-hidden className="size-4 text-info-foreground" />,
         },
         actionProps: {
-          children: "Open Squire",
+          children: m(msg("Open Squire")),
           onClick: () => {
             toastManager.close(toastId);
             open();
           },
         },
       });
-      openToasts.track(toastKey, toastId);
+      openToasts.track(environmentId, toastKey, toastId);
       alerted(environmentId, intent);
       return;
     }

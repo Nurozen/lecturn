@@ -1,4 +1,5 @@
 import {
+  AppId,
   PullRequestListInput,
   SourceControlProviderKind,
   type EnvironmentId,
@@ -187,6 +188,32 @@ describe("one server per repository", () => {
       "env-2" as EnvironmentId,
     );
     expect(plain(assignment)).toEqual({ "env-2": ["a2"] });
+  });
+
+  it("lets a reachable server list a repository an unreachable one also holds", () => {
+    const assignment = assignProjectsToEnvironments(
+      [
+        project("a1", "env-1", "github.com/acme/app"),
+        project("b1", "env-1", "github.com/acme/tools"),
+        project("a2", "env-2", "github.com/acme/app"),
+      ],
+      envs("env-1", "env-2"),
+      "env-1" as EnvironmentId,
+      undefined,
+      new Set(envs("env-1")),
+    );
+    expect(plain(assignment)).toEqual({ "env-1": ["b1"], "env-2": ["a2"] });
+    const unreadableHost = assignProjectsToEnvironments(
+      [
+        project("a1", "env-1", "github.com/acme/app"),
+        project("a2", "env-2", "github.com/acme/app"),
+      ],
+      envs("env-1", "env-2"),
+      "env-1" as EnvironmentId,
+      new Map([["env-2" as EnvironmentId, hostAvailability(new Map([["github.com", false]]))]]),
+      new Set(envs("env-1")),
+    );
+    expect(plain(unreadableHost)).toEqual({ "env-2": ["a2"] });
   });
 
   it("falls back from an unreadable host without moving other repositories", () => {
@@ -418,6 +445,21 @@ describe("where a pull request can be acted on", () => {
       connected("env-1", "env-2"),
     );
     expect(pickable.map((entry) => entry.projectId)).toEqual(["a1", "a2"]);
+  });
+
+  it("switches to no app project or archived Stave space on another server", () => {
+    const app = {
+      ...project("app", "env-2", "github.com/acme/app"),
+      appBinding: { appId: AppId.make("com.example.rockets"), workspaceRoot: "/work/rockets" },
+    };
+    const own = project("a1", "env-1", "github.com/acme/app");
+    const copy = project("a2", "env-2", "github.com/acme/app");
+    const ids = (projects: ReadonlyArray<typeof own>) =>
+      resolvePickableEnvironments(on("env-1", "a1"), projects, connected("env-1", "env-2")).map(
+        (entry) => entry.projectId,
+      );
+    expect(ids([own, app, copy])).toEqual(["a1", "a2"]);
+    expect(ids([own, app])).toEqual([]);
   });
 
   it("keeps the panel's own worktree rather than the server's first copy", () => {

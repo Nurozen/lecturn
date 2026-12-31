@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
-import { MessageId } from "@lecturn/contracts";
-import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@lecturn/shared/composerContextReferences";
+import { EnvironmentId, MessageId, ThreadId } from "@lecturn/contracts";
+import { serializeAssistantCitation } from "@lecturn/shared/assistantCitations";
+import {
+  ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
+  formatComposerContextReference,
+  toComposerContextId,
+} from "@lecturn/shared/composerContextReferences";
 
 import { deriveTimelineMinimapItems, resolveTimelineMinimapPreview } from "./timelineMinimapItems";
 
@@ -44,5 +49,46 @@ describe("resolveTimelineMinimapPreview", () => {
         "Started <lecturn-thread://v2/env-1/thread-1> and [Fix CI](lecturn-thread://v2/env-1/t2).",
     });
     expect(preview?.assistantText).toBe("Started a thread and Fix CI.");
+  });
+
+  it("previews a quote, a context chip and a file link in the user's message as their text", () => {
+    const quote = serializeAssistantCitation({
+      version: 1,
+      environmentId: EnvironmentId.make("env-1"),
+      threadId: ThreadId.make("thread-1"),
+      messageId: MessageId.make("assistant-1"),
+      text: "The cache misses on a cold start.",
+      start: 0,
+      end: 33,
+      prefix: "",
+      suffix: "",
+    });
+    const file = formatComposerContextReference({
+      kind: "file",
+      contextId: toComposerContextId("readme"),
+      label: "README.md",
+    });
+    const preview = resolveTimelineMinimapPreview({
+      id: "turn-1",
+      rowIndex: 0,
+      userText: `${quote}\nWhere do ${file} and [math.ts](src/math.ts) cover this?`,
+      assistantText: null,
+    });
+    expect(preview?.userText).toBe(
+      "The cache misses on a cold start. Where do README.md and math.ts cover this?",
+    );
+  });
+
+  it("does not split a surrogate pair at the preview slice boundary", () => {
+    const linkStart = "[Build log](https://example.com/builds/1042/log?sig=";
+    const linkEnd = ") ";
+    const pad = "a".repeat(1_499 - linkStart.length - linkEnd.length);
+    const preview = resolveTimelineMinimapPreview({
+      id: "turn-1",
+      rowIndex: 0,
+      userText: `${linkStart}${pad}${linkEnd}🎉 the release build passed`,
+      assistantText: null,
+    });
+    expect(preview?.userText).toBe("Build log");
   });
 });

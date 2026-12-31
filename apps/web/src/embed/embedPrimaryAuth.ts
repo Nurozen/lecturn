@@ -1,3 +1,5 @@
+import { translatableDetail } from "@lecturn/client-runtime/errors";
+import { msg } from "gt-react";
 import { fetchRemoteSessionState } from "@lecturn/client-runtime/authorization";
 import { ConnectionBlockedError, type Wakeups } from "@lecturn/client-runtime/connection";
 import { ClientCapabilities } from "@lecturn/client-runtime/platform";
@@ -53,7 +55,9 @@ export const embedPrimaryAuth = ClientCapabilities.PrimaryEnvironmentAuth.of({
       ? Effect.fail(
           new ConnectionBlockedError({
             reason: "authentication",
-            detail: "This embedded view has no Lecturn credential. Reopen it from its app.",
+            ...translatableDetail(
+              msg("This embedded view has no Lecturn credential. Reopen it from its app."),
+            ),
           }),
         )
       : Effect.succeedSome(token);

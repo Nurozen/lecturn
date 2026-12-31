@@ -19,6 +19,7 @@
     "@lecturn/source-control-forgejo": "workspace:*",
     "@lecturn/source-control-gitcafe": "workspace:*",
     "@lecturn/source-control-github": "workspace:*",
-    "@lecturn/source-control-gitlab": "workspace:*"
+    "@lecturn/source-control-gitlab": "workspace:*",
+    "@lecturn/source-control-tanstack-source": "workspace:*"
   }
 }

@@ -1,5 +1,6 @@
 import { squireKnockResetDescription } from "@lecturn/client-runtime/state/squireKnock";
 import { AuthSettingsWriteScope, type ServerSettingsPatch } from "@lecturn/contracts";
+import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 
 import { ListActionRow } from "../../../components/ui/ListActionRow";
@@ -17,6 +18,8 @@ import { SettingsSwitchRow } from "./SettingsSwitchRow";
  * the suggestion never shows.
  */
 export function SquireSettingsSection(props: { readonly targets: readonly SettingsTarget[] }) {
+  const gt = useGT();
+  const m = useMessages();
   const writable = useEnvironmentsWithScope(props.targets, AuthSettingsWriteScope);
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
     label: "squire settings update",
@@ -34,18 +37,21 @@ export function SquireSettingsSection(props: { readonly targets: readonly Settin
     void updateSettings({ environmentId: target.environmentId, input: { patch } });
 
   return (
-    <SettingsSection title="Squires">
+    <SettingsSection title={gt("Squires")}>
       {targets.map((target) => {
         const { settings } = target.serverConfig;
         const on = target.serverConfig.environment.capabilities.squire === true;
-        const hidden = on ? null : squireKnockResetDescription(settings.squire.knock, now);
-        const where = props.targets.length > 1 ? ` on ${target.label}` : "";
+        const hidden = on ? null : squireKnockResetDescription(settings.squire.knock, now, m);
         return [
           <SettingsSwitchRow
             key={`${target.environmentId}:enabled`}
             icon="person.2"
-            label={`Squires${where}`}
-            subtitle="Watch your threads and step in when one needs you."
+            label={
+              props.targets.length > 1
+                ? gt("Squires on {environment}", { environment: target.label })
+                : gt("Squires")
+            }
+            subtitle={gt("Watch your threads and step in when one needs you.")}
             value={settings.squire.enabled}
             onValueChange={(enabled) => write(target, { squire: { enabled } })}
           />,
@@ -53,7 +59,7 @@ export function SquireSettingsSection(props: { readonly targets: readonly Settin
             <ListActionRow
               key={`${target.environmentId}:knock`}
               icon="arrow.uturn.backward"
-              label="Show the Squire suggestion again"
+              label={gt("Show the Squire suggestion again")}
               description={hidden}
               onPress={() => {
                 releaseSquireKnock(target.environmentId);

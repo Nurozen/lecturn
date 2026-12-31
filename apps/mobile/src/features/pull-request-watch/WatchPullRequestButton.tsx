@@ -1,3 +1,4 @@
+import { useGT, useMessages } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import {
   AuthOrchestrationOperateScope,
@@ -5,6 +6,7 @@ import {
   type PullRequestRef,
   type ThreadId,
 } from "@lecturn/contracts";
+import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
 import { useNavigation } from "@react-navigation/native";
 import * as Cause from "effect/Cause";
 import { useRef, useState } from "react";
@@ -22,6 +24,8 @@ export function WatchPullRequestButton(props: {
   readonly reference: PullRequestRef;
   readonly threadId?: ThreadId;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const navigation = useNavigation();
   const runtime = useRemoteEnvironmentRuntime(props.environmentId);
   const access = useEnvironmentQuery(environmentSession.sessionStateAtom(props.environmentId));
@@ -53,8 +57,8 @@ export function WatchPullRequestButton(props: {
       else {
         const failure = Cause.squash(result.cause);
         Dialog.alert(
-          "Could not watch pull request",
-          failure instanceof Error ? failure.message : "The request failed.",
+          gt("Could not watch pull request"),
+          thrownErrorMessage(failure, m) ?? gt("The request failed."),
         );
       }
     })().finally(() => {
@@ -71,7 +75,9 @@ export function WatchPullRequestButton(props: {
       }}
       className="min-h-11 justify-center px-3 disabled:opacity-40"
     >
-      <Text className="text-primary text-sm">{busy ? "Opening watch…" : "Watch pull request"}</Text>
+      <Text className="text-primary text-sm">
+        {busy ? gt("Opening watch…") : gt("Watch pull request")}
+      </Text>
     </Pressable>
   );
 }

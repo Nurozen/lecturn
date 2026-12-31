@@ -1,3 +1,5 @@
+import { msg } from "gt-react";
+import { m } from "~/i18n/messages";
 import * as Schema from "effect/Schema";
 
 /** The slice of a Clerk instance that switching the active account needs. */
@@ -47,7 +49,9 @@ function assertActive(bound: ActiveAccountClerk, accountId: string, when: string
       activeAccountId: bound.user?.id ?? null,
       when,
     });
-    throw new ActiveAccountError({ message: "Could not switch to that Lecturn Connect account." });
+    throw new ActiveAccountError({
+      message: m(msg("Could not switch to that Lecturn Connect account.")),
+    });
   }
 }
 
@@ -76,7 +80,7 @@ export function withActiveSessionTurn<A>(
   return new Promise<A>((resolve, reject) => {
     const timer = setTimeout(() => {
       const error = new ActiveAccountError({
-        message: "Lecturn Connect took too long. Try again.",
+        message: m(msg("Lecturn Connect took too long. Try again.")),
       });
       controller.abort(error);
       reject(error);
@@ -116,7 +120,7 @@ function activeAccountTurn<A>(
   return withActiveSessionTurn(async (signal) => {
     const bound = clerk;
     if (bound === null)
-      throw new ActiveAccountError({ message: "Lecturn Connect is not ready yet." });
+      throw new ActiveAccountError({ message: m(msg("Lecturn Connect is not ready yet.")) });
     const previousAccountId = bound.user?.id;
     if (restore) setProfileSelectedAccountId(previousAccountId ?? null);
     try {
@@ -125,7 +129,9 @@ function activeAccountTurn<A>(
           (entry) => entry.user?.id === accountId,
         );
         if (!session)
-          throw new ActiveAccountError({ message: "That Lecturn Connect account needs sign-in." });
+          throw new ActiveAccountError({
+            message: m(msg("That Lecturn Connect account needs sign-in.")),
+          });
         await bound.setActive({ session: session.id });
       }
       signal.throwIfAborted();

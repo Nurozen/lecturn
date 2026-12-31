@@ -24,6 +24,7 @@ import {
   codexMcpListLaunchArgs,
   resolveCodexLaunchArgs,
 } from "../provider/codexLaunchArgs.ts";
+import { codexAppServerEnvironment } from "../provider/CodexProvider.ts";
 import { type CodexLaunch, makeCodexSquireHome } from "../provider/Drivers/CodexSquireHome.ts";
 import type * as TextGeneration from "./TextGeneration.ts";
 import * as TextGenerationOperations from "@lecturn/provider-core/server/textGenerationOperations";
@@ -64,6 +65,7 @@ const CODEX_INFERENCE_CONFIG = [
   "features.memories=false",
   "features.plugins=false",
   "features.apps=false",
+  "features.connectors=false",
   "features.skip_host_skill_discovery=true",
   "features.shell_tool=false",
   "features.multi_agent=false",
@@ -76,7 +78,10 @@ const CODEX_INFERENCE_CONFIG = [
 const CODEX_TIMEOUT_MS = 180_000;
 const CODEX_MCP_LIST_TIMEOUT_MS = 10_000;
 // Plugins/apps add MCP servers; use trailing config overrides because --disable loses to user -c flags.
+// Codex also reads the legacy connectors key for apps.
 const CODEX_NO_PLUGIN_ARGS = [
+  "--config",
+  "features.connectors=false",
   "--config",
   "features.plugins=false",
   "--config",
@@ -388,7 +393,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           launch.managed || fellBack ? undefined : getCodexServiceTierOptionValue(modelSelection);
         const binary = effectiveConfig.binaryPath || "codex";
         const commandEnvironment = {
-          ...effectiveEnvironment,
+          ...codexAppServerEnvironment(effectiveEnvironment),
           ...(effectiveConfig.homePath
             ? {
                 CODEX_HOME: expandHomePath(
@@ -449,6 +454,11 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
             "--model",
             model,
             ...(reasoningEffort ? ["--config", `model_reasoning_effort="${reasoningEffort}"`] : []),
+            // Current Codex gives hooks precedence over the historical codex_hooks alias.
+            "--config",
+            "features.codex_hooks=false",
+            "--config",
+            "features.hooks=false",
             ...(serviceTier ? ["--config", `service_tier="${serviceTier}"`] : []),
             "--output-schema",
             schemaPath,
@@ -620,7 +630,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           ...CODEX_INFERENCE_CONFIG.flatMap((value) => ["--config", value]),
         ],
         env: {
-          ...effectiveEnvironment,
+          ...codexAppServerEnvironment(effectiveEnvironment),
           ...(effectiveConfig.homePath
             ? {
                 CODEX_HOME: expandHomePath(

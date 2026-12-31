@@ -7,6 +7,7 @@ import {
   type RuntimeMode,
   type ThreadId,
 } from "@lecturn/contracts";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
@@ -14,6 +15,7 @@ import * as Ref from "effect/Ref";
 import * as Struct from "effect/Struct";
 import type * as Layer from "effect/Layer";
 import type * as Scope from "effect/Scope";
+import { McpSchema } from "effect/ai";
 import type { Tool, Toolkit } from "effect/ai";
 
 import {
@@ -21,10 +23,17 @@ import {
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
-import { assertNotLinked, assertSameLink, callerLinkOrigin } from "./linkOrigin.ts";
+import { projectCommandsForAgent } from "../workspace/ProjectCommands.ts";
+import {
+  assertFullAccessNamingLink,
+  assertNotLinked,
+  assertSameLink,
+  callerLinkOrigin,
+} from "./linkOrigin.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import {
+  assertBroadestAccess,
   assertFullAccess,
   assertLiveCaller,
   assertTargetWithinLimits,
@@ -183,6 +192,24 @@ export const writes = <P, A, E, R>(
     () => orchestratingCaller,
   );
 
+/**
+ * Drives work that runs for this environment's owner in modes its definition picks, such as a
+ * workflow run. `what` names it in a refusal, after "can" or "cannot".
+ */
+export const writesOwnerWork = <P, A, E, R>(
+  what: string,
+  handle: (params: P) => Effect.Effect<A, E, R>,
+) => {
+  const check = orchestratingCaller.pipe(
+    Effect.tap((caller) => assertNotLinked(caller, what)),
+    Effect.tap((caller) => assertBroadestAccess(caller, what)),
+  );
+  return declare(
+    (params: P) => check.pipe(Effect.flatMap(() => handle(params))),
+    () => check,
+  );
+};
+
 /** Requires handler capability checks, not thread control; linked work is refused the same way. */
 export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
   declare(
@@ -193,6 +220,43 @@ export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.E
       ),
     () => writingCaller,
   );
+
+const mayWriteOutside = ({ limits, scope }: Caller) =>
+  projectCommandsForAgent(undefined, limits, scope.runtimeModeCeiling) === "permitted";
+
+/** Only for the tool list: the mode can change after the agent read it, so a call checks again. */
+export const listsOutsideWrites = loadCaller().pipe(
+  Effect.map((caller) => caller.caller !== undefined && mayWriteOutside(caller)),
+  Effect.orElseSucceed(() => false),
+);
+
+const outsideWriteRefused = new OrchestratorMcpFailure({
+  code: "capability_denied",
+  message:
+    "Nothing was changed. This tool acts outside Lecturn without asking the user, so it needs Full access outside Plan mode. Use the host's command line instead, such as `gh`, which follows this thread's approval rules, or ask the user for Full access.",
+});
+
+const outsideWrites = new WeakSet<object>();
+
+/**
+ * Lecturn: `writesWithCapability` for an `OutsideWrite`. Some providers let every Lecturn tool run
+ * without a question, so below Full access and in Plan mode the agent uses a command instead.
+ */
+export const writesOutside = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) => {
+  const assertMayWriteOutside = (caller: Caller) =>
+    mayWriteOutside(caller) ? Effect.void : Effect.fail(outsideWriteRefused);
+  const declaration = declare(
+    (params: P) =>
+      writingCaller.pipe(
+        Effect.tap((caller) => assertNotLinked(caller, "start work here that is not its link's")),
+        Effect.tap(assertMayWriteOutside),
+        Effect.flatMap(() => handle(params)),
+      ),
+    () => writingCaller.pipe(Effect.tap(assertMayWriteOutside)),
+  );
+  outsideWrites.add(declaration);
+  return declaration;
+};
 
 export const writesThreads = <P, A, E, R>(
   threads: (params: P) => ReadonlyArray<ThreadId | undefined>,
@@ -319,6 +383,7 @@ export const afterForwarding = <P, A, E, R, E2, R2>(
 
 const fullAccessRequired =
   "Changing projects or environment settings needs a live full-access/default calling thread or a full-access client.";
+const changesEnvironment = "change projects or environment settings";
 
 /** Recheck after waits before writing; caller modes may have changed. */
 export const writesEnvironment = <P, A, E, R>(
@@ -338,9 +403,11 @@ export const writesEnvironment = <P, A, E, R>(
     Effect.tap((caller) =>
       options?.linkedCallers === "allowed"
         ? Effect.void
-        : assertNotLinked(caller, "change projects or environment settings"),
+        : assertNotLinked(caller, changesEnvironment),
     ),
-    Effect.tap((caller) => assertFullAccess(caller, fullAccessRequired)),
+    Effect.tap((caller) =>
+      assertFullAccessNamingLink(caller, fullAccessRequired, changesEnvironment),
+    ),
   );
   return declare(
     (params: P) => check.pipe(Effect.flatMap(() => handle(params, check))),
@@ -405,6 +472,11 @@ const linksUnavailable = new OrchestratorMcpFailure({
   message: "This environment cannot reach linked environments.",
 });
 
+const THREAD_ONLY = new Set<unknown>([
+  McpInvocationContext.hiddenFromOutsideClients,
+  McpInvocationContext.hiddenWithoutBackgroundWait,
+]);
+
 /**
  * Every tool that takes a linked environment runs there the same way: its
  * declaration checks the caller here, and the same call goes to the other
@@ -421,8 +493,21 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
   const handlers: Record<string, unknown> = { ...checked };
   for (const [name, declaration] of Object.entries<Declaration<unknown>>(declarations)) {
     const tool = toolkit.tools[name];
-    if (tool === undefined || !takesLinkedEnvironment(tool)) continue;
+    if (tool === undefined) continue;
+    if (
+      Context.get(tool.annotations, McpInvocationContext.OutsideWrite) !==
+      outsideWrites.has(declaration)
+    )
+      return yield* Effect.die(`${name} must be both an OutsideWrite and a writesOutside.`);
     const remote = remoteCheckOf(declaration);
+    if (
+      remote === undefined &&
+      !THREAD_ONLY.has(Context.getOrUndefined(tool.annotations, McpSchema.EnabledWhen))
+    )
+      return yield* Effect.die(
+        `${name} acts as its calling thread, so outside clients must not be offered it.`,
+      );
+    if (!takesLinkedEnvironment(tool)) continue;
     const forwarded = forwardedOf(declaration) as
       | Forwarded<object, unknown, Tool.Failure<Tools[keyof Tools]>, never>
       | undefined;

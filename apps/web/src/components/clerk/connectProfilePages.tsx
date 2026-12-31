@@ -1,3 +1,5 @@
+import { msg } from "gt-react";
+
 import { CreditCardIcon, ServerIcon, SmartphoneIcon, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
@@ -6,6 +8,7 @@ import { LecturnConnectUserProfilePage } from "./LecturnConnectUserProfilePage";
 import { MobileClientsUserProfilePage } from "./MobileClientsUserProfilePage";
 
 export interface ConnectProfilePage {
+  /** Marked with `msg()`: resolve it where it is shown. */
   readonly label: string;
   readonly url: string;
   readonly Icon: LucideIcon;
@@ -18,13 +21,13 @@ export interface ConnectProfilePage {
  */
 export const CONNECT_PROFILE_PAGES: ReadonlyArray<ConnectProfilePage> = [
   {
-    label: "Billing",
+    label: msg("Billing"),
     url: "billing",
     Icon: CreditCardIcon,
     render: () => <BillingAccount embedded />,
   },
   {
-    label: "Mobile clients",
+    label: msg("Mobile clients"),
     url: "mobile-clients",
     Icon: SmartphoneIcon,
     render: () => <MobileClientsUserProfilePage />,

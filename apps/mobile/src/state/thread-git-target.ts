@@ -1,49 +1,38 @@
-import {
-  resolveProjectGitBranch,
-  resolveProjectGitCwd,
-  resolveProjectGitTargets,
-  type ProjectGitTarget,
-} from "@lecturn/client-runtime/state/projectGit";
-import type { OrchestrationProjectShell } from "@lecturn/contracts";
-
-export interface ThreadGitTarget {
-  readonly cwd: string | null;
-  readonly branch: string | null;
+/**
+ * A tracked repository the Git sheets act on instead of the thread's own folder. The thread still
+ * owns the work, but its branch and worktree never follow this folder.
+ */
+export interface GitRepositoryTarget {
+  /** Tells the folder from the others shown beside it; the repository's path. */
+  readonly key: string;
+  readonly cwd: string;
+  readonly name: string;
 }
 
-/** A stale selection falls back to an editable manifest checkout, then a reference. */
-export function selectThreadGitRepository(
-  targets: readonly ProjectGitTarget[],
-  selectedKey?: string | null,
-  requireExact = false,
-): ProjectGitTarget | null {
-  if (requireExact) return targets.find((target) => target.key === selectedKey) ?? null;
-  return (
-    targets.find((target) => target.key === selectedKey) ??
-    targets.find((target) => target.mode === "edit") ??
-    targets[0] ??
-    null
-  );
+// A type alias, not an interface: route params need an implicit index signature.
+export type GitRepositoryRouteParams = {
+  readonly repositoryCwd?: string;
+  readonly repositoryName?: string;
+};
+
+function folderName(cwd: string): string {
+  return cwd.replaceAll("\\", "/").split("/").findLast(Boolean) ?? cwd;
 }
 
-/** Git selection never changes the thread's space-wide working directory. */
-export function resolveThreadGitTarget(input: {
-  readonly project: Pick<OrchestrationProjectShell, "workspaceRoot" | "stave"> | null | undefined;
-  readonly thread:
-    | { readonly branch?: string | null; readonly worktreePath?: string | null }
-    | null
-    | undefined;
-  readonly selectedRepoKey?: string | null;
-}): ThreadGitTarget {
-  if (input.project?.stave) {
-    const target = selectThreadGitRepository(
-      resolveProjectGitTargets({ project: input.project, includeReferences: true }),
-      input.selectedRepoKey,
-    );
-    return { cwd: target?.cwd ?? null, branch: target?.branch ?? null };
-  }
-  return {
-    cwd: resolveProjectGitCwd(input) ?? input.thread?.worktreePath ?? null,
-    branch: resolveProjectGitBranch(input),
-  };
+/** Undefined when the route acts on the thread's own folder. */
+export function gitRepositoryTargetFromRoute(
+  params: GitRepositoryRouteParams,
+): GitRepositoryTarget | undefined {
+  const cwd = params.repositoryCwd?.trim() ?? "";
+  if (cwd.length === 0) return undefined;
+  const name = params.repositoryName?.trim() ?? "";
+  return { key: cwd, cwd, name: name.length > 0 ? name : folderName(cwd) };
+}
+
+export function gitRepositoryRouteParams(
+  repository: GitRepositoryTarget | undefined,
+): GitRepositoryRouteParams {
+  return repository === undefined
+    ? {}
+    : { repositoryCwd: repository.cwd, repositoryName: repository.name };
 }

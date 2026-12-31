@@ -1,3 +1,4 @@
+import { m } from "~/i18n/messages";
 import { describe, expect, it } from "vite-plus/test";
 import { ProjectId, ThreadId, type StaveSagaReview } from "@lecturn/contracts";
 import {
@@ -8,28 +9,32 @@ import {
 
 describe("Stave member deletion confirmation", () => {
   it("names the saga and counts dropped ordering edges before authorizing removal", () => {
-    const warning = staveMembershipDeletionWarning({
-      sagaMembership: {
-        sagaId: "feature",
-        sagaRoot: "/spaces/feature",
-        dependentEdges: [{ memberId: "second", after: "first" }],
+    const warning = staveMembershipDeletionWarning(
+      {
+        sagaMembership: {
+          sagaId: "feature",
+          sagaRoot: "/spaces/feature",
+          dependentEdges: [{ memberId: "second", after: "first" }],
+        },
+        membershipUnknown: false,
       },
-      membershipUnknown: false,
-    });
+      m,
+    );
     expect(warning.confirmed).toBe(true);
     expect(warning.message).toContain("saga feature");
     expect(warning.message).toContain("1 dependent ordering edge.");
   });
   it("fails closed when any saga could not be read", () => {
     expect(
-      staveMembershipDeletionWarning({ sagaMembership: null, membershipUnknown: true }).confirmed,
+      staveMembershipDeletionWarning({ sagaMembership: null, membershipUnknown: true }, m)
+        .confirmed,
     ).toBe(false);
   });
   it("tolerates old servers without authorizing roster edits", () => {
-    expect(staveMembershipDeletionWarning({}).confirmed).toBe(false);
+    expect(staveMembershipDeletionWarning({}, m).confirmed).toBe(false);
   });
   it("does not authorize roster edits for a nonmember", () => {
-    expect(staveMembershipDeletionWarning({ sagaMembership: null })).toEqual({
+    expect(staveMembershipDeletionWarning({ sagaMembership: null }, m)).toEqual({
       confirmed: false,
       message: null,
     });
@@ -65,7 +70,7 @@ describe("saga cascade confirmation", () => {
     ],
   };
   it("names every affected space, member project and archived-inclusive conversation count", () => {
-    const text = staveSagaReviewLines(review).join("\n");
+    const text = staveSagaReviewLines(review, m).join("\n");
     expect(text).toContain("saga: /spaces/saga");
     expect(text).toContain('member: /spaces/member (project "Member app", 2 threads)');
     expect(text).toContain("deletes 1 imported project");
@@ -91,10 +96,10 @@ describe("saga cascade confirmation", () => {
           : participant,
       ),
     };
-    const explicit = staveSagaReviewLines(withCoordinator).join("\n");
+    const explicit = staveSagaReviewLines(withCoordinator, m).join("\n");
     expect(explicit).toContain("deletes 2 imported projects");
     expect(explicit).toContain("their 3 threads");
-    const projectDeletion = staveSagaReviewLines(withCoordinator, true).join("\n");
+    const projectDeletion = staveSagaReviewLines(withCoordinator, m, true).join("\n");
     expect(projectDeletion).toContain("deletes 1 member project");
     expect(projectDeletion).toContain("their 2 threads");
   });
@@ -104,7 +109,7 @@ describe("saga cascade confirmation", () => {
   });
   it("does not claim conversations are removed by archive", () => {
     expect(
-      staveSagaReviewLines({ ...review, target: "archive", memory: "keep" }).join("\n"),
+      staveSagaReviewLines({ ...review, target: "archive", memory: "keep" }, m).join("\n"),
     ).not.toContain("permanently clears");
   });
 });

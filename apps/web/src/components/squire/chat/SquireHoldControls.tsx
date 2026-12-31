@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@lecturn/client-runtime/environment";
 import type { SquireSnapshotEntry } from "@lecturn/client-runtime/state/squire";
 import type { EnvironmentId, SquireId, SquireRuleOffer } from "@lecturn/contracts";
+import { useMessages } from "gt-react";
 import { useState, useSyncExternalStore } from "react";
 
 import { randomUUID } from "../../../lib/utils";
@@ -48,6 +49,7 @@ export function useSquireHoldUndo(input: {
   readonly receivedAt: number;
   readonly onUndone: (offer: SquireRuleOffer) => void;
 }) {
+  const m = useMessages();
   const { environmentId, hold } = input;
   const seconds = useHoldSeconds(input.receivedAt, hold.executesInMs);
   const target = useQuietThreadShell(
@@ -73,7 +75,7 @@ export function useSquireHoldUndo(input: {
     if (offer !== undefined) input.onUndone(offer);
   };
   return {
-    text: squireHoldText(hold.kind, target?.title ?? null, seconds),
+    text: squireHoldText(hold.kind, target?.title ?? null, seconds, m),
     ruleLabel,
     undoDisabled: !canUndo || undoing || seconds === 0,
     undo: () => void undo(),
@@ -99,6 +101,7 @@ function useSquireHoldRuleLabel(
   hold: SquireHold,
   targetTitle: string | null,
 ): string | null {
+  const m = useMessages();
   const projects = useProjects();
   const state = useSquireEnvironmentState(environmentId);
   const detail = useEnvironmentQuery(
@@ -110,15 +113,21 @@ function useSquireHoldRuleLabel(
       ? null
       : squireEnvironment.rules({ environmentId, input: { squireId: card.squireId } }),
   );
-  return squireHoldRuleLabel(card, rules.data?.rules ?? [], {
-    squireName: (id) => state?.squires.find((entry) => entry.squire.id === id)?.squire.name ?? "",
-    targetName: (rule) =>
-      (rule.targetKind === "thread" && rule.targetId === card?.targetThreadId
-        ? targetTitle
-        : rule.targetKind === "project"
-          ? projects.find(
-              (project) => project.environmentId === environmentId && project.id === rule.targetId,
-            )?.title
-          : null) ?? rule.targetId,
-  });
+  return squireHoldRuleLabel(
+    card,
+    rules.data?.rules ?? [],
+    {
+      squireName: (id) => state?.squires.find((entry) => entry.squire.id === id)?.squire.name ?? "",
+      targetName: (rule) =>
+        (rule.targetKind === "thread" && rule.targetId === card?.targetThreadId
+          ? targetTitle
+          : rule.targetKind === "project"
+            ? projects.find(
+                (project) =>
+                  project.environmentId === environmentId && project.id === rule.targetId,
+              )?.title
+            : null) ?? rule.targetId,
+    },
+    m,
+  );
 }

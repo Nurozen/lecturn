@@ -1,3 +1,5 @@
+import { msg } from "gt-react";
+import { m } from "~/i18n/messages";
 import { EnvironmentId, WS_METHODS } from "@lecturn/contracts";
 import type { PreparedConnection } from "@lecturn/client-runtime/connection";
 import { EnvironmentRegistry } from "@lecturn/client-runtime/connection";
@@ -107,8 +109,11 @@ export const linkPreparedEnvironmentForDecisions = Effect.fn(
   Effect.mapError(
     () =>
       new CloudEnvironmentLinkError({
-        message:
-          "Could not register the selected remote environment. Confirm relay management permission and sign in, then retry.",
+        message: m(
+          msg(
+            "Could not register the selected remote environment. Confirm relay management permission and sign in, then retry.",
+          ),
+        ),
       }),
   ),
 );

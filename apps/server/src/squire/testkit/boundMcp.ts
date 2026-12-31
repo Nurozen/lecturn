@@ -27,6 +27,7 @@ import * as ServerConfig from "../../config.ts";
 import * as DeviceService from "../../device/DeviceService.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as GitWorkflowService from "../../git/GitWorkflowService.ts";
+import * as IssueService from "../../issue/IssueService.ts";
 import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
 import type * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
@@ -37,6 +38,7 @@ import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ThreadIssueService from "../../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadSearch from "../../orchestration-v2/ThreadSearch.ts";
 import * as PeerForwarding from "../../peer/PeerForwarding.ts";
@@ -64,23 +66,38 @@ import * as AssetSigner from "../../assets/AssetSigner.ts";
 import * as PayloadSigner from "../../auth/PayloadSigner.ts";
 import * as SquireSwitch from "../SquireSwitch.ts";
 import * as SquireTools from "../SquireTools.ts";
+import * as FeedbackStore from "../../feedback/FeedbackStore.ts";
+import * as GitManager from "../../git/GitManager.ts";
+import * as MilestoneHub from "../../milestones/MilestoneHub.ts";
+import * as StaveAdmission from "../../stave/StaveAdmission.ts";
+import * as Workflows from "../../workflows/Workflows.ts";
+import { layerNoTaskFolders } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
 
 /** `McpToolAccessTestkit.liveThreadShell` callers run on this instance. */
 export const boundMcpProviderInstanceId = ProviderInstanceId.make("codex");
 
 const layerStubServices = Layer.mergeAll(
-  Layer.mock(Orchestrator.OrchestratorV2)({}),
-  Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
   Layer.mock(EventSink.EventSinkV2)({}),
+  Layer.mock(Orchestrator.OrchestratorV2)({}),
+  // Asked on every request for whether the thread's project has a forge.
+  Layer.mock(ProjectionStore.ProjectionStoreV2)({ getThreadShell: () => Effect.succeed(null) }),
   Layer.mock(DeviceService.DeviceService)({}),
   McpToolAccessTestkit.liveThreadsLayer,
   Layer.mock(ProviderRegistry.ProviderRegistry)({}),
   Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
   Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
   Layer.mock(SecretRequests.SecretRequests)({}),
+  Layer.mock(FeedbackStore.FeedbackStore)({}),
+  Layer.mock(GitManager.GitManager)({}),
+  Layer.mock(MilestoneHub.MilestoneHub)({}),
+  Layer.mock(Workflows.Workflows)({}),
+  layerNoTaskFolders,
+  Layer.mock(StaveAdmission.StaveAdmission)({}),
   Layer.mock(ProjectService.ProjectService)({}),
   Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
   Layer.mock(PullRequestService.PullRequestService)({}),
+  Layer.mock(IssueService.IssueService)({}),
+  Layer.mock(ThreadIssueService.ThreadIssueService)({}),
   Layer.mock(EnvironmentTheme.EnvironmentThemeService)({}),
   ServerSettings.layerTest({}),
   Layer.mock(GitWorkflowService.GitWorkflowService)({}),

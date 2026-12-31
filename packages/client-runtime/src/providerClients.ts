@@ -49,6 +49,7 @@ export const providerClients = makeProviderClientRegistry([
     // Lecturn: GitHub Copilot stays a built-in provider driver.
     driverKind: ProviderDriverKind.make("githubCopilot"),
     label: "GitHub Copilot",
+    // oxlint-disable-next-line lecturn/no-untranslated-copy -- Shown as authored, like every provider badge.
     badgeLabel: "Early Access",
     settingsSchema: GithubCopilotSettings,
   },

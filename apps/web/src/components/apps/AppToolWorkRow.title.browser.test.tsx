@@ -162,7 +162,6 @@ async function renderTimeline(embedded: boolean, width: number) {
       turnDiffSummaries={[]}
       runs={runs}
       routeThreadKey={`environment-local:app-titles-${threadCount}`}
-      onOpenTurnDiff={() => {}}
       onOpenThread={() => {}}
       onForkFromRun={async () => {}}
       supportsConversationRollback={false}
@@ -242,7 +241,9 @@ async function expectReadableRows() {
   expect(check).toBeDefined();
   expect(part(motors!, "app-tool-row-label")?.textContent).toBe("Find motors");
   expect(part(motors!, "app-tool-row-summary")?.textContent).toBe("· 3 candidates");
-  expect(motors!.getAttribute("aria-label")).toBe("Find motors, 3 candidates");
+  expect(motors!.querySelector("[role='button']")?.getAttribute("aria-label")).toBe(
+    "Find motors, 3 candidates",
+  );
   expect(part(check!, "app-tool-row-label")?.textContent).toBe("Check design");
   expect(part(check!, "app-tool-row-summary")).toBeNull();
   for (const row of [motors!, check!]) expect(row.textContent).not.toMatch(/rw_/);

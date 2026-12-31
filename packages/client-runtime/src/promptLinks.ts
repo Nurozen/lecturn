@@ -12,6 +12,7 @@ import {
 import { resolveSelectableModel, type SelectableModelOption } from "@lecturn/shared/model";
 import type { AsyncResult } from "effect/reactivity";
 import type { PromptLinkPullRequest, PromptLinkRepository } from "@lecturn/shared/promptLinks";
+import { isHiddenInProjectsMode } from "./state/appProjects.ts";
 import {
   threadPullRequestKeyOf,
   threadPullRequestsOf,
@@ -24,15 +25,19 @@ const PROMPT_LINK_REPOSITORY_HOSTS = ["github.com", "git.cafe", "staging.git.caf
 
 /**
  * The repository's projects in the order given. Callers pass projects most recently active
- * first and open the first, so the user lands where they last worked.
+ * first and open the first, so the user lands where they last worked. App projects and archived
+ * Stave spaces never open from a link.
  */
 export function findPromptLinkProjects<
-  P extends { readonly repositoryIdentity?: RepositoryIdentity | null | undefined },
+  P extends Parameters<typeof isHiddenInProjectsMode>[0] & {
+    readonly repositoryIdentity?: RepositoryIdentity | null | undefined;
+  },
 >(projects: ReadonlyArray<P>, repository: PromptLinkRepository): P[] {
   const path = `${repository.owner}/${repository.name}`.toLowerCase();
   const keys = new Set(PROMPT_LINK_REPOSITORY_HOSTS.map((host) => `${host}/${path}`));
   return projects.filter(
     (project) =>
+      !isHiddenInProjectsMode(project) &&
       project.repositoryIdentity != null &&
       keys.has(repositoryGroupingKeyOf(project.repositoryIdentity).toLowerCase()),
   );

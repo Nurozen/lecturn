@@ -1,3 +1,4 @@
+import { useGT, useMessages } from "gt-react";
 import { useProfileStableAccountId } from "../../cloud/useProfileStableAccountId";
 import { useConnectAccountAuth } from "../../cloud/useConnectAccountAuth";
 import { useAtomValue } from "@effect/atom-react";
@@ -37,6 +38,7 @@ function ConnectAccountPicker(props: {
   readonly className?: string;
   readonly onSelect: (accountId: string) => void;
 }) {
+  const gt = useGT();
   const current = props.rows.find((row) => row.accountId === props.accountId);
   return (
     <label className={cn("flex min-w-0 items-center gap-2 text-sm", props.className)}>
@@ -54,7 +56,7 @@ function ConnectAccountPicker(props: {
       >
         <SelectTrigger size="sm" className="w-auto min-w-0 max-w-72" aria-label={props.label}>
           <SelectValue>
-            <span className="truncate">{current?.name ?? "Choose an account"}</span>
+            <span className="truncate">{current?.name ?? gt("Choose an account")}</span>
           </SelectValue>
         </SelectTrigger>
         <SelectPopup>
@@ -139,6 +141,8 @@ function useChosenConnectAccount(
   surface: AccountPickerSurface,
   options: ConnectAccountPickerOptions = {},
 ): PickedConnectAccount {
+  const resolveMessage = useMessages();
+  const gt = useGT();
   const { userId: clerkUserId } = useConnectAccountAuth();
   const userId = useProfileStableAccountId(clerkUserId);
   const context = useAtomValue(accountPickerContextAtom);
@@ -187,12 +191,15 @@ function useChosenConnectAccount(
     select,
     picker: (
       <ConnectAccountPicker
-        label={options.label ?? "Account"}
-        rows={buildAccountPickerRows({
-          knownAccountIds: known.accountIds,
-          needsSignIn: known.needsSignIn,
-          profiles,
-        })}
+        label={options.label ?? gt("Account")}
+        rows={buildAccountPickerRows(
+          {
+            knownAccountIds: known.accountIds,
+            needsSignIn: known.needsSignIn,
+            profiles,
+          },
+          resolveMessage,
+        )}
         accountId={accountId}
         onSelect={select}
         {...(options.labelHidden === undefined ? {} : { labelHidden: options.labelHidden })}

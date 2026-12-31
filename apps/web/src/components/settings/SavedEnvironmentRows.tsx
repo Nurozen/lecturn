@@ -1,3 +1,4 @@
+import { managedCapabilityDenial } from "@lecturn/client-runtime/contract-labels";
 import { SessionPermissions } from "./SessionPermissions";
 import {
   ChevronRightIcon,
@@ -12,21 +13,23 @@ import {
   type EnvironmentId,
   connectReachabilityHelpUrl,
   formatConnectReachable,
-  managedCapabilityDenial,
   resolveEnvironmentMachineKind,
 } from "@lecturn/contracts";
 import {
   connectionRoutes,
   hasSavedBearerRoute,
+  connectionErrorText,
   connectionStatusText,
   environmentMcpUrl,
 } from "@lecturn/client-runtime/connection";
 import * as Option from "effect/Option";
+import { msg, T, useGT, useMessages } from "gt-react";
+import { m, type MessageResolver } from "../../i18n/messages";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { cn } from "../../lib/utils";
 import { SettingsRow } from "./settingsLayout";
-import { searchableSetting } from "./settingsSearch";
+import { useSearchableSetting } from "./settingsSearch";
 import { EnvironmentIconMenu } from "./EnvironmentIconPicker";
 import { EnvironmentRoutesList } from "./EnvironmentRoutesList";
 import {
@@ -91,39 +94,49 @@ type SavedBackendListRowProps = {
   onSetEnabled: (environmentId: EnvironmentId, enabled: boolean) => void;
   onRemove: (environment: EnvironmentPresentation) => void;
   onAddRoute: (environment: EnvironmentPresentation) => void;
+  /** The map's details open on a machine's routes; the list keeps them folded. */
+  initialRoutesOpen?: boolean;
 };
 
-function savedBackendStatus(environment: EnvironmentPresentation): {
+export function savedBackendStatus(
+  environment: EnvironmentPresentation,
+  resolve: MessageResolver = m,
+): {
   readonly text: string;
   readonly tone: "muted" | "error";
 } {
   if (!environment.entry.enabled && environment.connection.phase !== "unsupported")
-    return { text: "Off", tone: "muted" };
+    return { text: resolve(msg("Off", { $context: "environment switched off" })), tone: "muted" };
   const { connection } = environment;
+  const error = connectionErrorText(connection, resolve);
   switch (connection.phase) {
     case "connected":
-      return { text: "Connected", tone: "muted" };
+      return { text: resolve(msg("Connected")), tone: "muted" };
     case "connecting":
-      return { text: "Connecting", tone: "muted" };
+      return { text: resolve(msg("Connecting")), tone: "muted" };
     case "reconnecting":
       if (connection.awaitingApproval) {
-        return { text: connection.error ?? "Waiting for approval", tone: "muted" };
+        return { text: error ?? resolve(msg("Waiting for approval")), tone: "muted" };
       }
       return {
-        text: connection.error ? `Reconnecting: ${connection.error}` : "Reconnecting",
+        text: error
+          ? resolve(msg("Reconnecting: {error}", { error }))
+          : resolve(msg("Reconnecting")),
         tone: "error",
       };
     case "unsupported":
-      return { text: "Client not supported", tone: "muted" };
+      return { text: resolve(msg("Client not supported")), tone: "muted" };
     case "error":
       return {
-        text: connection.error ? `Connection failed: ${connection.error}` : "Connection failed",
+        text: error
+          ? resolve(msg("Connection failed: {error}", { error }))
+          : resolve(msg("Connection failed")),
         tone: "error",
       };
     case "offline":
-      return { text: "Offline", tone: "muted" };
+      return { text: resolve(msg("Offline")), tone: "muted" };
     case "available":
-      return { text: "Not connected", tone: "muted" };
+      return { text: resolve(msg("Not connected")), tone: "muted" };
   }
 }
 
@@ -133,8 +146,11 @@ export function SavedBackendListRow({
   onSetEnabled,
   onRemove,
   onAddRoute,
+  initialRoutesOpen = false,
 }: SavedBackendListRowProps) {
-  const [routesOpen, setRoutesOpen] = useState(false);
+  const messages = useMessages();
+  const gt = useGT();
+  const [routesOpen, setRoutesOpen] = useState(initialRoutesOpen);
   const [permissionsOpen, setPermissionsOpen] = useState(false);
   const [diagnosisOpen, setDiagnosisOpen] = useState(false);
   const environmentId = environment.environmentId;
@@ -145,12 +161,16 @@ export function SavedBackendListRow({
   const isRemoving = removingEnvironmentId === environmentId;
   const errorTraceId = environment.connection.traceId;
   const { copyToClipboard: copyTraceIdToClipboard } = useCopyToClipboard<{ traceId: string }>({
-    target: "trace ID",
+    target: {
+      target: "trace ID",
+      unavailableMessage: msg("Clipboard API is unavailable while copying trace ID."),
+      failureMessage: msg("Failed to copy trace ID to the clipboard."),
+    },
     onError: (error) => {
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: "Could not copy trace ID",
+          title: gt("Could not copy trace ID"),
           description: error.message,
         }),
       );
@@ -160,29 +180,35 @@ export function SavedBackendListRow({
     copyTraceIdToClipboard(traceId, { traceId });
   };
   const { copyToClipboard: copyMcpUrl } = useCopyToClipboard<{ url: string }>({
-    target: "MCP URL",
+    target: {
+      target: "MCP URL",
+      unavailableMessage: msg("Clipboard API is unavailable while copying MCP URL."),
+      failureMessage: msg("Failed to copy MCP URL to the clipboard."),
+    },
     onCopy: ({ url }) => {
       toastManager.add({
         type: "success",
-        title: "MCP URL copied",
-        description: `Add it to an agent, e.g. claude mcp add --transport http lecturn ${url}`,
+        title: gt("MCP URL copied"),
+        description: gt("Add it to an agent, e.g. claude mcp add --transport http lecturn {url}", {
+          url,
+        }),
       });
     },
     onError: (error) => {
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: "Could not copy MCP URL",
+          title: gt("Could not copy MCP URL"),
           description: error.message,
         }),
       );
     },
   });
-  const versionMismatch = resolveServerConfigVersionMismatch(environment.serverConfig);
+  const versionMismatch = resolveServerConfigVersionMismatch(environment.serverConfig, messages);
   const serverUpdateState = useAtomValue(serverEnvironment.updateStateAtom(environmentId));
   const resumingServerUpdate =
     serverUpdateState.status === "running" && serverUpdateState.stage === "resuming";
-  const status = savedBackendStatus(environment);
+  const status = savedBackendStatus(environment, messages);
   const serverVersion = environment.serverConfig?.environment.serverVersion ?? null;
   // Discovery empties its map on every refresh, so hold the last descriptor
   // seen or the glyph would blink back to the generic one each time.
@@ -223,9 +249,9 @@ export function SavedBackendListRow({
   );
   const routeCount = connectionRoutes(environment.entry).length;
   const subtitleText = [
-    environmentTransportLabel(environment, connectedTarget),
+    environmentTransportLabel(environment, connectedTarget, messages),
     // The headline below names the failure in full.
-    diagnosis ? null : resumingServerUpdate ? "Restarting" : status.text,
+    diagnosis ? null : resumingServerUpdate ? gt("Restarting") : status.text,
     enabled && versionMismatch ? serverVersion : null,
   ]
     .filter((value): value is string => value !== null)
@@ -239,13 +265,17 @@ export function SavedBackendListRow({
 
   const statusTooltip = `${
     unsupported
-      ? (environment.connection.error ?? connectionStatusText(environment.connection))
+      ? (connectionErrorText(environment.connection, messages) ??
+        connectionStatusText(environment.connection, messages))
       : enabled
-        ? connectionStatusText(environment.connection)
-        : "Switched off"
+        ? connectionStatusText(environment.connection, messages)
+        : gt("Switched off")
   }${
     versionMismatch
-      ? `\nUpdate available: ${versionMismatch.serverVersion} → ${versionMismatch.clientVersion}`
+      ? `\n${gt("Update available: {serverVersion} → {clientVersion}", {
+          serverVersion: versionMismatch.serverVersion,
+          clientVersion: versionMismatch.clientVersion,
+        })}`
       : ""
   }`;
 
@@ -289,7 +319,7 @@ export function SavedBackendListRow({
             onClick={() => setRoutesOpen((open) => !open)}
             className="inline-flex shrink-0 items-center gap-0.5 rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
           >
-            {routeCount === 1 ? "Routes" : `${routeCount} routes`}
+            {routeCount === 1 ? gt("Routes") : `${routeCount} routes`}
             <ChevronRightIcon
               aria-hidden
               className={cn(
@@ -308,7 +338,7 @@ export function SavedBackendListRow({
             onClick={() => setPermissionsOpen((open) => !open)}
             className="inline-flex shrink-0 items-center gap-0.5 rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
           >
-            Permissions
+            <T>Permissions</T>
             <ChevronRightIcon
               aria-hidden
               className={cn(
@@ -373,21 +403,27 @@ export function SavedBackendListRow({
       serverUpdateState.status !== "running" ? (
         <OutdatedServerUpdateAction
           environmentId={environmentId}
-          serverLabel={`${environment.label} server`}
+          serverLabel={gt("{label} server", {
+            label: environment.label,
+            $context: "names a Lecturn server inside sentences such as {serverLabel} updated",
+          })}
           fromVersion={lastDescriptor?.serverVersion}
           targetVersion={APP_VERSION}
-          label={serverUpdateState.status === "failed" ? "Retry update" : "Update"}
+          label={serverUpdateState.status === "failed" ? gt("Retry update") : gt("Update")}
         />
       ) : null}
       {showUpdateAction ? (
         <ServerUpdateAction
           environmentId={environmentId}
-          serverLabel={`${environment.label} server`}
+          serverLabel={gt("{label} server", {
+            label: environment.label,
+            $context: "names a Lecturn server inside sentences such as {serverLabel} updated",
+          })}
           selfUpdate={resolveServerSelfUpdateCapability(environment.serverConfig)}
           installation={environment.serverConfig?.environment.capabilities.serverInstallation}
           desktopAppUpdate={supportsDesktopAppUpdate(environment.serverConfig)}
           targetVersion={versionMismatch.clientVersion}
-          label={serverUpdateState.status === "failed" ? "Retry update" : "Update"}
+          label={serverUpdateState.status === "failed" ? gt("Retry update") : gt("Update")}
           appearance="icon"
         />
       ) : null}
@@ -398,13 +434,17 @@ export function SavedBackendListRow({
               size="sm"
               checked={enabled}
               disabled={isRemoving || blocked}
-              aria-label={`${enabled ? "Switch off" : "Switch on"} ${environment.label}`}
+              aria-label={
+                enabled
+                  ? gt("Switch off {label}", { label: environment.label })
+                  : gt("Switch on {label}", { label: environment.label })
+              }
               onCheckedChange={(checked) => onSetEnabled(environmentId, checked)}
             />
           }
         />
         <TooltipPopup side="top">
-          {blocked ? "Client not supported" : enabled ? "Switch off" : "Switch on"}
+          {blocked ? gt("Client not supported") : enabled ? gt("Switch off") : gt("Switch on")}
         </TooltipPopup>
       </Tooltip>
       <Menu>
@@ -415,7 +455,7 @@ export function SavedBackendListRow({
               variant="ghost-muted"
               size="icon-xs"
               disabled={isRemoving}
-              aria-label={`More actions for ${environment.label}`}
+              aria-label={gt("More actions for {label}", { label: environment.label })}
             />
           }
         >
@@ -428,17 +468,21 @@ export function SavedBackendListRow({
           />
           <MenuItem onClick={() => setRoutesOpen((open) => !open)}>
             <RouteIcon />
-            {routesOpen ? "Hide routes" : "Routes"}
+            {routesOpen ? gt("Hide routes") : gt("Routes")}
           </MenuItem>
           {mcpUrl ? (
-            <MenuItem onClick={() => copyMcpUrl(mcpUrl, { url: mcpUrl })}>Copy MCP URL</MenuItem>
+            <MenuItem onClick={() => copyMcpUrl(mcpUrl, { url: mcpUrl })}>
+              <T>Copy MCP URL</T>
+            </MenuItem>
           ) : null}
           {errorTraceId ? (
-            <MenuItem onClick={() => copyTraceId(errorTraceId)}>Copy trace ID</MenuItem>
+            <MenuItem onClick={() => copyTraceId(errorTraceId)}>
+              <T>Copy trace ID</T>
+            </MenuItem>
           ) : null}
           <MenuSeparator />
           <MenuItem variant="destructive" onClick={() => onRemove(environment)}>
-            {isRemoving ? "Removing…" : "Remove from this device…"}
+            {isRemoving ? gt("Removing…") : gt("Remove from this device…")}
           </MenuItem>
         </MenuPopup>
       </Menu>
@@ -451,7 +495,7 @@ function CloudLinkSwitch({
   disabled,
   disabledReason,
   onCheckedChange,
-  ariaLabel = "Enable Lecturn Connect",
+  ariaLabel,
 }: {
   readonly checked: boolean;
   readonly disabled: boolean;
@@ -459,9 +503,10 @@ function CloudLinkSwitch({
   readonly onCheckedChange?: (enabled: boolean) => void;
   readonly ariaLabel?: string;
 }) {
+  const gt = useGT();
   const control = (
     <Switch
-      aria-label={ariaLabel}
+      aria-label={ariaLabel ?? gt("Enable Lecturn Connect")}
       checked={checked}
       disabled={disabled}
       {...(onCheckedChange ? { onCheckedChange } : {})}
@@ -515,7 +560,9 @@ function LecturnConnectTunnelUsage({
               action={
                 // The alert below carries the same action.
                 used >= limit && !showLimitAlert && accountPage.open ? (
-                  <InlineButton onClick={accountPage.open}>Manage tunnels</InlineButton>
+                  <InlineButton onClick={accountPage.open}>
+                    <T>Manage tunnels</T>
+                  </InlineButton>
                 ) : null
               }
             />
@@ -540,7 +587,12 @@ function ConfiguredCloudLinkRow({
   readonly canManageRelay: boolean;
   readonly connectDeviceApproval: ConnectDeviceApprovalControl | null;
 }) {
-  const account = useConnectAccountPicker("publish", { label: "Publish as", labelHidden: true });
+  const setting = useSearchableSetting();
+  const gt = useGT();
+  const account = useConnectAccountPicker("publish", {
+    label: gt("Publish as"),
+    labelHidden: true,
+  });
   const updateEnvironmentSettings = useUpdateEnvironmentSettings(environmentId);
   const {
     isSignedIn,
@@ -556,6 +608,7 @@ function ConfiguredCloudLinkRow({
     accountMismatchAction,
     unlinkBlocked,
     tunnelLimit,
+    needsRelayConfiguration,
     reconcileCloudState,
     subscriptionRequired,
     checkSubscription,
@@ -566,7 +619,12 @@ function ConfiguredCloudLinkRow({
   const linkedAccountEmail = useAccountEmailWhenSeveral(cloudLinkState.data?.cloudUserId);
   const { openAuthPrompt } = useLecturnConnectAuthPrompt();
   // The server unlinks and refuses relay changes under such a policy; unlinking stays possible.
-  const connectDenial = managedCapabilityDenial(useManagedPolicy(environmentId), "connect");
+  const messages = useMessages();
+  const connectDenial = managedCapabilityDenial(
+    useManagedPolicy(environmentId),
+    "connect",
+    messages,
+  );
   const turnOn = useLecturnConnectTurnOn(environmentId);
   const [isUpdating, setIsUpdating] = useState(false);
   const [isUpdatingPreference, setIsUpdatingPreference] = useState(false);
@@ -574,7 +632,7 @@ function ConfiguredCloudLinkRow({
 
   const disabledReason = canManageRelay
     ? null
-    : "Your session does not have permission to manage Lecturn Connect access.";
+    : gt("Your session does not have permission to manage Lecturn Connect access.");
   const isBusy = isUpdating || isUpdatingPreference;
   const switchDisabled =
     !canManageRelay ||
@@ -582,15 +640,30 @@ function ConfiguredCloudLinkRow({
     cloudLinkState.data === null ||
     cloudLinkState.isPending ||
     isBusy;
+  const configureReason = gt(
+    "This connection needs the relay configuration permission to configure Lecturn Connect.",
+  );
+  const tunnelNeedsConfigure = needsRelayConfiguration({
+    managedTunnel: !managedTunnelActive,
+    publish: publishAgentActivity,
+  });
+  const publishNeedsConfigure = needsRelayConfiguration({
+    managedTunnel: managedTunnelActive,
+    publish: !publishAgentActivity,
+  });
+  const retryNeedsConfigure = needsRelayConfiguration({
+    managedTunnel: managedTunnelActive,
+    publish: publishAgentActivity,
+  });
   // `isSignedIn` is undefined until Clerk loads. Signed out, one row shows a
   // sign-in button instead of its switch; the onboarding dialog that opens after
   // a fresh sign-in offers both linking and publishing.
   const signedOut = isSignedIn === false;
-  // Turning on links from the host only; turning off works from anywhere.
+  // Turning on needs relay configuration permission; turning off works from anywhere.
   const showSwitch = turnOn.kind !== "on-host" || managedTunnelActive;
   const signInButton = (
     <Button size="sm" variant="outline" onClick={openAuthPrompt}>
-      Sign in
+      <T>Sign in</T>
     </Button>
   );
   const refreshLinkState = useEffectEvent(cloudLinkState.refresh);
@@ -607,7 +680,7 @@ function ConfiguredCloudLinkRow({
       formatConnectReachable(reachability)
     ) : reachability?.status === "unreachable" ? (
       <span className="block text-destructive">
-        {[reachability.reason, reachability.hint, `Fix: ${reachability.fix}`]
+        {[reachability.reason, reachability.hint, gt("Fix: {fix}", { fix: reachability.fix })]
           .filter(Boolean)
           .join(" ")}{" "}
         <a
@@ -616,7 +689,7 @@ function ConfiguredCloudLinkRow({
           rel="noreferrer"
           className="underline underline-offset-2"
         >
-          More info
+          <T>More info</T>
         </a>
       </span>
     ) : null;
@@ -629,15 +702,15 @@ function ConfiguredCloudLinkRow({
       toastManager.add({
         type: "success",
         title: enabled
-          ? "Lecturn Connect linked"
+          ? gt("Lecturn Connect linked")
           : publishAgentActivity
-            ? "Lecturn Connect tunnel disabled"
-            : "Lecturn Connect unlinked",
+            ? gt("Lecturn Connect tunnel disabled")
+            : gt("Lecturn Connect unlinked"),
         description: enabled
-          ? "This environment is available through Lecturn Connect."
+          ? gt("This environment is available through Lecturn Connect.")
           : publishAgentActivity
-            ? "The managed tunnel was removed. Agent activity publishing stays on."
-            : "This environment is no longer available through Lecturn Connect.",
+            ? gt("The managed tunnel was removed. Agent activity publishing stays on.")
+            : gt("This environment is no longer available through Lecturn Connect."),
       });
     }
     setIsUpdating(false);
@@ -650,10 +723,10 @@ function ConfiguredCloudLinkRow({
     if (ok) {
       toastManager.add({
         type: "success",
-        title: enabled ? "Agent activity enabled" : "Agent activity disabled",
+        title: enabled ? gt("Agent activity enabled") : gt("Agent activity disabled"),
         description: enabled
-          ? "This environment publishes agent activity to your mobile clients."
-          : "This environment will stop publishing agent activity.",
+          ? gt("This environment publishes agent activity to your mobile clients.")
+          : gt("This environment will stop publishing agent activity."),
       });
     }
     setIsUpdatingPreference(false);
@@ -669,10 +742,14 @@ function ConfiguredCloudLinkRow({
     if (ok) {
       toastManager.add({
         type: "success",
-        title: enabled ? "Webhooks held while offline" : "Webhooks no longer held",
+        title: enabled ? gt("Webhooks held while offline") : gt("Webhooks no longer held"),
         description: enabled
-          ? "Lecturn Connect keeps webhook requests for up to 24 hours while this environment is offline."
-          : "Requests to an offline environment now fail. Anything already held is still delivered.",
+          ? gt(
+              "Lecturn Connect keeps webhook requests for up to 24 hours while this environment is offline.",
+            )
+          : gt(
+              "Requests to an offline environment now fail. Anything already held is still delivered.",
+            ),
       });
     }
     setIsUpdatingPreference(false);
@@ -685,7 +762,7 @@ function ConfiguredCloudLinkRow({
       disabled={isBusy || unlinkBlocked}
       onClick={() => setConfirmUnlink(true)}
     >
-      Unlink environment
+      <T>Unlink environment</T>
     </Button>
   );
 
@@ -700,33 +777,49 @@ function ConfiguredCloudLinkRow({
       ) : null}
       {account.picker ? (
         <SettingsRow
-          title="Publish as"
-          description="Choose the account to publish to. To change an existing association, unlink first, then choose the new account and enable Connect."
+          title={gt("Publish as")}
+          description={gt(
+            "Choose the account to publish to. To change an existing association, unlink first, then choose the new account and enable Connect.",
+          )}
           control={account.picker}
         />
       ) : null}
       <SettingsRow
-        title={searchableSetting("lecturn-connect").title}
+        title={setting("lecturn-connect").title}
         description={
           connectDenial !== undefined && !managedTunnelActive
             ? connectDenial
             : signedOut
-              ? "Sign in to make this environment available to your other devices through Lecturn Connect."
+              ? gt(
+                  "Sign in to make this environment available to your other devices through Lecturn Connect.",
+                )
               : !showSwitch
                 ? linkRevoked
-                  ? "This environment was removed from Lecturn Connect. Run `lecturn connect link` on the host to link it again, then restart Lecturn there."
-                  : "Run `lecturn connect link` on the host, then restart Lecturn there."
+                  ? gt(
+                      "This environment was removed from Lecturn Connect. Run `lecturn connect link` on the host to link it again, then restart Lecturn there.",
+                    )
+                  : gt("Run `lecturn connect link` on the host, then restart Lecturn there.")
                 : linkRevoked
-                  ? "This environment was removed from Lecturn Connect. Turn it on to link it again."
+                  ? gt(
+                      "This environment was removed from Lecturn Connect. Turn it on to link it again.",
+                    )
                   : managedTunnelActive
                     ? reachability?.status === "unreachable"
-                      ? "Lecturn Connect is on, but other devices cannot reach this environment."
+                      ? gt(
+                          "Lecturn Connect is on, but other devices cannot reach this environment.",
+                        )
                       : reachability?.status === "reachable"
-                        ? "This environment is available to your other devices through Lecturn Connect."
-                        : "Lecturn Connect is on. Reachability has not been checked yet."
+                        ? gt(
+                            "This environment is available to your other devices through Lecturn Connect.",
+                          )
+                        : gt("Lecturn Connect is on. Reachability has not been checked yet.")
                     : managedTunnelOutOfSync
-                      ? "Lecturn Connect is out of sync. This environment is linked only to publish agent activity, so other devices cannot connect. Turn Lecturn Connect on to repair it."
-                      : "Make this environment available to your other devices through Lecturn Connect."
+                      ? gt(
+                          "Lecturn Connect is out of sync. This environment is linked only to publish agent activity, so other devices cannot connect. Turn Lecturn Connect on to repair it.",
+                        )
+                      : gt(
+                          "Make this environment available to your other devices through Lecturn Connect.",
+                        )
         }
         status={
           operationError ??
@@ -742,8 +835,8 @@ function ConfiguredCloudLinkRow({
           ) : !showSwitch ? null : (
             <CloudLinkSwitch
               checked={managedTunnelActive}
-              disabled={switchDisabled}
-              disabledReason={disabledReason}
+              disabled={switchDisabled || tunnelNeedsConfigure}
+              disabledReason={disabledReason ?? (tunnelNeedsConfigure ? configureReason : null)}
               onCheckedChange={(enabled) => void updateManagedTunnel(enabled)}
             />
           )
@@ -757,14 +850,21 @@ function ConfiguredCloudLinkRow({
       (managedTunnelActive || publishAgentActivity) &&
       cloudLinkState.data?.deviceRelayConflict ? (
         <SettingsRow
-          title="Retry relay"
-          description="After stopping the relay in the other installation, retry to start this environment’s relay."
+          title={gt("Retry relay")}
+          description={
+            retryNeedsConfigure
+              ? configureReason
+              : gt(
+                  "After stopping the relay in the other installation, retry to start this environment’s relay.",
+                )
+          }
           control={
             <Button
               variant="outline"
               size="sm"
               disabled={
                 !canManageRelay ||
+                retryNeedsConfigure ||
                 !isSignedIn ||
                 cloudLinkState.isPending ||
                 isBusy ||
@@ -782,17 +882,19 @@ function ConfiguredCloudLinkRow({
                 if (settled._tag === "Failure") throw Cause.squash(settled.cause);
               }}
             >
-              {isUpdating ? "Retrying…" : "Retry relay"}
+              {isUpdating ? gt("Retrying…") : gt("Retry relay")}
             </Button>
           }
         />
       ) : null}
       {linked && canManageRelay ? (
         <SettingsRow
-          title="Unlink environment"
+          title={gt("Unlink environment")}
           description={
             accountMismatchMessage ??
-            "Stop publishing this environment and agent activity to your Lecturn account. Local work stays on this device."
+            gt(
+              "Stop publishing this environment and agent activity to your Lecturn account. Local work stays on this device.",
+            )
           }
           control={
             accountMismatchAction ? (
@@ -811,16 +913,20 @@ function ConfiguredCloudLinkRow({
       <AlertDialog open={confirmUnlink} onOpenChange={setConfirmUnlink}>
         <AlertDialogPopup>
           <AlertDialogHeader>
-            <AlertDialogTitle>Unlink this environment?</AlertDialogTitle>
+            <AlertDialogTitle>
+              <T>Unlink this environment?</T>
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              Other devices will lose Connect access to this environment. Agent activity publishing
-              will stop, and Decisions funding for this host will be revoked. Your local projects,
-              conversations, and saved decisions stay on this device.
+              <T>
+                Other devices will lose Connect access to this environment. Agent activity
+                publishing will stop, and Decisions funding for this host will be revoked. Your
+                local projects, conversations, and saved decisions stay on this device.
+              </T>
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogClose render={<Button variant="outline" disabled={isBusy} />}>
-              Cancel
+              <T>Cancel</T>
             </AlertDialogClose>
             <Button
               disabled={isBusy}
@@ -835,22 +941,24 @@ function ConfiguredCloudLinkRow({
                 if (ok) setConfirmUnlink(false);
               }}
             >
-              {isBusy ? "Unlinking…" : "Unlink environment"}
+              {isBusy ? gt("Unlinking…") : gt("Unlink environment")}
             </Button>
           </AlertDialogFooter>
         </AlertDialogPopup>
       </AlertDialog>
       {signedOut ? null : (
         <SettingsRow
-          title={searchableSetting("publish-agent-activity").title}
-          description="Send activity to mobile notifications and Live Activities without Lecturn Connect."
+          title={setting("publish-agent-activity").title}
+          description={gt(
+            "Send activity to mobile notifications and Live Activities without Lecturn Connect.",
+          )}
           managed={connectDenial}
           control={
             <CloudLinkSwitch
-              ariaLabel="Publish agent activity to mobile clients"
+              ariaLabel={gt("Publish agent activity to mobile clients")}
               checked={publishAgentActivity}
-              disabled={switchDisabled}
-              disabledReason={disabledReason}
+              disabled={switchDisabled || publishNeedsConfigure}
+              disabledReason={disabledReason ?? (publishNeedsConfigure ? configureReason : null)}
               onCheckedChange={(enabled) => void updatePublishAgentActivity(enabled)}
             />
           }
@@ -858,12 +966,14 @@ function ConfiguredCloudLinkRow({
       )}
       {managedTunnelActive && !signedOut ? (
         <SettingsRow
-          title={searchableSetting("hold-webhooks-while-offline").title}
-          description="Keep webhook requests for up to 24 hours while this environment is offline, then deliver them. Off: Lecturn Connect only forwards requests and stores nothing."
+          title={setting("hold-webhooks-while-offline").title}
+          description={gt(
+            "Keep webhook requests for up to 24 hours while this environment is offline, then deliver them. Off: Lecturn Connect only forwards requests and stores nothing.",
+          )}
           managed={connectDenial}
           control={
             <CloudLinkSwitch
-              ariaLabel="Hold webhook requests while this environment is offline"
+              ariaLabel={gt("Hold webhook requests while this environment is offline")}
               checked={holdWebhooksWhileOffline}
               disabled={switchDisabled}
               disabledReason={disabledReason}
@@ -874,18 +984,18 @@ function ConfiguredCloudLinkRow({
       ) : null}
       {managedTunnelActive && connectDeviceApproval ? (
         <SettingsRow
-          title={searchableSetting("connect-device-approval").title}
-          description={connectDeviceApprovalDescription(linkedAccountEmail)}
+          title={setting("connect-device-approval").title}
+          description={connectDeviceApprovalDescription(linkedAccountEmail, messages)}
           managed={connectDenial}
           control={
             <CloudLinkSwitch
-              ariaLabel="Require approval for new Lecturn Connect devices"
+              ariaLabel={gt("Require approval for new Lecturn Connect devices")}
               checked={connectDeviceApproval.required}
               disabled={!connectDeviceApproval.canManage}
               disabledReason={
                 connectDeviceApproval.canManage
                   ? null
-                  : "Your session does not have permission to manage access."
+                  : gt("Your session does not have permission to manage access.")
               }
               onCheckedChange={(enabled) =>
                 updateEnvironmentSettings({ requireConnectDeviceApproval: enabled })
@@ -915,12 +1025,15 @@ export function CloudLinkRow({
   readonly canManageRelay: boolean;
   readonly connectDeviceApproval: ConnectDeviceApprovalControl | null;
 }) {
+  const gt = useGT();
   if (!hasCloudPublicConfig()) return null;
   if (!canReadRelay) {
     return (
       <SettingsRow
-        title="Lecturn Connect"
-        description="To edit these settings, pair this connection with both View relay and Manage relay permissions."
+        title={gt("Lecturn Connect")}
+        description={gt(
+          "To edit these settings, pair this connection with both View relay and Manage relay permissions.",
+        )}
       />
     );
   }
@@ -934,17 +1047,22 @@ export function CloudLinkRow({
 }
 
 function EmptyRemoteEnvironments({ cloudEnabled = true }: { readonly cloudEnabled?: boolean }) {
+  const gt = useGT();
   return (
     <Empty className="min-h-52">
       <EmptyMedia variant="icon">
         <ChevronsLeftRightEllipsisIcon />
       </EmptyMedia>
       <EmptyHeader>
-        <EmptyTitle>No saved remote environments</EmptyTitle>
+        <EmptyTitle>
+          <T>No saved remote environments</T>
+        </EmptyTitle>
         <EmptyDescription>
           {cloudEnabled
-            ? "Click “Add environment” to pair another environment, or connect one from Lecturn Connect."
-            : "Click “Add environment” to pair another environment."}
+            ? gt(
+                "Click “Add environment” to pair another environment, or connect one from Lecturn Connect.",
+              )
+            : gt("Click “Add environment” to pair another environment.")}
         </EmptyDescription>
       </EmptyHeader>
     </Empty>
@@ -954,10 +1072,21 @@ function EmptyRemoteEnvironments({ cloudEnabled = true }: { readonly cloudEnable
 export function CloudRemoteEnvironmentRows({
   primaryEnvironmentId,
   savedEnvironments,
+  only,
 }: {
   readonly primaryEnvironmentId: EnvironmentId | null;
   readonly savedEnvironments: ReadonlyArray<EnvironmentPresentation>;
+  readonly only?: EnvironmentId;
 }) {
+  if (only !== undefined) {
+    return (
+      <CloudEnvironmentConnectRows
+        only={only}
+        primaryEnvironmentId={primaryEnvironmentId}
+        savedEnvironments={savedEnvironments}
+      />
+    );
+  }
   return hasCloudPublicConfig() || hasPhoneConnectAccount() ? (
     <CloudEnvironmentConnectRows
       primaryEnvironmentId={primaryEnvironmentId}

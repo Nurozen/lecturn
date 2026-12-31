@@ -4,6 +4,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { writeFakeCli } from "@lecturn/provider-testing/fakeCli";
 import * as HostProcess from "@lecturn/shared/HostProcess";
 import * as NetService from "@lecturn/shared/Net";
 import * as Console from "effect/Console";
@@ -41,37 +42,42 @@ const REAL_PROVIDERS = [
   "githubCopilot",
 ];
 
-// The server labels its environment with the host's name, probed through these commands.
-// Captures must not depend on, or show, the machine that made them.
-const HOST_LABEL_SHIM = `#!/bin/sh
-case "$*" in
-  "--pretty" | "--get ComputerName") echo "Scenario" ;;
-  *) for real in /usr/bin /usr/sbin /bin; do
-       [ -x "$real/$(basename "$0")" ] && exec "$real/$(basename "$0")" "$@"
-     done
-     exit 127 ;;
-esac
-`;
+/** Captures must not depend on, or show, the machine that made them. */
+/** Where a scenario serves a fake Linear API; nothing listens there unless one does. */
+export const SCENARIO_LINEAR_PORT = 13_997;
+
+export const SCENARIO_MACHINE_ENV = {
+  LECTURN_ENVIRONMENT_LABEL: "Scenario",
+  LECTURN_ENVIRONMENT_MACHINE_KIND: "laptop",
+  LECTURN_LINEAR_API_URL: `http://127.0.0.1:${SCENARIO_LINEAR_PORT}/graphql`,
+};
 
 const encodeSettings = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
-const prepareHome = Effect.fn("startApp.prepareHome")(function* (home: string) {
+export const prepareHome = Effect.fn("startApp.prepareHome")(function* (home: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   yield* fs.remove(home, { recursive: true, force: true });
   yield* fs.makeDirectory(path.join(home, "userdata"), { recursive: true });
   yield* fs.makeDirectory(path.join(home, "bin"));
-  for (const command of ["hostnamectl", "scutil"]) {
-    const shim = path.join(home, "bin", command);
-    yield* fs.writeFileString(shim, HOST_LABEL_SHIM);
-    yield* fs.chmod(shim, 0o755);
-  }
   // Marks the desktop's first launch as done, so an app opened on this home never installs the
   // `lecturn` command on the machine that runs the scenario.
   yield* fs.writeFileString(path.join(home, "userdata/cli-command-first-launch"), "");
-  const noModel = path.join(home, "bin/no-model");
-  yield* fs.writeFileString(noModel, "#!/bin/sh\necho 'scenarios run no model' >&2\nexit 1\n");
-  yield* fs.chmod(noModel, 0o755);
+  // Editor discovery is cached, so the recording shim must exist before the server starts.
+  writeFakeCli({
+    directory: path.join(home, "bin"),
+    name: "cursor",
+    source: [
+      'import { writeFileSync } from "node:fs";',
+      "const lines = process.argv.slice(2).map((arg) => `${arg}\\n`);",
+      'writeFileSync(new URL("../editor-args.txt", import.meta.url), lines.join(""));',
+    ].join("\n"),
+  });
+  const noModel = writeFakeCli({
+    directory: path.join(home, "bin"),
+    name: "no-model",
+    source: 'process.stderr.write("scenarios run no model\\n");\nprocess.exit(1);',
+  });
   yield* fs.writeFileString(
     path.join(home, "userdata/settings.json"),
     yield* encodeSettings({
@@ -91,7 +97,7 @@ const prepareHome = Effect.fn("startApp.prepareHome")(function* (home: string) {
 });
 
 /** Starts a process in the caller's scope and hands each line it prints to `onLine`. */
-const start = Effect.fn("startApp.start")(function* (input: {
+export const start = Effect.fn("startApp.start")(function* (input: {
   readonly cwd: string;
   readonly command: string;
   readonly args: ReadonlyArray<string>;
@@ -134,8 +140,11 @@ const startApp = Effect.fn("startApp")(function* (input: {
   yield* prepareHome(input.home);
   const env = {
     ...hostEnvironment,
-    PATH: `${path.join(input.home, "bin")}:${hostEnvironment.PATH ?? ""}`,
+    PATH: [path.join(input.home, "bin"), hostEnvironment.PATH ?? ""].join(
+      (yield* HostProcess.Platform) === "win32" ? ";" : ":",
+    ),
     LECTURN_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "0",
+    ...SCENARIO_MACHINE_ENV,
   };
   const devRunner = (mode: string, args: ReadonlyArray<string>) => [
     "scripts/dev-runner.ts",
@@ -153,6 +162,11 @@ const startApp = Effect.fn("startApp")(function* (input: {
     const origin = `http://${host}:${webPort}`;
     const serverPort = String(yield* net.reserveLoopbackPort());
     const token = yield* (yield* SecureRandom.SecureRandom).uuidV4();
+    const credential = `${token}${token}`.replaceAll("-", "");
+    // The fixture can retry this credential even if a session response was lost.
+    yield* fs.writeFileString(path.join(input.home, "browser-dev-token"), credential, {
+      mode: 0o600,
+    });
     const ports = ["--port", serverPort, "--dev-url", origin];
     const webEnv = { ...env, LECTURN_PORT_OFFSET: String(Number(webPort) - BASE_WEB_PORT) };
     const server = yield* start({
@@ -162,18 +176,9 @@ const startApp = Effect.fn("startApp")(function* (input: {
       env: {
         ...webEnv,
         LECTURN_DEV_ALLOWED_ORIGINS: origin,
-        // Makes the startup pairing link reusable, so every test can sign in with it.
-        LECTURN_DEV_AUTH_TOKEN: `${token}${token}`.replaceAll("-", ""),
+        LECTURN_DEV_AUTH_TOKEN: credential,
       },
-      onLine: (line) => {
-        const url = /pairingUrl:\s*(\S+)/.exec(line)?.[1];
-        if (url === undefined) return Console.log(line);
-        // The link is a credential: it goes to a file the tests read, never to the log.
-        const { pathname, search, hash } = new URL(url);
-        return fs
-          .writeFileString(path.join(input.home, "pairing-path"), `${pathname}${search}${hash}`)
-          .pipe(Effect.ignore);
-      },
+      onLine: (line) => (line.includes("pairingUrl:") ? Effect.void : Console.log(line)),
     });
     const web = yield* start({
       cwd: checkout,

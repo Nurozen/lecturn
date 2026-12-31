@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, SquireActionLogKind, SquireId } from "@lecturn/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
+import { T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
 import { useClientSettings } from "../../../hooks/useSettings";
@@ -27,6 +28,8 @@ export function SquireLeadActions(props: {
   readonly environmentId: EnvironmentId;
   readonly leadId: SquireId;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId, leadId } = props;
   const result = useAtomValue(
     squireEnvironment.actionLog({
@@ -38,21 +41,27 @@ export function SquireLeadActions(props: {
   const canRevert = useAtomValue(squireEnvironment.controlRevert.permissionAtom(environmentId));
   const entries = Option.getOrNull(AsyncResult.value(result))?.entries ?? null;
   const nameOf = (id: SquireId) =>
-    state?.squires.find((entry) => entry.squire.id === id)?.squire.name ?? "a removed Squire";
+    state?.squires.find((entry) => entry.squire.id === id)?.squire.name ?? null;
   const rows = entries === null ? [] : squireLeadActionRows(entries);
   return (
     <SetupSection
-      title="Lead actions"
-      description="Pauses, rescopes, forwards, and merges the Lead made. Revert restores what it replaced."
+      title={gt("Lead actions")}
+      description={gt(
+        "Pauses, rescopes, forwards, and merges the Lead made. Revert restores what it replaced.",
+      )}
     >
       {entries === null ? (
         result._tag === "Failure" ? (
-          <p className="text-sm text-muted-foreground">Lead actions could not be loaded.</p>
+          <p className="text-sm text-muted-foreground">
+            <T>Lead actions could not be loaded.</T>
+          </p>
         ) : (
           <Spinner />
         )
       ) : rows.length === 0 ? (
-        <p className="text-sm text-muted-foreground">The Lead has not changed any Squire yet.</p>
+        <p className="text-sm text-muted-foreground">
+          <T>The Lead has not changed any Squire yet.</T>
+        </p>
       ) : (
         <ul className="flex flex-col gap-2">
           {rows.map((row) => (
@@ -60,7 +69,7 @@ export function SquireLeadActions(props: {
               key={row.logEntryId}
               environmentId={environmentId}
               row={row}
-              text={squireLeadActionText(row, nameOf)}
+              text={squireLeadActionText(row, nameOf, m)}
               canRevert={canRevert}
             />
           ))}
@@ -76,6 +85,8 @@ function LeadActionRow(props: {
   readonly text: string;
   readonly canRevert: boolean;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { row } = props;
   const revert = useAtomCommand(squireEnvironment.controlRevert, { reportFailure: false });
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
@@ -92,7 +103,7 @@ function LeadActionRow(props: {
     });
     setPending(false);
     if (result._tag === "Success") setDone(true);
-    else setError(squireCommandError(result, "This action could not be reverted."));
+    else setError(squireCommandError(result, gt("This action could not be reverted."), m));
   };
 
   const reverted = row.reverted || done;
@@ -107,7 +118,9 @@ function LeadActionRow(props: {
           </span>
         </div>
         {reverted ? (
-          <span className="shrink-0 text-xs text-muted-foreground">Reverted</span>
+          <span className="shrink-0 text-xs text-muted-foreground">
+            <T>Reverted</T>
+          </span>
         ) : (
           <Button
             size="xs"
@@ -115,7 +128,7 @@ function LeadActionRow(props: {
             disabled={!props.canRevert || pending}
             onClick={() => void onRevert()}
           >
-            Revert
+            <T>Revert</T>
           </Button>
         )}
       </div>

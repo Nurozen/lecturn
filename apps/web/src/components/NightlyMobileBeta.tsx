@@ -1,3 +1,5 @@
+import { msg, T, useGT } from "gt-react";
+import { m } from "~/i18n/messages";
 import { parseSemver } from "@lecturn/shared/semver";
 import { useNavigate } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
@@ -60,13 +62,14 @@ export function NightlyMobileBetaNotice() {
       return;
     noticeShown = true;
     const toastId = toastManager.add({
-      title: "Nightly needs the beta mobile app",
-      description:
-        "Nightly uses a newer orchestrator than the public Lecturn mobile app can connect to.",
+      title: m(msg("Nightly needs the beta mobile app")),
+      description: m(
+        msg("Nightly uses a newer orchestrator than the public Lecturn mobile app can connect to."),
+      ),
       timeout: 0,
       onClose: dismissNotice,
       actionProps: {
-        children: "Get the beta app",
+        children: m(msg("Get the beta app")),
         onClick: () => {
           toastManager.close(toastId);
           void navigate({ to: "/settings/general", hash: ROW_ID });
@@ -76,7 +79,7 @@ export function NightlyMobileBetaNotice() {
         leadingIcon: <SmartphoneIcon className="size-4" />,
         actionLayout: "stacked-end",
         secondaryActionProps: {
-          children: "Dismiss",
+          children: m(msg("Dismiss")),
           onClick: () => toastManager.close(toastId),
         },
         secondaryActionVariant: "ghost",
@@ -89,6 +92,7 @@ export function NightlyMobileBetaNotice() {
 
 /** QR code plus a copy button for one beta link. */
 function BetaLinkQr({ url, label }: { url: string; label: string }) {
+  const gt = useGT();
   const { copyToClipboard, isCopied } = useCopyToClipboard();
   return (
     <div className="flex flex-col items-center gap-2">
@@ -96,7 +100,7 @@ function BetaLinkQr({ url, label }: { url: string; label: string }) {
         <QRCodeSvg value={url} size={128} level="M" marginSize={1} title={label} />
       </div>
       <Button size="xs" variant="outline" onClick={() => copyToClipboard(url)}>
-        {isCopied ? "Copied" : "Copy link"}
+        {isCopied ? gt("Copied") : gt("Copy link")}
       </Button>
     </div>
   );
@@ -104,11 +108,12 @@ function BetaLinkQr({ url, label }: { url: string; label: string }) {
 
 /** Settings → General → About row with the beta app links. Render it only for Nightly. */
 export function NightlyMobileBetaRow() {
+  const gt = useGT();
   return (
     <SettingsRow
       id={ROW_ID}
-      title="Mobile app"
-      description="Nightly needs the beta app. The public mobile app cannot connect."
+      title={gt("Mobile app")}
+      description={gt("Nightly needs the beta app. The public mobile app cannot connect.")}
       control={
         <div className="flex items-center gap-2">
           <Popover>
@@ -119,10 +124,14 @@ export function NightlyMobileBetaRow() {
             <PopoverPopup align="end">
               <div className="flex flex-col gap-3">
                 <div className="space-y-1">
-                  <PopoverTitle>TestFlight beta</PopoverTitle>
-                  <p className="text-xs text-muted-foreground">Scan with your iPhone camera.</p>
+                  <PopoverTitle>
+                    <T>TestFlight beta</T>
+                  </PopoverTitle>
+                  <p className="text-xs text-muted-foreground">
+                    <T>Scan with your iPhone camera.</T>
+                  </p>
                 </div>
-                <BetaLinkQr url={IOS_TESTFLIGHT_URL} label="TestFlight beta link" />
+                <BetaLinkQr url={IOS_TESTFLIGHT_URL} label={gt("TestFlight beta link")} />
               </div>
             </PopoverPopup>
           </Popover>

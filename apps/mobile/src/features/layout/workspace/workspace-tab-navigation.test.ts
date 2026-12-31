@@ -6,6 +6,7 @@ import {
   workspaceSelectionsIn,
   workspaceTabColumns,
   workspaceTabNavigationState,
+  workspaceTabPage,
 } from "./workspace-tab-navigation";
 
 const home = { key: "home", name: "Home" };
@@ -31,7 +32,7 @@ const { StackRouter } = NodeModule.createRequire(
 )("@react-navigation/routers") as {
   readonly StackRouter: typeof import("@react-navigation/native").StackRouter;
 };
-const available = { thread: () => true, pullRequest: () => true };
+const available = { thread: () => true, pullRequest: () => true, issue: () => true };
 const names = (state: { routes: readonly { name: string }[] }) =>
   state.routes.map((route) => route.name);
 
@@ -133,6 +134,23 @@ describe("opening a workspace tab", () => {
     expect(names(open("ios"))).toEqual(["Home", "Thread"]);
   });
 
+  it("opens the remembered issue beside the issue list", () => {
+    const issue = {
+      environmentId: "env",
+      projectId: "project",
+      tracker: "github",
+      scope: "o/r",
+      issueKey: "7",
+    };
+    const selections = workspaceSelectionsIn(
+      [home, { key: "issue", name: "Issue", params: issue }],
+      {},
+    );
+    const opened = workspaceTabNavigationState({ routes: [home] }, "issues", selections, columns);
+    expect(names(opened)).toEqual(["Home", "Issue"]);
+    expect(opened.routes.at(-1)).toMatchObject({ key: "issue", params: issue });
+  });
+
   it("opens the remembered page beside the list with columns, and the list without", () => {
     const state = { routes: [home, thread] };
     const selections = { threads: thread.params, pullRequests: pullRequest.params };
@@ -158,6 +176,12 @@ describe("opening a workspace tab", () => {
         workspaceTabNavigationState(state, "settings", { settings: "SettingsMicrophone" }, columns),
       ),
     ).toEqual(["Home", "Settings", "SettingsVoice"]);
+    // A hidden tab renders its page under the key that opening the tab later uses.
+    for (const tab of ["pullRequests", "settings"] as const) {
+      expect(workspaceTabNavigationState(state, tab, selections, columns).routes.at(-1)?.key).toBe(
+        workspaceTabPage(state, tab, selections, columns)?.key,
+      );
+    }
   });
 
   it("keeps the route that is already open, so re-selecting a tab doesn't rebuild it", () => {
@@ -212,7 +236,7 @@ describe("opening a workspace tab", () => {
   });
 
   it("falls back to the list for a chat that no longer exists, or an unknown Settings page", () => {
-    const missing = { thread: () => false, pullRequest: () => true };
+    const missing = { thread: () => false, pullRequest: () => true, issue: () => true };
     expect(
       names(
         workspaceTabNavigationState(

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import { EnvironmentId } from "@lecturn/contracts";
+import { I18nProvider } from "../../i18n/I18nProvider";
 const mocks = vi.hoisted(() => ({ command: vi.fn(), queries: vi.fn(), refresh: vi.fn() }));
 vi.mock(import("../../state/contextual"), async (original) => ({
   ...(await original()),
@@ -61,7 +62,12 @@ async function click(label: string) {
 }
 const text = () => view!.container.textContent ?? "";
 async function renderAndSelect() {
-  view = await render(<ContextualArchive environmentId={environmentId} />, { router: false });
+  view = await render(
+    <I18nProvider>
+      <ContextualArchive environmentId={environmentId} />
+    </I18nProvider>,
+    { router: false },
+  );
   const { container } = view;
   await act(async () => {
     container.querySelector<HTMLInputElement>('input[type="radio"]')!.click();

@@ -4,6 +4,8 @@ import type {
   SquireCompanion,
   SquireKnockSettings,
 } from "@lecturn/contracts";
+import { msg } from "gt-i18n";
+import type { MFunctionType } from "gt-i18n/types";
 
 // The "squire knocks" suggestion: a Squire offers to help a busy user while Squires are off.
 
@@ -12,9 +14,10 @@ const SQUIRE_KNOCK_MIN_RUNNING = 2;
 
 const SQUIRE_KNOCK_SNOOZE_MS = 7 * 24 * 60 * 60 * 1000;
 
-export const SQUIRE_KNOCK_TITLE = "You look busy. Can I help?";
-export const SQUIRE_KNOCK_BODY =
-  "Let me carry the shield while you swing. A Squire watches your threads and steps in when one needs you.";
+export const SQUIRE_KNOCK_TITLE = msg("You look busy. Can I help?");
+export const SQUIRE_KNOCK_BODY = msg(
+  "Let me carry the shield while you swing. A Squire watches your threads and steps in when one needs you.",
+);
 
 export interface SquireKnockInput {
   readonly capabilities: Pick<ExecutionEnvironmentCapabilities, "squire" | "squireLiveSwitch">;
@@ -40,9 +43,10 @@ export function squireKnockHidden(knock: SquireKnockSettings, now: number): bool
 export function squireKnockResetDescription(
   knock: SquireKnockSettings,
   now: number,
+  resolve: MFunctionType,
 ): string | null {
-  if (knock.dismissed) return "Hidden with Don't show again.";
-  if (squireKnockHidden(knock, now)) return "Hidden for now with Not now.";
+  if (knock.dismissed) return resolve(msg("Hidden with Don't show again."));
+  if (squireKnockHidden(knock, now)) return resolve(msg("Hidden for now with Not now."));
   return null;
 }
 

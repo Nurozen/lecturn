@@ -14,6 +14,7 @@ import {
 import { usageLimitRunPresentedAsLatest } from "@lecturn/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 
+import { undeliveredNoticeEvent } from "../orchestration-v2/UnconfirmedSteer.ts";
 import { outsideProviderSession, outsideTurnItem } from "../orchestration-v2/outsideView.ts";
 
 import {
@@ -27,7 +28,7 @@ import {
 
 // Lecturn: what the fork adds to the thread record. Sharing one more needs a decision here.
 // Upstream's link fields name the owner's other machines and link sessions, and tags are
-// the owner's private labels, so guests do not get them either.
+// the owner's private labels, so guests do not get them either, nor the issues it is linked to.
 const FORK_THREAD_FIELDS = [
   "appData",
   "appOrigin",
@@ -37,11 +38,15 @@ const FORK_THREAD_FIELDS = [
   "delegatedFrom",
   "forkOrigin",
   "importedFrom",
+  "issues",
   "lastTitleRegeneration",
   "linkOrigin",
   "opens",
+  "rollbackUnrestored",
   "squire",
   "tags",
+  "titleRenamed",
+  "workflowRun",
 ];
 
 describe("guestThread", () => {
@@ -96,6 +101,14 @@ describe("guestTurnItem", () => {
     expect(guestTurnItem(message, shared)).toBe(message);
     const remote = item({ type: "subagent", remoteChild: { label: "VPS" }, prompt: "Check" });
     expect(guestTurnItem(remote, shared)).toEqual(item({ type: "subagent", prompt: "Check" }));
+  });
+
+  it("shows that a file changed, never the text of the change", () => {
+    const change = { id: "item-1", type: "file_change", fileName: "a.ts" };
+    const diffs = { diffStr: "+secret", oldStr: "old", newStr: "secret" };
+    for (const status of ["running", "completed", "failed"]) {
+      expect(guestTurnItem({ ...change, ...diffs, status }, shared)).toEqual({ ...change, status });
+    }
   });
 
   it("points an inherited fork row at the shared thread, not at the thread it came from", () => {
@@ -186,6 +199,7 @@ describe("other threads and host folders", () => {
         relationshipToParent: "fork",
       },
       forkedFrom: { type: "run", threadId: "other-parent", runId: "run-0" },
+      issues: [{ title: "other-issue" }],
     },
     runs: [
       {
@@ -225,6 +239,7 @@ describe("other threads and host folders", () => {
         nativeMetadata: { title: "T", cursorStoreCwd: "/Users/me/store" },
       },
     ],
+    providerTurns: [{ id: "turn", nativeThreadRef: { nativeId: "other-session" } }],
     providerSessions: [{ id: "session", status: "ready", cwd: "/Users/me/wt" }],
     checkpointScopes: [{ id: "scope", cwd: "/Users/me/wt" }],
     contextHandoffs: [{ id: "handoff", threadId: "other-parent" }],
@@ -274,6 +289,28 @@ describe("other threads and host folders", () => {
     expect(shared.subagents[0]?.workflow?.agents[0]?.label).toBe("Reviewer");
   });
 
+  it("stay out of a notice that quotes a message", () => {
+    const quote = (message: object) => {
+      const event = undeliveredNoticeEvent({
+        idAllocator: { derive: { runSignalTurnItem: () => "notice" } },
+        run: { id: "run", threadId: "shared", rootNodeId: "node", providerThreadId: null },
+        message,
+        ordinal: 1,
+        now: DateTime.makeUnsafe(0),
+      } as unknown as Parameters<typeof undeliveredNoticeEvent>[0]);
+      const views = [
+        outsideTurnItem(event.payload, null),
+        guestTurnItem(event.payload, ThreadId.make("shared")),
+      ];
+      return views.map((item) => (item?.type === "system_notice" ? item.message : undefined));
+    };
+    const start = "The agent may not have received this notice:";
+    const summary = `${start} "Delegated task has a question"`;
+    expect(quote(question)).toEqual([summary, summary]);
+    const chips = `${start} "${see(budgetShown, boxShown)}"`;
+    expect(quote(ask)).toEqual([chips, chips]);
+  });
+
   it("leaves a reply as the agent wrote it, in the message and its row alike", () => {
     const text = see(mention.contextId, box.contextId);
     const reply = { id: "reply", role: "assistant", text };
@@ -286,11 +323,13 @@ describe("other threads and host folders", () => {
   it("stay out of every live event", () => {
     const records: ReadonlyArray<readonly [string, ReadonlyArray<unknown>]> = [
       ["thread.metadata-updated", [projection.thread]],
+      ["thread.issue-synced", [projection.thread]],
       ["run.created", projection.runs],
       ["run.updated", projection.runs],
       ["message.updated", projection.messages],
       ["subagent.updated", projection.subagents],
       ["provider-thread.updated", projection.providerThreads],
+      ["provider-turn.updated", projection.providerTurns],
       ["provider-session.attached", projection.providerSessions],
       ["provider-session.updated", projection.providerSessions],
       ["checkpoint-scope.created", projection.checkpointScopes],
@@ -361,6 +400,7 @@ describe("other threads and host folders", () => {
       messages: [sent, plain],
       subagents: [],
       providerThreads: [],
+      providerTurns: [],
       providerSessions: [],
       checkpointScopes: [],
       turnItems: [sent],
@@ -392,6 +432,7 @@ describe("a shared session and a link", () => {
       messages: [],
       subagents: [],
       providerThreads: [],
+      providerTurns: [],
       providerSessions: [session],
       checkpointScopes: [],
       turnItems: [],

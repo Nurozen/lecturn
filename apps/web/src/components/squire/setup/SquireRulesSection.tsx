@@ -7,6 +7,7 @@ import {
   type Squire,
   type SquireRule,
 } from "@lecturn/contracts";
+import { T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
 
 import { randomUUID } from "../../../lib/utils";
@@ -33,7 +34,9 @@ export function SquireRulesSection(props: {
   if (squire.role === "lead") return null;
   if (rules.data === null) {
     return rules.error !== null ? (
-      <p className="text-xs text-muted-foreground">Rules could not be loaded.</p>
+      <p className="text-xs text-muted-foreground">
+        <T>Rules could not be loaded.</T>
+      </p>
     ) : (
       <Spinner />
     );
@@ -41,8 +44,10 @@ export function SquireRulesSection(props: {
   if (rules.data.rules.length === 0) {
     return (
       <p className="text-xs text-muted-foreground">
-        No rules yet. After you accept or undo an item, {squire.name} offers to always allow or
-        always ask first for that kind of action.
+        <T>
+          No rules yet. After you accept or undo an item, <Var name="name">{squire.name}</Var>{" "}
+          offers to always allow or always ask first for that kind of action.
+        </T>
       </p>
     );
   }
@@ -65,6 +70,8 @@ function SquireRuleRow(props: {
   readonly squireName: string;
   readonly rule: SquireRule;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId, rule } = props;
   const shell = useQuietThreadShell(
     rule.targetKind === "thread" ? { environmentId, threadId: ThreadId.make(rule.targetId) } : null,
@@ -78,14 +85,22 @@ function SquireRuleRow(props: {
   const removeRule = useAtomCommand(squireEnvironment.ruleRemove);
   const [removing, setRemoving] = useState(false);
   const targetName = shell?.title ?? project?.title ?? rule.targetId;
-  const text = squireRuleText(rule, { squireName: props.squireName, targetName });
+  const text = squireRuleText(rule, { squireName: props.squireName, targetName }, m);
   const disabled = rule.status === "disabled";
   const usage =
     rule.matchCount === 0
-      ? "Never used"
-      : `Used ${rule.matchCount === 1 ? "once" : `${rule.matchCount} times`}${
-          rule.lastMatchedAt === null ? "" : `, last ${formatRelativeTimeLabel(rule.lastMatchedAt)}`
-        }`;
+      ? gt("Never used")
+      : rule.lastMatchedAt === null
+        ? gt("{count, plural, =1 {Used once} other {Used {count} times}}", {
+            count: rule.matchCount,
+          })
+        : gt(
+            "{count, plural, =1 {Used once, last {time}} other {Used {count} times, last {time}}}",
+            {
+              count: rule.matchCount,
+              time: formatRelativeTimeLabel(rule.lastMatchedAt),
+            },
+          );
   const remove = async () => {
     setRemoving(true);
     await removeRule({ environmentId, input: { requestId: randomUUID(), ruleId: rule.id } });
@@ -99,10 +114,12 @@ function SquireRuleRow(props: {
         </p>
         <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
           <Badge variant={rule.effect === "allow" ? "success" : "info"}>
-            {rule.effect === "allow" ? "Always allow" : "Ask first"}
+            {rule.effect === "allow" ? gt("Always allow") : gt("Ask first")}
           </Badge>
           {disabled ? (
-            <Badge variant="warning">Disabled: target left this Squire's scope</Badge>
+            <Badge variant="warning">
+              <T>Disabled: target left this Squire's scope</T>
+            </Badge>
           ) : null}
           <span>{usage}</span>
         </div>
@@ -113,7 +130,7 @@ function SquireRuleRow(props: {
         disabled={!canRemove || removing}
         onClick={() => void remove()}
       >
-        Remove
+        <T context="verb, removes a rule">Remove</T>
       </Button>
     </li>
   );

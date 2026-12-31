@@ -219,6 +219,7 @@ function setup(integrated = false) {
     const onDebug: NonNullable<NativeReviewDiffViewProps["onDebug"]> = (event) =>
       handlePullRequestDiffDebugEvent(event, {
         rowCount: data.rows.length,
+        lastShownRowIndex: data.rows.length - 1,
         targetFileId,
         focusIndex: -1,
         isIos: true,
@@ -478,4 +479,21 @@ it("cancels stale collapse work and highlights expansion without resetting accep
   await screen.jump(0);
   await screen.deliverPayloads();
   expect(screen.tokenRows).toBe("r0,r400");
+});
+
+it("does not restart highlighting when the caller passes an equal list of collapsed files", async () => {
+  using screen = setup(true);
+  await screen.mountPullRequest();
+  await screen.jump(0);
+  await screen.collapseFiles(["last-file"]);
+  await screen.deliverPayloads();
+
+  mocks.highlight.mockClear();
+  await screen.collapseFiles(["last-file"]);
+  await screen.deliverPayloads();
+  expect(mocks.highlight).not.toHaveBeenCalled();
+
+  await screen.collapseFiles([]);
+  await screen.deliverPayloads();
+  expect(mocks.highlight).toHaveBeenCalled();
 });

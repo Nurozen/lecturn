@@ -484,9 +484,11 @@ export const buildPackDescriptor = (input: PackDescriptorInput): LecturnPackDesc
     ...Object.keys(input.server.dependencies),
     ...Object.keys(input.embed.dependencies ?? {}),
   ];
+  // Only the server's externals need patches: our effect patch adds MCP server parts, which the
+  // server bundle already holds and the embed package never loads.
   const patched = selectPackPatchedDependencies(
     input.workspaceConfig.patchedDependencies ?? {},
-    dependencyNames,
+    Object.keys(input.server.dependencies),
   );
   return {
     version: 1,
@@ -555,7 +557,12 @@ const withPackageManifest = Effect.fn("cli.withPackageManifest")(function* <A, E
   const serverDir = path.join(repoRoot, "apps/server");
   const packageJsonPath = path.join(serverDir, "package.json");
 
-  for (const relPath of ["dist/bin.mjs", "dist/client/index.html"]) {
+  for (const relPath of [
+    "dist/bin.mjs",
+    "dist/claude-history-worker.mjs",
+    "dist/process-launcher.mjs",
+    "dist/client/index.html",
+  ]) {
     const abs = path.join(serverDir, relPath);
     if (!(yield* fs.exists(abs))) {
       return yield* new ServerCliBuildAssetMissingError({ assetPath: abs });

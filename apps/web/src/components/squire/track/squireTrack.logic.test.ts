@@ -1,6 +1,7 @@
 import { SquireId } from "@lecturn/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { m } from "../../../i18n/messages";
 import {
   buildSquireTrackMenuItems,
   parseSquireTrackMenuId,
@@ -113,12 +114,13 @@ describe("buildSquireTrackMenuItems", () => {
     const release = tracker("Release", []);
     const research = tracker("Research", []);
     expect(
-      buildSquireTrackMenuItems(squireTrackMenuState([release], target, access)).map(
+      buildSquireTrackMenuItems(squireTrackMenuState([release], target, access), m).map(
         (item) => item.label,
       ),
     ).toEqual(["Track with Release"]);
     const [nested] = buildSquireTrackMenuItems(
       squireTrackMenuState([release, research], target, access),
+      m,
     );
     expect(nested?.label).toBe("Track with");
     expect(nested?.children?.map((child) => child.label)).toEqual(["Release", "Research"]);
@@ -131,6 +133,7 @@ describe("buildSquireTrackMenuItems", () => {
         target,
         access,
       ),
+      m,
     );
     expect(items.map((item) => [item.id, item.label])).toEqual([
       ["squire-track:research", "Track with Research"],
@@ -144,7 +147,7 @@ describe("buildSquireTrackMenuItems", () => {
       target,
       { canTrack: false, canUntrack: true },
     );
-    expect(buildSquireTrackMenuItems(state).map((item) => item.id)).toEqual([
+    expect(buildSquireTrackMenuItems(state, m).map((item) => item.id)).toEqual([
       "squire-untrack:release",
     ]);
   });
@@ -153,6 +156,7 @@ describe("buildSquireTrackMenuItems", () => {
     const release = tracker("Release", [{ kind: "staveSaga", targetId: "saga-1" }]);
     const items = buildSquireTrackMenuItems(
       squireTrackMenuState([release], { kind: "staveSpace", targetId: "space-1" }, access),
+      m,
     );
     expect(items.map((item) => item.id)).toEqual(["squire-track:release"]);
   });
@@ -179,6 +183,7 @@ describe("multi-select", () => {
     ]);
     const items = buildSquireTrackMenuItems(
       squireSelectionMenuState([partly, fully], scopes, access),
+      m,
     );
     expect(items.map((item) => item.label)).toEqual([
       "Track with Release (2)",

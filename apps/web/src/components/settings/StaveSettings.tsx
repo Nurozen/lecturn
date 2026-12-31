@@ -1,10 +1,15 @@
+import { T, useGT, useMessages } from "gt-react";
 import { useSettingsAccountGlass } from "./useSettingsAccountGlass";
 import { StaveCompatibilityNotice, StaveMemoryProviderSupport } from "../stave/StaveCompatibility";
-import { staveOperationUnavailableReason } from "../stave/staveCompatibility.logic";
+import { staveUnsupportedOperation } from "../stave/staveCompatibility.logic";
 import { StaveLifecycleSettings } from "./StaveLifecycleSettings";
 import { StavePendingCleanups } from "./StavePendingCleanups";
 import { useAtomValue } from "@effect/atom-react";
-import { DEFAULT_UNIFIED_SETTINGS, type EnvironmentId } from "@lecturn/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  DEFAULT_UNIFIED_SETTINGS,
+  type EnvironmentId,
+} from "@lecturn/contracts";
 import { RefreshCwIcon } from "lucide-react";
 
 import { useEffect, useState } from "react";
@@ -20,6 +25,7 @@ import {
 import { cn, randomUUID } from "../../lib/utils";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { primaryServerConfigAtom } from "../../state/server";
+import { useEnvironmentScope } from "../../state/session";
 import { useStaveStatus, staveStatus } from "../../state/stave";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { Button } from "../ui/button";
@@ -27,7 +33,7 @@ import { DraftInput } from "../ui/draft-input";
 import { Switch } from "../ui/switch";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayout";
-import { searchableSetting } from "./settingsSearch";
+import { useSearchableSetting } from "./settingsSearch";
 import { summarizeStaveStatus } from "./StaveSettings.logic";
 
 /**
@@ -59,6 +65,8 @@ export function StaveSettingsSection() {
 }
 
 function StaveEnabledSetting() {
+  const gt = useGT();
+  const searchableSetting = useSearchableSetting();
   const settings = usePrimarySettings();
   const updateSettings = useUpdatePrimarySettings();
 
@@ -66,11 +74,13 @@ function StaveEnabledSetting() {
     <SettingsRow
       serverScoped
       {...searchableSetting("stave-enabled")}
-      description="Create and manage Stave spaces from Lecturn. Spaces group repo worktrees and memories under one project."
+      description={gt(
+        "Create and manage Stave spaces from Lecturn. Spaces group repo worktrees and memories under one project.",
+      )}
       resetAction={
         settings.stave.enabled !== DEFAULT_UNIFIED_SETTINGS.stave.enabled ? (
           <SettingResetButton
-            label="Stave"
+            ariaLabel={gt("Reset Stave to default")}
             onClick={() =>
               updateSettings({ stave: { enabled: DEFAULT_UNIFIED_SETTINGS.stave.enabled } })
             }
@@ -82,7 +92,7 @@ function StaveEnabledSetting() {
           data-lecturn-hover
           checked={settings.stave.enabled}
           onCheckedChange={(checked) => updateSettings({ stave: { enabled: Boolean(checked) } })}
-          aria-label="Enable Stave"
+          aria-label={gt("Enable Stave")}
         />
       }
     />
@@ -90,13 +100,15 @@ function StaveEnabledSetting() {
 }
 
 function StaveStatusRow() {
+  const gt = useGT();
+  const searchableSetting = useSearchableSetting();
   const environmentId = usePrimaryEnvironmentId();
   const status = useStaveStatus(environmentId);
-  const summary = summarizeStaveStatus({
-    status: status.data,
-    error: status.error,
-    isPending: status.isPending,
-  });
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const summary = summarizeStaveStatus(
+    { status: status.data, error: status.error, isPending: status.isPending },
+    useMessages(),
+  );
   const settings = usePrimarySettings();
   const run = useAtomCommand(staveOperations.run, { reportFailure: false });
   const [setupId, setSetupId] = useState(randomUUID);
@@ -118,7 +130,7 @@ function StaveStatusRow() {
   return (
     <SettingsRow
       {...searchableSetting("stave-status")}
-      description="The Stave binary and config the server would use."
+      description={gt("The Stave binary and config the server would use.")}
       status={
         summary.detail ? (
           <span className={cn("break-all", summary.detailIsPath && "font-mono")}>
@@ -134,12 +146,13 @@ function StaveStatusRow() {
               size="sm"
               variant="outline"
               disabled={
+                !canOperate ||
                 !settings.stave.enabled ||
                 setupBusy ||
                 environmentId === null ||
-                staveOperationUnavailableReason(status.data, "setup") !== null
+                staveUnsupportedOperation(status.data, "setup") !== null
               }
-              title={!settings.stave.enabled ? "Enable Stave before setting it up." : undefined}
+              title={!settings.stave.enabled ? gt("Enable Stave before setting it up.") : undefined}
               onClick={() => {
                 if (environmentId === null) return;
                 const operationId = randomUUID();
@@ -153,7 +166,7 @@ function StaveStatusRow() {
                 });
               }}
             >
-              Set up
+              <T>Set up</T>
             </Button>
           ) : null}
           <Tooltip>
@@ -164,13 +177,15 @@ function StaveStatusRow() {
                   variant="ghost-muted"
                   disabled={status.isPending}
                   onClick={status.refresh}
-                  aria-label="Refresh Stave status"
+                  aria-label={gt("Refresh Stave status")}
                 >
                   <RefreshCwIcon className={cn(status.isPending && "animate-spin")} />
                 </Button>
               }
             />
-            <TooltipPopup side="top">Refresh Stave status</TooltipPopup>
+            <TooltipPopup side="top">
+              <T>Refresh Stave status</T>
+            </TooltipPopup>
           </Tooltip>
         </>
       }
@@ -191,6 +206,8 @@ function StaveStatusRow() {
 }
 
 function StaveBinaryPathSetting() {
+  const gt = useGT();
+  const searchableSetting = useSearchableSetting();
   const settings = usePrimarySettings();
   const updateSettings = useUpdatePrimarySettings();
 
@@ -198,11 +215,13 @@ function StaveBinaryPathSetting() {
     <SettingsRow
       serverScoped
       {...searchableSetting("stave-binary-path")}
-      description="Leave empty to auto-detect. Resolution order: this path, then LECTURN_STAVE_PATH, then the desktop bundle, then the binary bundled with the server, then `stave` on PATH."
+      description={gt(
+        "Leave empty to auto-detect. Resolution order: this path, then LECTURN_STAVE_PATH, then the desktop bundle, then the binary bundled with the server, then `stave` on PATH.",
+      )}
       resetAction={
         settings.stave.binaryPath !== DEFAULT_UNIFIED_SETTINGS.stave.binaryPath ? (
           <SettingResetButton
-            label="Stave binary path"
+            ariaLabel={gt("Reset Stave binary path to default")}
             onClick={() =>
               updateSettings({ stave: { binaryPath: DEFAULT_UNIFIED_SETTINGS.stave.binaryPath } })
             }
@@ -215,9 +234,9 @@ function StaveBinaryPathSetting() {
           className="w-full sm:w-72"
           value={settings.stave.binaryPath}
           onCommit={(next) => updateSettings({ stave: { binaryPath: next } })}
-          placeholder="Auto-detect"
+          placeholder={gt("Auto-detect")}
           spellCheck={false}
-          aria-label="Stave binary path"
+          aria-label={gt("Stave binary path")}
         />
       }
     />
@@ -225,6 +244,8 @@ function StaveBinaryPathSetting() {
 }
 
 function StaveConfigPathSetting() {
+  const gt = useGT();
+  const searchableSetting = useSearchableSetting();
   const settings = usePrimarySettings();
   const updateSettings = useUpdatePrimarySettings();
 
@@ -232,11 +253,11 @@ function StaveConfigPathSetting() {
     <SettingsRow
       serverScoped
       {...searchableSetting("stave-config-path")}
-      description="Leave empty to use Stave's default, ~/.config/stave/config.yaml."
+      description={gt("Leave empty to use Stave's default, ~/.config/stave/config.yaml.")}
       resetAction={
         settings.stave.configPath !== DEFAULT_UNIFIED_SETTINGS.stave.configPath ? (
           <SettingResetButton
-            label="Stave config path"
+            ariaLabel={gt("Reset Stave config path to default")}
             onClick={() =>
               updateSettings({ stave: { configPath: DEFAULT_UNIFIED_SETTINGS.stave.configPath } })
             }
@@ -251,7 +272,7 @@ function StaveConfigPathSetting() {
           onCommit={(next) => updateSettings({ stave: { configPath: next } })}
           placeholder="~/.config/stave/config.yaml"
           spellCheck={false}
-          aria-label="Stave config path"
+          aria-label={gt("Stave config path")}
         />
       }
     />
@@ -259,17 +280,21 @@ function StaveConfigPathSetting() {
 }
 
 function StaveSagaNestingSetting() {
+  const gt = useGT();
+  const searchableSetting = useSearchableSetting();
   const enabled = useClientSettings((settings) => settings.sidebarNestSagas);
   return (
     <SettingsRow
       {...searchableSetting("stave-nest-sagas")}
-      description="Group member projects under their saga in dependency order in this client's sidebars."
+      description={gt(
+        "Group member projects under their saga in dependency order in this client's sidebars.",
+      )}
       control={
         <Switch
           data-lecturn-hover
           checked={enabled}
           onCheckedChange={(checked) => updateClientSettings({ sidebarNestSagas: checked })}
-          aria-label="Nest saga members"
+          aria-label={gt("Nest saga members")}
         />
       }
     />

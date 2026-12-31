@@ -3,7 +3,7 @@ import type { Messages } from "./en";
 export const de: Messages = {
   layout: {
     defaultTitle: "Lecturn",
-    defaultDescription: "Lecturn. Die Open-Source-Steuerzentrale für Coding-Agents.",
+    defaultDescription: "Lecturn. Die Open-Source-Steuerzentrale für Coding-Agenten.",
     socialImageAlt: "Die Lecturn-Desktop-App mit einem geöffneten Thread.",
     homeLabel: "Startseite von Lecturn",
     download: "Download",
@@ -19,9 +19,9 @@ export const de: Messages = {
     security: "Sicherheit",
   },
   home: {
-    title: "Lecturn | Die Open-Source-Steuerzentrale für Coding-Agents",
-    description: "Lecturn. Die Open-Source-Steuerzentrale für Coding-Agents.",
-    heroTitle: ["Eine stille Stube.", "Eine starke Gilde.", "Deine Coding-Agents."],
+    title: "Lecturn | Die Open-Source-Steuerzentrale für Coding-Agenten",
+    description: "Lecturn. Die Open-Source-Steuerzentrale für Coding-Agenten.",
+    heroTitle: ["Eine stille Stube.", "Eine starke Gilde.", "Deine Coding-Agenten."],
     heroSub:
       "Steuere Claude Code, Codex, Antigravity, OpenCode, Cursor und Grok von einer Oberfläche aus. Nutze dein eigenes Abo. Behalte deine Arbeit in Reichweite, wo immer du dich verbindest.",
     downloadForMac: "Für macOS herunterladen",
@@ -38,7 +38,7 @@ export const de: Messages = {
     harnessPoints: [
       "Keine weiterverkauften Keys. Keine Kontingentgrenzen.",
       "Modell mitten im Thread wechseln.",
-      "Jede Woche neue Agents.",
+      "Jede Woche neue Agenten.",
     ],
     gitVisualLabel:
       "Illustration des Git-Workflows in Lecturn: Diff prüfen, Änderungen committen und pushen, Pull Request öffnen.",
@@ -49,7 +49,7 @@ export const de: Messages = {
     commitPush: "Commit & Push",
     gitTitle: "Ein Klick für Commit, Push und PR.",
     gitBody:
-      "Jeder Agent-Thread schreibt in seinen eigenen Branch. Wenn alles passt, öffnet ein Klick den PR auf GitHub, mit generiertem Titel, Beschreibung und Changelog. Kein Terminal-Gefrickel nötig.",
+      "Jeder Agenten-Thread schreibt in seinen eigenen Branch. Wenn alles passt, öffnet ein Klick den PR auf GitHub, mit generiertem Titel, Beschreibung und Changelog. Kein Terminal-Gefrickel nötig.",
     gitPoints: [
       "Automatisch generierte PR-Titel und -Beschreibungen",
       "Inline-Diff-Review vor dem Push",
@@ -68,9 +68,9 @@ export const de: Messages = {
     ],
     forkOnGithub: "Auf GitHub forken",
     browseSource: "Quellcode ansehen",
-    ctaTitle: "Deine Agents verdienen Besseres als ein Terminal.",
+    ctaTitle: "Deine Agenten verdienen Besseres als ein Terminal.",
     ctaSub:
-      "Lecturn ist kostenlos, Open Source und schnell. Installier es, verbinde das Abo, für das du schon zahlst, und lass deine Agents loslegen.",
+      "Lecturn ist kostenlos, Open Source und schnell. Installier es, verbinde die Agenten, für die du schon zahlst, und lass sie direkt loslegen.",
     otherPlatforms: "Windows · Linux · andere",
   },
   download: {

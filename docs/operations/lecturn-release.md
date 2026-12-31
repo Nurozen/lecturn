@@ -1,6 +1,6 @@
 # Lecturn releases
 
-The [release runbook](./release.md) describes packaging and publishing. This page covers Lecturn-specific release configuration.
+The [release runbook](./03_release.md) describes packaging and publishing. This page covers Lecturn-specific release configuration.
 
 ## Branch model
 
@@ -15,7 +15,7 @@ The workflow uses GitHub-hosted runners and publishes desktop artifacts and the 
 Desktop/CLI publication remains independent of upstream releases and hosted web, relay, and mobile
 deployments. Manual stable dispatch defaults to the nightly's previewed version; `version` overrides
 only the version, and does not change the selected commit. A published nightly is required even
-with an override. See the [release checklist](./release.md#4-ongoing-release-checklist).
+with an override. See the [release checklist](./03_release.md#ongoing-stable-release-checklist).
 
 ## Stable release finalization
 

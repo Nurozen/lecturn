@@ -38,6 +38,7 @@ vi.mock(import("../../state/entities"), async (importOriginal) => ({
 }));
 
 import { render } from "../../../test/render";
+import { useRightPanelStore } from "../../rightPanelStore";
 import { useThreadLifecycle } from "./useThreadLifecycle";
 
 const environmentId = EnvironmentId.make("environment:test");
@@ -49,7 +50,13 @@ function setup() {
 
 function threadInput(threadId: string, branch: string) {
   const ref = scopeThreadRef(environmentId, ThreadId.make(threadId));
-  const thread = { id: ref.threadId, environmentId, branch, worktreePath: null };
+  const thread = {
+    id: ref.threadId,
+    environmentId,
+    branch,
+    worktreePath: null,
+    lineage: { parentThreadId: null },
+  };
   return {
     routeThreadKey: scopedThreadKey(ref),
     activeThread: thread as never,
@@ -98,17 +105,48 @@ it.each([
   );
 });
 
+it.each([
+  { allowed: true, tabs: ["side"], path: "/environment:test/parent" },
+  { allowed: false, tabs: [], path: "/environment:test/side" },
+])("opens a side thread in the panel only where one is drawn ($allowed)", async (expected) => {
+  setup();
+  const parent = threadInput("parent", "main");
+  useRightPanelStore.setState(useRightPanelStore.getInitialState(), true);
+  await using screen = await render(
+    <RestoreBranchHarness
+      thread={parent}
+      currentRouteThreadKeyRef={{ current: parent.routeThreadKey }}
+      refreshGitStatus={() => undefined}
+      focusComposer={() => undefined}
+      rightPanelAllowed={expected.allowed}
+    />,
+    { router: "/environment:test/parent" },
+  );
+  await screen.getByRole("button", { name: "Open side thread" }).click();
+  await vi.waitFor(() =>
+    expect({
+      tabs: Object.values(useRightPanelStore.getState().byThreadKey).flatMap((panel) =>
+        panel.surfaces.flatMap((surface) => (surface.kind === "thread" ? [surface.threadId] : [])),
+      ),
+      path: decodeURIComponent(screen.router!.state.location.pathname),
+    }).toEqual({ tabs: expected.tabs, path: expected.path }),
+  );
+});
+
 function RestoreBranchHarness(props: {
   readonly thread: ThreadInput;
   readonly currentRouteThreadKeyRef: { readonly current: string | null };
   readonly refreshGitStatus: () => void;
   readonly focusComposer: () => void;
+  readonly rightPanelAllowed?: boolean;
 }) {
   const lifecycle = useThreadLifecycle({
     ...props.thread,
     environmentId,
     currentRouteThreadKeyRef: props.currentRouteThreadKeyRef,
     canOperateThread: true,
+    threadActionsAllowed: true,
+    rightPanelAllowed: props.rightPanelAllowed ?? true,
     clientSettingsHydrated: true,
     activeThreadShell: null,
     limitRecoveryHoldsSnooze: false,
@@ -141,6 +179,14 @@ function RestoreBranchHarness(props: {
       {lifecycle.childInputNow?.description}
       {lifecycle.childInputNow?.actions}
       {lifecycle.workNow?.actions}
+      <button
+        type="button"
+        onClick={() =>
+          lifecycle.onOpenRelatedThreadStable(ThreadId.make("side"), environmentId, "primary")
+        }
+      >
+        Open side thread
+      </button>
       <button
         type="button"
         disabled={lifecycle.isRestoringThreadBranch}

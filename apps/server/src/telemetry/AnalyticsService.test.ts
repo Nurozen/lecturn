@@ -71,6 +71,7 @@ const SentBatch = Schema.fromJsonString(
         properties: Schema.Struct({
           telemetryChannel: Schema.String,
           installId: Schema.optionalKey(Schema.String),
+          serverOs: Schema.optionalKey(Schema.String),
           ownerSource: Schema.optionalKey(Schema.String),
           observedBy: Schema.optionalKey(Schema.String),
         }),
@@ -117,6 +118,9 @@ const recordTwentyEvents = Effect.gen(function* () {
 const analyticsLayerWith = (
   client: HttpClient.HttpClient,
   policy?: ManagedPolicyDocument,
+  telemetryEnv: { readonly LECTURN_TELEMETRY_ENABLED?: boolean } = {
+    LECTURN_TELEMETRY_ENABLED: true,
+  },
   key: string | null = "phc_test_key",
 ) =>
   AnalyticsService.layer.pipe(
@@ -126,7 +130,7 @@ const analyticsLayerWith = (
     Layer.provide(
       ConfigProvider.layer(
         ConfigProvider.fromUnknown({
-          LECTURN_TELEMETRY_ENABLED: true,
+          ...telemetryEnv,
           ...(key === null ? {} : { LECTURN_POSTHOG_KEY: key }),
           LECTURN_POSTHOG_HOST: "http://localhost",
         }),
@@ -156,6 +160,7 @@ const sendFor = (
     AnalyticsService.AnalyticsService | Effect.Services<typeof getTelemetryIdentity>
   > = recordTwentyEvents,
   policy?: ManagedPolicyDocument,
+  telemetryEnv?: Parameters<typeof analyticsLayerWith>[2],
   key?: string | null,
 ) =>
   Effect.gen(function* () {
@@ -171,7 +176,7 @@ const sendFor = (
         return yield* respond(request);
       }),
     );
-    const runtimeLayer = analyticsLayerWith(client, policy, key);
+    const runtimeLayer = analyticsLayerWith(client, policy, telemetryEnv, key);
 
     yield* Effect.gen(function* () {
       yield* record;
@@ -206,6 +211,52 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
         batches.flat().map((event) => event.event),
         ["test.allowed"],
       );
+    }),
+  );
+
+  it.effect("sends nothing while DO_NOT_TRACK is set", () =>
+    Effect.gen(function* () {
+      const env: NodeJS.ProcessEnv = { DO_NOT_TRACK: "1" };
+      const batches = yield* sendFor(
+        0,
+        respondWithStatus(204),
+        Effect.gen(function* () {
+          const analytics = yield* AnalyticsService.AnalyticsService;
+          yield* analytics.record("test.do-not-track");
+          yield* analytics.flush;
+          env.DO_NOT_TRACK = "0";
+          yield* analytics.record("test.allowed");
+          yield* analytics.flush;
+        }),
+      ).pipe(Effect.provideService(HostProcess.Environment, env));
+      assert.deepEqual(
+        batches.flat().map((event) => event.event),
+        ["test.allowed"],
+      );
+    }),
+  );
+
+  it.effect("sends an anonymous event under its own id and without the install id", () =>
+    Effect.gen(function* () {
+      const batches = yield* sendFor(
+        0,
+        respondWithStatus(204),
+        Effect.gen(function* () {
+          const analytics = yield* AnalyticsService.AnalyticsService;
+          yield* analytics.record("test.linked");
+          yield* analytics.record("test.anonymous", {}, { anonymous: true });
+          yield* analytics.flush;
+        }),
+      );
+      assert.equal(batches.length, 2);
+      const [linked, anonymous] = batches.map(([event]) => event);
+
+      assert.isDefined(linked?.properties.installId);
+      assert.isDefined(linked?.properties.serverOs);
+      assert.equal(anonymous?.distinct_id, anonymous?.uuid);
+      assert.notEqual(anonymous?.distinct_id, linked?.distinct_id);
+      assert.isUndefined(anonymous?.properties.installId);
+      assert.isUndefined(anonymous?.properties.serverOs);
     }),
   );
 
@@ -285,10 +336,22 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
           respondWithStatus(204),
           recordTwentyEvents,
           undefined,
+          undefined,
           key,
         );
         assert.deepEqual(batches, []);
       }),
+  );
+
+  it.effect("sends nothing on a CI runner unless the environment opts in", () =>
+    Effect.gen(function* () {
+      const onCi = (telemetryEnv: Parameters<typeof analyticsLayerWith>[2]) =>
+        sendFor(1, respondWithStatus(204), recordTwentyEvents, undefined, telemetryEnv).pipe(
+          Effect.provideService(HostProcess.Environment, { GITHUB_ACTIONS: "true" }),
+        );
+      assert.deepEqual(yield* onCi({}), []);
+      assert.equal((yield* onCi({ LECTURN_TELEMETRY_ENABLED: true })).length, 1);
+    }),
   );
 
   it.effect("drops a batch the endpoint rejects without sending it again", () =>

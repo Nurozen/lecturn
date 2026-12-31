@@ -12,7 +12,7 @@ ANDROID_HOME="$HOME/Library/Android/sdk" \
 
 APK: `app/build/outputs/apk/debug/app-debug.apk`. Tests and lint reports are under `app/build/reports/`. This is a debug APK for parent-controlled installation and device verification.
 
-Build the native APK and matching fullweb client with the same `LECTURN_CLERK_PUBLISHABLE_KEY`, `LECTURN_CLERK_JWT_TEMPLATE`, and `LECTURN_RELAY_URL` public configuration; set `LECTURN_ANDROID_HOST_BUILD=1` for the web build. See [Connect setup](../../docs/operations/connect-setup.md). These are application configuration values, never user credentials or a Clerk secret key.
+Build the native APK and matching fullweb client with the same `LECTURN_CLERK_PUBLISHABLE_KEY`, `LECTURN_CLERK_JWT_TEMPLATE`, and `LECTURN_RELAY_URL` public configuration; set `LECTURN_ANDROID_HOST_BUILD=1` for the web build. See [Connect setup](../../docs/operations/02_connect-setup.md). These are application configuration values, never user credentials or a Clerk secret key.
 
 Lecturn Connect sign-in opens Clerk's native Android `AuthView` inside Lecturn. The native SDK owns its account session and token refresh; the local web client receives short-lived, account-bound relay tokens through the authenticated native bridge. Connect credentials are not stored in the Linux guest. Closing the sign-in surface returns to the current task without changing device permissions. The CLI's browser/code login remains a CLI feature.
 

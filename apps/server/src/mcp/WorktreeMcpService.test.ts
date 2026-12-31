@@ -35,9 +35,11 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as StaveAdmission from "../stave/StaveAdmission.ts";
 import { RepositoryHooks } from "../vcs/RepositoryHooks.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import type * as McpInvocationContext from "./McpInvocationContext.ts";
+import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as WorktreeMcpService from "./WorktreeMcpService.ts";
 
 const environmentId = EnvironmentId.make("environment-worktree-test");
@@ -75,10 +77,10 @@ const makeProjection = (overrides: ThreadFixture = {}): OrchestrationV2ThreadPro
       id: threadId,
       projectId,
       title: "Worktree test thread",
-      branch: null,
-      worktreePath: null,
       runtimeMode: "full-access",
       interactionMode: "default",
+      branch: null,
+      worktreePath: null,
       archivedAt: null,
       deletedAt: null,
       ...overrides,
@@ -111,6 +113,8 @@ interface HarnessOptions {
   readonly capabilities?: ReadonlySet<McpInvocationContext.McpCapability>;
   readonly currentBranch?: string | null;
   readonly notARepo?: boolean;
+  /** Lecturn: the project's folder is a Stave space. */
+  readonly staveSpace?: boolean;
   readonly newWorktreesStartFromOrigin?: boolean;
   readonly projectNewWorktreesStartFromOrigin?: boolean;
   readonly setupScript?: "started" | "no-script" | "fails" | "dies";
@@ -355,6 +359,22 @@ const makeHarness = (options: HarnessOptions = {}) => {
         Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
           runForThread,
         } satisfies Partial<ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]>),
+        Layer.mock(StaveAdmission.StaveAdmission)({
+          check: ({ projectRoot, intent }) =>
+            options.staveSpace === true && intent === "vcs.createWorktree"
+              ? Effect.fail(
+                  new StaveAdmission.StaveWorktreeForbiddenError({
+                    projectRoot,
+                    intent,
+                    message: StaveAdmission.STAVE_WORKTREE_FORBIDDEN_MESSAGE,
+                  }),
+                )
+              : Effect.void,
+        }),
+        Layer.mock(TaskFolders.TaskFolders)({
+          plan: () => Effect.succeed(null),
+          find: () => Effect.succeed(null),
+        }),
         Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({
           refreshStatus,
         } satisfies Partial<VcsStatusBroadcaster.VcsStatusBroadcaster["Service"]>),
@@ -499,6 +519,16 @@ describe("lecturn_worktree_handoff", () => {
     ),
   );
 
+  it.effect("makes no worktree and runs nothing for a thread in a Stave space (Lecturn)", () => {
+    const harness = makeHarness({ staveSpace: true, newWorktreesStartFromOrigin: true });
+    return Effect.gen(function* () {
+      const exit = yield* Effect.exit(runHandoff(harness, { branch: "feature/space" }));
+      expectTypedFailure(exit, { _tag: "WorktreeMcpFailure", code: "invalid_request" });
+      expect(harness.fetchWorktreeBaseCommit).not.toHaveBeenCalled();
+      expect(harness.createWorktree).not.toHaveBeenCalled();
+    });
+  });
+
   it.effect("fails when the thread is already attached to a worktree", () => {
     const harness = makeHarness({
       thread: { branch: "feature/existing", worktreePath: "/worktrees/project/existing" },
@@ -635,6 +665,43 @@ describe("lecturn_worktree_handoff", () => {
         path: "/worktrees/project/feature/archived-race",
         force: true,
       });
+    });
+  });
+
+  it.effect.each([
+    ["approval-required", "off"],
+    ["full-access", "run"],
+  ] as const)(
+    "a handoff from a thread in %s has the repository's hooks %s",
+    ([runtimeMode, hooks]) => {
+      const seen: Array<string> = [];
+      const harness = makeHarness({
+        thread: { runtimeMode },
+        createWorktreeGate: Effect.map(RepositoryHooks, (value) => {
+          seen.push(value);
+        }),
+      });
+      return Effect.gen(function* () {
+        yield* runHandoff(harness, { branch: "feature/hooks" });
+        expect(seen).toEqual([hooks]);
+      });
+    },
+  );
+
+  it.effect("skips the setup script when the handoff lacks project command permission", () => {
+    const harness = makeHarness({
+      thread: {
+        linkOrigin: {
+          sessionId: "mcp-session:linked",
+          label: "Linked laptop",
+          access: "auto-accept-edits",
+        },
+      },
+    });
+    return Effect.gen(function* () {
+      const result = yield* runHandoff(harness, { branch: "feature/linked" });
+      expect(result.setupScript).toEqual({ status: "skipped" });
+      expect(harness.runForThread).not.toHaveBeenCalled();
     });
   });
 

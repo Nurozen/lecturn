@@ -20,8 +20,6 @@ import {
 import { ContextualLifecycle, make as makeLifecycle } from "./ContextualLifecycle.ts";
 import { ContextualNotifications, make as makeNotifications } from "./ContextualNotifications.ts";
 import { ContextualRepository } from "./ContextualRepository.ts";
-import { ContextualService } from "./ContextualService.ts";
-import { ContextualSettings, make as makeSettings } from "./ContextualSettings.ts";
 import { ContextualTurnCoordinator, makeCoordinator } from "./ContextualTurnCoordinator.ts";
 import { make } from "./ContextualTurnHooks.ts";
 import { ContextualTurnQueue, make as makeQueue } from "./ContextualTurnQueue.ts";
@@ -175,7 +173,6 @@ const harness = (
     const preparations = new Map<string, C.ContextualPreparation>();
     const receipts: C.ContextualDeliveryReceipt[] = [];
     const prepareCalls: Array<{ recentContext: string }> = [];
-    const settingsUpdates: C.ContextualThreadSettingsUpdateRequest[] = [];
     const stateFor = { next: options.initialState ?? ("prepared" as C.ContextualPreparationState) };
     const unavailable = new C.ContextualError({ code: "not-found", message: "missing" });
     const service = {
@@ -216,11 +213,6 @@ const harness = (
           };
         }),
       recover: () => Effect.void,
-      updateThreadSettings: (input: C.ContextualThreadSettingsUpdateRequest) =>
-        Effect.sync(() => {
-          settingsUpdates.push(input);
-          return input;
-        }),
     };
     const repository = {
       get: (id: string) =>
@@ -240,7 +232,6 @@ const harness = (
     };
     const queue = yield* makeQueue;
     const lifecycle = yield* makeLifecycle;
-    const settings = yield* makeSettings;
     const coordinator = makeCoordinator(
       service as unknown as Parameters<typeof makeCoordinator>[0],
       repository as unknown as Parameters<typeof makeCoordinator>[1],
@@ -254,8 +245,6 @@ const harness = (
       Effect.provideService(ContextualTurnQueue, queue),
       Effect.provideService(ContextualTurnCoordinator, coordinator),
       Effect.provideService(ContextualLifecycle, lifecycle),
-      Effect.provideService(ContextualSettings, settings),
-      Effect.provideService(ContextualService, service as unknown as ContextualService["Service"]),
       Effect.provideService(
         ContextualRepository,
         repository as unknown as ContextualRepository["Service"],
@@ -280,7 +269,6 @@ const harness = (
       preparations,
       receipts,
       prepareCalls,
-      settingsUpdates,
       stateFor,
       queueState,
       providerTurn,
@@ -479,49 +467,130 @@ it.layer(SqlitePersistence.layerMemory)("Contextual V2 turn hooks", (it) => {
     }),
   );
 
-  it.effect("/goal runs leave the packet queued for the next turn", () =>
+  it.effect.each(["/goal ship storage", "/review the storage change"])(
+    "%s leaves the packet queued for the next turn",
+    (command) =>
+      Effect.gen(function* () {
+        const f = yield* harness();
+        const goal = turnInput("run-goal", "message-goal");
+        const goalInput = { ...goal, message: { ...goal.message, text: command } };
+        assert.isUndefined(yield* f.hooks.beforeTurnStart(goalInput));
+        assert.isNull(yield* f.queueState("run-goal"));
+        assert.equal(f.prepareCalls.length, 0);
+        yield* f.providerTurn("run-goal", "native-turn-goal");
+        yield* f.hooks.onRunTerminal(terminal("run-goal", "completed"));
+        assert.equal(f.receipts.length, 0);
+        const next = yield* f.hooks.beforeTurnStart(turnInput("run-after", "message-after"));
+        assert.include(next && "contextPrefix" in next ? next.contextPrefix : "", "Use SQLite");
+      }),
+  );
+
+  const createCommand = (
+    target: C.ThreadId,
+    contextual?: C.OrchestrationV2ThreadContextualOption,
+  ) =>
+    ({
+      type: "thread.create",
+      threadId: target,
+      projectId,
+      ...(contextual === undefined ? {} : { contextual }),
+    }) as unknown as C.OrchestrationV2ServerCommand;
+  const storedSettings = (sql: SqlClient.SqlClient, target: C.ThreadId) =>
+    sql<{ enabled: number; source_ids_json: string; revision: number }>`
+      SELECT enabled, source_ids_json, revision FROM contextual_thread_settings
+      WHERE thread_id=${target}`.pipe(Effect.map((rows) => rows[0] ?? null));
+  const projectDefaults = (sql: SqlClient.SqlClient) =>
+    sql`INSERT INTO contextual_project_settings(project_id,default_enabled,source_ids_json,updated_at)
+      VALUES (${projectId},1,'["decisions:x"]',${now})`;
+
+  it.effect("thread.create stores its Contextual settings before its run can start", () =>
     Effect.gen(function* () {
       const f = yield* harness();
-      const goal = turnInput("run-goal", "message-goal");
-      const goalInput = { ...goal, message: { ...goal.message, text: "/goal ship storage" } };
-      assert.isUndefined(yield* f.hooks.beforeTurnStart(goalInput));
-      assert.isNull(yield* f.queueState("run-goal"));
-      assert.equal(f.prepareCalls.length, 0);
-      yield* f.providerTurn("run-goal", "native-turn-goal");
-      yield* f.hooks.onRunTerminal(terminal("run-goal", "completed"));
-      assert.equal(f.receipts.length, 0);
-      const next = yield* f.hooks.beforeTurnStart(turnInput("run-after", "message-after"));
-      assert.include(next && "contextPrefix" in next ? next.contextPrefix : "", "Use SQLite");
+      yield* projectDefaults(f.sql);
+      const cases = [
+        { name: "defaults", contextual: undefined, enabled: 1, sources: '["decisions:x"]' },
+        {
+          name: "off",
+          contextual: { enabled: false, sourceIds: ["decisions:x"] },
+          enabled: 0,
+          sources: '["decisions:x"]',
+        },
+        { name: "on", contextual: { enabled: true, sourceIds: [] }, enabled: 1, sources: "[]" },
+      ];
+      for (const { name, contextual, enabled, sources } of cases) {
+        const target = C.ThreadId.make(`created-${name}`);
+        const prepared = f.prepareCalls.length;
+        const result = yield* f.hooks.contribution.aroundCommand!(
+          { scope: "thread", command: createCommand(target, contextual) },
+          Effect.gen(function* () {
+            yield* insertV2Thread(f.sql, { threadId: target, projectId });
+            // The effect worker may take the committed start before the command returns.
+            const start = turnInput(`run-${name}`, `message-${name}`);
+            yield* f.hooks.beforeTurnStart({ ...start, thread: { ...start.thread, id: target } });
+            return "committed";
+          }),
+        );
+        assert.equal(result, "committed");
+        assert.equal(f.prepareCalls.length - prepared, enabled, name);
+        assert.deepInclude(yield* storedSettings(f.sql, target), {
+          enabled,
+          source_ids_json: sources,
+        });
+      }
     }),
   );
 
-  it.effect("thread.create applies its contextual option after commit", () =>
+  it.effect("thread.create leaves no settings behind when refused and keeps them on a replay", () =>
     Effect.gen(function* () {
       const f = yield* harness();
-      const applied: Array<unknown> = [];
-      const command = {
-        type: "thread.create",
-        threadId,
-        contextual: { enabled: false, sourceIds: ["decisions:x"] },
-      } as unknown as C.OrchestrationV2ServerCommand;
-      const result = yield* f.hooks.contribution.aroundCommand!(
-        { scope: "thread", command },
-        Effect.sync(() => {
-          applied.push("commit");
-          return "committed";
-        }),
+      yield* projectDefaults(f.sql);
+      const create = <A, E>(target: C.ThreadId, commit: Effect.Effect<A, E>) =>
+        f.hooks.contribution.aroundCommand!(
+          {
+            scope: "thread",
+            command: createCommand(target, { enabled: true, sourceIds: ["decisions:x"] }),
+          },
+          commit,
+        );
+      const refused = C.ThreadId.make("created-refused");
+      assert.equal(yield* create(refused, Effect.fail("refused")).pipe(Effect.flip), "refused");
+      assert.isNull(yield* storedSettings(f.sql, refused));
+
+      const kept = C.ThreadId.make("created-kept");
+      yield* create(kept, insertV2Thread(f.sql, { threadId: kept, projectId }));
+      yield* f.sql`UPDATE contextual_thread_settings SET enabled=0, revision=2 WHERE thread_id=${kept}`;
+      // A resent create only reads back its receipt; the user's later choice stays.
+      yield* create(kept, Effect.void);
+      assert.deepInclude(yield* storedSettings(f.sql, kept), { enabled: 0, revision: 2 });
+      // Sources outside the project fall back to its defaults; other commands change nothing.
+      const outside = C.ThreadId.make("created-outside");
+      yield* f.hooks.contribution.aroundCommand!(
+        {
+          scope: "thread",
+          command: createCommand(outside, { enabled: false, sourceIds: ["slack:other"] }),
+        },
+        insertV2Thread(f.sql, { threadId: outside, projectId }),
       );
-      assert.equal(result, "committed");
-      assert.deepEqual(applied, ["commit"]);
-      assert.deepEqual(f.settingsUpdates, [
-        { threadId, expectedRevision: 0, enabled: false, sourceIds: ["decisions:x"] },
-      ]);
-      // Other commands pass through untouched.
+      assert.deepInclude(yield* storedSettings(f.sql, outside), {
+        enabled: 1,
+        source_ids_json: '["decisions:x"]',
+      });
       yield* f.hooks.contribution.aroundCommand!(
         { scope: "thread", command: { type: "thread.archive", threadId } as never },
         Effect.void,
       );
-      assert.equal(f.settingsUpdates.length, 1);
+      assert.deepInclude(yield* storedSettings(f.sql, threadId), { enabled: 1, revision: 0 });
+    }),
+  );
+
+  it.effect("a natively resumed run gets no packet and cannot be held by a later steer", () =>
+    Effect.gen(function* () {
+      const f = yield* harness({ initialState: "awaiting-conflict-review" });
+      const resumed = turnInput("run-resume", "message-resume");
+      assert.isUndefined(yield* f.hooks.beforeTurnStart({ ...resumed, nativeResume: true }));
+      assert.isNull(yield* f.queueState("run-resume"));
+      assert.deepEqual(yield* f.hooks.beforeTurnStart(resumed), {});
+      assert.equal(f.prepareCalls.length, 0);
     }),
   );
 });

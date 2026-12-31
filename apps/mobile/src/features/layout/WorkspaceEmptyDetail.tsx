@@ -1,3 +1,4 @@
+import { T, useGT } from "gt-react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Platform, Pressable, View } from "react-native";
 
@@ -6,17 +7,20 @@ import { NewThreadButton } from "../../components/NewThreadButton";
 import { FloatingActionButton } from "../../components/ui/FloatingActionButton";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { ScreenContent } from "../../components/ui/ScreenContent";
-import type { WorkspaceTab } from "./workspace/workspace-tabs-state";
+import { workspaceUsesColumns, type WorkspaceTab } from "./workspace/workspace-tabs-state";
 
 export function WorkspaceEmptyDetail(props: {
   readonly tab?: WorkspaceTab | "settings";
   readonly onStartNewTask?: () => void;
   readonly onAddConnection?: () => void;
 }) {
+  const gt = useGT();
   const pullRequests = props.tab === "pullRequests";
+  const issues = props.tab === "issues";
   const settings = props.tab === "settings";
   const apps = props.tab === "apps";
-  if (props.tab === "usage") return <View className="flex-1 bg-screen" />;
+  if (props.tab !== undefined && props.tab !== "settings" && !workspaceUsesColumns(props.tab))
+    return <View className="flex-1 bg-screen" />;
   // Lecturn: the card takes the surface of the other Android content cards, not the darkest one.
   return (
     <ScreenContent>
@@ -30,12 +34,12 @@ export function WorkspaceEmptyDetail(props: {
         {props.onAddConnection ? (
           <View className="w-full max-w-[430px]">
             <EmptyState
-              title="No environments connected"
-              detail="Add an environment to load projects and start coding sessions."
+              title={gt("No environments connected")}
+              detail={gt("Add an environment to load projects and start coding sessions.")}
               variant="plain"
               action={
                 <FloatingActionButton
-                  label="Add environment"
+                  label={gt("Add environment")}
                   icon="plus"
                   variant="extended"
                   tone="primary"
@@ -54,25 +58,29 @@ export function WorkspaceEmptyDetail(props: {
             />
             <Text className="text-center text-xl font-lecturn-bold">
               {settings
-                ? "Select a setting"
+                ? gt("Select a setting")
                 : pullRequests
-                  ? "Select a pull request"
-                  : apps
-                    ? "Select an app"
-                    : "Select a thread"}
+                  ? gt("Select a pull request")
+                  : issues
+                    ? gt("Select an issue")
+                    : apps
+                      ? gt("Select an app")
+                      : gt("Select a thread")}
             </Text>
             <Text className="text-center text-base text-foreground-muted">
               {settings
-                ? "Choose a page from the sidebar."
+                ? gt("Choose a page from the sidebar.")
                 : pullRequests
-                  ? "Choose a pull request from the sidebar to review it."
-                  : apps
-                    ? "Choose an app from the sidebar to see its threads."
-                    : Platform.OS === "android"
-                      ? "Choose a thread from the sidebar or start a new thread."
-                      : "Choose a thread from the sidebar or start a new task."}
+                  ? gt("Choose a pull request from the sidebar to review it.")
+                  : issues
+                    ? gt("Choose an issue from the sidebar to read it.")
+                    : apps
+                      ? gt("Choose an app from the sidebar to see its threads.")
+                      : Platform.OS === "android"
+                        ? gt("Choose a thread from the sidebar or start a new thread.")
+                        : gt("Choose a thread from the sidebar or start a new task.")}
             </Text>
-            {props.onStartNewTask && !pullRequests && !settings && !apps ? (
+            {props.onStartNewTask && !pullRequests && !issues && !settings && !apps ? (
               Platform.OS === "android" ? (
                 <NewThreadButton extended className="mt-2" onPress={props.onStartNewTask} />
               ) : (
@@ -82,7 +90,7 @@ export function WorkspaceEmptyDetail(props: {
                   onPress={props.onStartNewTask}
                 >
                   <Text className="text-base font-lecturn-bold text-primary-foreground">
-                    New thread
+                    <T>New thread</T>
                   </Text>
                 </Pressable>
               )

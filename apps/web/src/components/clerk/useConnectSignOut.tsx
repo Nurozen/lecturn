@@ -1,3 +1,4 @@
+import { T, useGT, useMessages } from "gt-react";
 import { useAuth, useClerk } from "@clerk/react";
 import { useAtomValue } from "@effect/atom-react";
 import { useRef, useState } from "react";
@@ -32,6 +33,8 @@ import {
 } from "../ui/alert-dialog";
 
 export function useConnectSignOut(redirectUrl?: string, accountId?: string) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
   const clerk = useClerk();
   const { userId } = useAuth();
   const link = usePrimaryCloudLinkState();
@@ -81,13 +84,16 @@ export function useConnectSignOut(redirectUrl?: string, accountId?: string) {
         });
   const unpublishStep =
     plan?._tag === "ready" ? plan.steps.find((step) => step._tag === "unpublish") : undefined;
-  const copy = signOutDialogCopy({
-    knownAccountCount: known.accountIds.length,
-    targets: targets ?? "all",
-    email: targets === null || targets === "all" ? null : emailOf(targets[0]),
-    localHost,
-    unpublishes: unpublishStep !== undefined || plan?._tag !== "ready",
-  });
+  const copy = signOutDialogCopy(
+    {
+      knownAccountCount: known.accountIds.length,
+      targets: targets ?? "all",
+      email: targets === null || targets === "all" ? null : emailOf(targets[0]),
+      localHost,
+      unpublishes: unpublishStep !== undefined || plan?._tag !== "ready",
+    },
+    resolveMessage,
+  );
   const confirm = async () => {
     if (busy.current || targets === null) return;
     busy.current = true;
@@ -101,7 +107,7 @@ export function useConnectSignOut(redirectUrl?: string, accountId?: string) {
         sessionless,
         removeSessionless: (id) => removeSignedOutKnownAccount(appAtomRegistry, id),
         unpublish: async (leavingAccountId) => {
-          if (!link.target) throw new Error(SIGN_OUT_HOST_NOT_READY_MESSAGE);
+          if (!link.target) throw new Error(resolveMessage(SIGN_OUT_HOST_NOT_READY_MESSAGE));
           const clerkToken = await readToken(leavingAccountId).catch(() => null);
           const result = await unpublish({
             target: link.target,
@@ -120,7 +126,7 @@ export function useConnectSignOut(redirectUrl?: string, accountId?: string) {
     } catch (cause) {
       if (plan?._tag === "blocked") link.refresh();
       setError(
-        cause instanceof Error ? cause.message : "Could not complete sign out. Please retry.",
+        cause instanceof Error ? cause.message : gt("Could not complete sign out. Please retry."),
       );
     }
     busy.current = false;
@@ -149,16 +155,20 @@ export function useConnectSignOut(redirectUrl?: string, accountId?: string) {
             <AlertDialogDescription>{copy.description}</AlertDialogDescription>
             {unpublishStep && sessionless.includes(unpublishStep.accountId) ? (
               <p className="text-sm text-muted-foreground">
-                This account needs sign-in, so Lecturn cannot remove its registration. Other devices
-                may still list this computer as offline.
+                <T>
+                  This account needs sign-in, so Lecturn cannot remove its registration. Other
+                  devices may still list this computer as offline.
+                </T>
               </p>
             ) : unpublishStep &&
               link.data?.linked &&
               link.data.cloudUserId !== unpublishStep.accountId ? (
               <p className="text-sm text-muted-foreground">
-                This computer is published to another account. Signing out will stop its local
-                relay; the previous account may still list it as offline until its owner removes the
-                registration.
+                <T>
+                  This computer is published to another account. Signing out will stop its local
+                  relay; the previous account may still list it as offline until its owner removes
+                  the registration.
+                </T>
               </p>
             ) : null}
             {error ? (
@@ -169,10 +179,10 @@ export function useConnectSignOut(redirectUrl?: string, accountId?: string) {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <Button variant="outline" disabled={pending} onClick={close}>
-              Cancel
+              <T>Cancel</T>
             </Button>
             <Button disabled={pending} onClick={() => void confirm()}>
-              {pending ? "Signing out…" : error ? "Retry sign out" : "Sign out"}
+              {pending ? gt("Signing out…") : error ? gt("Retry sign out") : gt("Sign out")}
             </Button>
           </AlertDialogFooter>
         </AlertDialogPopup>

@@ -1,3 +1,4 @@
+import { msg } from "gt-react";
 import { scopeThreadRef } from "@lecturn/client-runtime/environment";
 import {
   staveAdmissionErrorMessage,
@@ -24,6 +25,7 @@ import {
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { resolveCarriedThreadModes } from "../lib/chatThreadActions";
+import { m } from "../i18n/messages";
 import { newThreadId } from "../lib/utils";
 import { readEnvironmentProviders } from "../state/entities";
 import { threadEnvironment } from "../state/threads";
@@ -70,7 +72,7 @@ export function useDispatchThreadImport() {
     if (modelSelection === null) {
       return {
         ok: false,
-        message: threadImportFailureMessage("provider-unavailable"),
+        message: threadImportFailureMessage("provider-unavailable", m),
         tone: "warning",
         interrupted: false,
       };
@@ -100,7 +102,7 @@ export function useDispatchThreadImport() {
       if (isAtomCommandInterrupted(importResult)) {
         return {
           ok: false,
-          message: "The import was interrupted.",
+          message: m(msg("The import was interrupted.")),
           tone: "error",
           interrupted: true,
         };
@@ -111,11 +113,11 @@ export function useDispatchThreadImport() {
         ok: false,
         message:
           reason !== null
-            ? threadImportFailureMessage(reason)
-            : (staveAdmissionErrorMessage(error) ??
+            ? threadImportFailureMessage(reason, m)
+            : (staveAdmissionErrorMessage(error, m) ??
               (error instanceof Error
                 ? error.message
-                : "An error occurred while importing the session.")),
+                : m(msg("An error occurred while importing the session.")))),
         tone: "error",
         interrupted: false,
       };
@@ -143,7 +145,7 @@ export function useImportThread() {
         toastManager.add(
           stackedThreadToast({
             type: result.tone,
-            title: "Could not import session",
+            title: m(msg("Could not import session")),
             description: result.message,
           }),
         );

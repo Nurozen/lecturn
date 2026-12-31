@@ -1,4 +1,6 @@
+import { isHiddenInProjectsMode } from "@lecturn/client-runtime/state/app-projects";
 import { sourceControlClients } from "@lecturn/client-runtime/source-control-clients";
+import { msg } from "gt-react";
 
 import { resolvePullRequestAuthorFilter } from "@lecturn/contracts";
 import type {
@@ -62,9 +64,9 @@ const pullRequestViewerKey = (entry: ScopedEntry): string =>
   `${entry.environmentId ?? ""} ${entry.host}`;
 
 const GROUP_LABELS: Record<PullRequestGroupKey, string> = {
-  reviewRequested: "Review requested",
-  authored: "Authored",
-  others: "Others",
+  reviewRequested: msg("Review requested"),
+  authored: msg("Authored"),
+  others: msg("Others"),
 };
 
 function normalize(value: string | null | undefined): string | null {
@@ -631,6 +633,15 @@ export function mergePullRequestLists(
   };
 }
 
+/** Project errors do not count: the priority reads cover the same projects and are skipped here. */
+export function pullRequestListAnsweredEmpty(view: {
+  readonly data: MergedPullRequestList | null;
+  readonly isPending: boolean;
+  readonly error: unknown;
+}): boolean {
+  return view.data?.entries.length === 0 && !view.isPending && view.error === null;
+}
+
 export const pullRequestEnvironmentSetKey = (environmentIds: ReadonlyArray<string>): string =>
   [...environmentIds].sort((left, right) => left.localeCompare(right)).join(",");
 
@@ -698,7 +709,7 @@ export function scorePullRequestMatch(entry: PullRequestListEntry, query: string
   const needle = query.trim().toLowerCase();
   if (needle.length === 0) return 0;
   const number = needle.replace(/^#/u, "");
-  if (/^\d+$/u.test(number)) return String(entry.number) === number ? 100 : 0;
+  if (String(entry.number) === number) return 100;
 
   const title = entry.title.toLowerCase();
   const terms = needle.split(/\s+/u).filter((term) => term.length > 0);
@@ -1017,7 +1028,7 @@ export function largestPullRequestReadCount(
 }
 
 export function findProjectForRepository<
-  Project extends {
+  Project extends Parameters<typeof isHiddenInProjectsMode>[0] & {
     readonly id: string;
     readonly environmentId: string;
     readonly repositoryIdentity?: RepositoryIdentity | null | undefined;
@@ -1055,5 +1066,6 @@ export function findProjectForRepository<
   });
   // Azure repository names can collide across projects on the same host.
   const scoped = findScopedProject(candidates, input.scopedEnvironmentId, input.scopedProjectId);
-  return scoped ?? candidates[0];
+  // An app project or archived Stave space on the same repository never answers for a listed one.
+  return scoped ?? candidates.find((project) => !isHiddenInProjectsMode(project)) ?? candidates[0];
 }

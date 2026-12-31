@@ -3,8 +3,7 @@ import type { Messages } from "./en";
 export const ja: Messages = {
   layout: {
     defaultTitle: "Lecturn",
-    defaultDescription:
-      "Lecturn。コーディングエージェントのためのオープンソースのコントロールプレーン。",
+    defaultDescription: "Lecturn。オープンソースのコーディングエージェント制御プレーン。",
     socialImageAlt: "スレッドを開いた Lecturn デスクトップアプリ。",
     homeLabel: "Lecturn ホーム",
     download: "ダウンロード",
@@ -20,8 +19,8 @@ export const ja: Messages = {
     security: "セキュリティ",
   },
   home: {
-    title: "Lecturn | コーディングエージェントのためのオープンソースのコントロールプレーン",
-    description: "Lecturn。コーディングエージェントのためのオープンソースのコントロールプレーン。",
+    title: "Lecturn | オープンソースのコーディングエージェント制御プレーン",
+    description: "Lecturn。オープンソースのコーディングエージェント制御プレーン。",
     heroTitle: ["静かな書斎。", "頼れるギルド。", "コーディングエージェント。"],
     heroSub:
       "Claude Code、Codex、Antigravity、OpenCode、Cursor、Grok をひとつの画面からオーケストレーション。サブスクリプションは手持ちのものをそのまま。どこから接続しても、作業はいつも手元に。",
@@ -34,10 +33,10 @@ export const ja: Messages = {
     androidSoon: "Android · 近日公開",
     harnessTitle: "サブスクは持ち込みで",
     harnessBody:
-      "Lecturn はトークンを転売しません。Claude Code、Codex、Antigravity、OpenCode、Cursor、Grok を、すでに持っている認証情報でつなぐだけ。オーケストレーションは私たちに任せて、プランは今のままで。",
+      "Lecturn はトークンの上乗せ販売を行いません。すでにお持ちの認証情報で、Claude Code、Codex、Antigravity、OpenCode、Cursor、Grok をつなぐだけ。Lecturn は制御プレーンのみを提供。プランは今のままで。",
     googleSignIn: "Google でサインイン",
     harnessPoints: [
-      "キーの転売なし。使用量の上限なし。",
+      "キーの再販なし。使用量の上限なし。",
       "スレッドの途中でモデルを切り替え。",
       "対応エージェントは毎週追加。",
     ],
@@ -69,9 +68,9 @@ export const ja: Messages = {
     ],
     forkOnGithub: "GitHub でフォーク",
     browseSource: "ソースを見る",
-    ctaTitle: "あなたのエージェントに、ターミナルだけではもったいない。",
+    ctaTitle: "あなたのエージェントに、ターミナルよりふさわしい場所を。",
     ctaSub:
-      "Lecturn は無料、オープンソース、そして高速。インストールして、契約中のツールをつなぐだけ。あとはエージェントにおまかせ。",
+      "Lecturn は無料、オープンソースで、高速です。インストールしたら、お使いのハーネスをつなぐだけ。すぐに仕事に取り掛かれます。",
     otherPlatforms: "Windows · Linux · その他",
   },
   download: {
@@ -94,7 +93,7 @@ export const ja: Messages = {
     channelHelp:
       "最新のデスクトップビルドを使うには Nightly を選んでください。安定版より信頼性が低い場合があります。{nightly}を直接開くこともできます。セットアップや両方のビルドの併用については、{guide}をご覧ください。",
     nightlyPage: "Nightly のダウンロードページ",
-    allBuilds: "すべてのビルドは {link} にあります",
+    allBuilds: "すべてのビルド：{link}",
     releasesPage: "GitHub のリリースページ",
     builtAgo: "{age}にビルド",
     loadingLatest: "最新リリースを読み込み中…",

@@ -7,12 +7,15 @@ name: Mobile Android APK
 #
 # Inactive in Lecturn: the fork has no GOOGLE_PLAY_SERVICE_ACCOUNT_JSON secret
 # and no Play distribution yet, so the job skips itself. See
-# docs/operations/release.md#android-apk-mirror.
+# docs/operations/03_release.md#android-apk-mirror.
 on:
   schedule:
     # Avoid minute zero, when GitHub scheduled jobs are busiest.
     - cron: "23 * * * *"
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: mobile-android-apk

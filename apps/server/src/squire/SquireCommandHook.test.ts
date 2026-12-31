@@ -66,6 +66,7 @@ import {
   tempRoot,
 } from "./testkit/lifecycleHarness.ts";
 import { type Phase4Services, phase4Layer } from "./testkit/phase4Harness.ts";
+import { layerRuntimeNeeds } from "../orchestration-v2/ProviderTurnStartService.testkit.ts";
 
 const squireId = SquireId.make("squire:release");
 const homeThread = ThreadId.make("thread:squire-home");
@@ -91,6 +92,7 @@ const ALLOWED_FROM_ANY_CALLER: ReadonlySet<string> = new Set([
   "runtime-request.delivery.fail",
   // Records that a user's Stop went unconfirmed by the provider.
   "thread.interrupt.unresponsive",
+  "thread.steer.unconfirmed",
 ]);
 
 const CONTRACT_COMMAND_TYPES: ReadonlyArray<string> = [
@@ -178,6 +180,10 @@ const projectionMock = Layer.mock(ProjectionStore.ProjectionStoreV2)({
   getThread: () => Effect.succeed({ modelSelection: threadModel } as OrchestrationV2AppThread),
 });
 
+const layerConfig = ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-squire-hook-" }).pipe(
+  Layer.provideMerge(NodeServices.layer),
+);
+
 const registryLayer = (
   squires: Layer.Layer<never> | Layer.Layer<SquireRepository.SquireRepository>,
 ) =>
@@ -186,6 +192,7 @@ const registryLayer = (
     Layer.provide(projectionMock),
     Layer.provide(seededThreads),
     Layer.provide(squires),
+    Layer.provideMerge(layerConfig),
   );
 
 const squireRepositoryMock = Layer.mock(SquireRepository.SquireRepository)({
@@ -485,6 +492,36 @@ describe("SquireCommandHook allowlist", () => {
       }),
     );
 
+    it.effect("keeps workflows off Squire threads and out of Squire folders", () =>
+      Effect.gen(function* () {
+        const hooks = yield* LecturnOrchestrationHooks.LecturnOrchestrationHooks;
+        const { stateDir } = yield* ServerConfig.ServerConfig;
+        const use = (workspaceRoot: string, threadId?: ThreadId, folder?: string) =>
+          hooks
+            .beforeWorkflowUse({
+              projectId: ProjectId.make("project"),
+              workspaceRoot,
+              ...(threadId === undefined ? {} : { threadId }),
+              ...(folder === undefined ? {} : { folder }),
+            })
+            .pipe(
+              Effect.as("passed"),
+              Effect.catchTags({
+                LecturnHookRejectedError: (rejected) => Effect.succeed(rejected.reason),
+              }),
+            );
+        const refused = "Workflows are unavailable for Squires.";
+        assert.equal(yield* use("/work/app", homeThread), refused);
+        assert.equal(yield* use("/work/app", probeThread), refused);
+        assert.equal(yield* use(`${stateDir}/squires/release/workspace`), refused);
+        const inSquire = `${stateDir}/squires/release/workspace`;
+        assert.equal(yield* use("/work/app", undefined, inSquire), refused);
+        assert.equal(yield* use("/work/app", userThread, "/work/app-worktree"), "passed");
+        assert.equal(yield* use("/work/app", userThread), "passed");
+        assert.equal(yield* use("/work/app"), "passed");
+      }),
+    );
+
     it.effect("forgets a deleted thread's marker", () =>
       Effect.gen(function* () {
         assert.equal(yield* outcome(commandOf("provider.switch", deletedHome)), "passed");
@@ -499,6 +536,7 @@ describe("SquireCommandHook allowlist", () => {
       Layer.provideMerge(LecturnOrchestrationHooks.layer),
       Layer.provide(projectionMock),
       Layer.provide(SqlitePersistence.layerMemory),
+      Layer.provide(layerConfig),
     ),
   )("with no Squire threads", (it) => {
     it.effect("passes ordinary commands without building thread shells", () =>
@@ -549,7 +587,8 @@ const orchestratorLayer = (squireEnabled: boolean) =>
     Layer.provide(McpProviderSessions.layer),
     Layer.provideMerge(SqlitePersistence.layerMemory),
     Layer.provideMerge(Layer.mock(CheckpointStore.CheckpointStore)({})),
-    Layer.provide(configLayer(squireEnabled)),
+    Layer.provideMerge(configLayer(squireEnabled)),
+    Layer.provide(layerRuntimeNeeds),
     Layer.provide(ServerSettings.layerTest()),
     Layer.provide(
       Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {

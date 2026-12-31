@@ -54,6 +54,7 @@ import {
   filterThreadProjectionForSubject,
   filterThreadStream,
   filterTimelineForSubject,
+  filterTurnDiffForSubject,
   filterTurnItemForSubject,
   filterShellStream,
   filterVcsStatusForSubject,
@@ -551,6 +552,7 @@ describe("palette picks", () => {
     checkpointScopes: [],
     subagents: [],
     providerThreads: [],
+    providerTurns: [],
     turnItems: [],
     visibleTurnItems: [],
   } as unknown as OrchestrationV2ThreadProjection;
@@ -630,6 +632,7 @@ describe("linked machines", () => {
     lineage: { rootThreadId: "t", parentThreadId: null, relationshipToParent: null },
     delegatedFrom: { environmentId: "vps", threadId: "vps-parent", title: "Private" },
     linkOrigin: { sessionId: "session", label: "VPS" },
+    issues: [{ title: "Private", url: "https://host.example/1" }],
     importedFrom: { ...imported, cwd: "/elsewhere", sessionId: "session", title: "Private" },
     guestShare: { ...share, host: "tunnel.host.example" },
   } as unknown as OrchestrationV2ThreadShell;
@@ -686,14 +689,22 @@ describe("linked machines", () => {
   const subagent = { id: "task", childThreadId: null, prompt: "Check" };
   const task = { ...subagent, type: "subagent" };
   const workflow = { phases: [], agents: [] };
+  const approval = { id: "ask", type: "approval_request", requestKind: "file-change" };
   const items = [
     asked,
+    { ...approval, prompt: "update src/a.ts\nwrite /home/me/wt" },
     { ...task, remoteChild },
     { id: "link", type: "link_request", url: "https://vps.example" },
     ...answers.map((answer) => answer.item),
     plan,
   ];
-  const shownItems = [shownAsk, task, ...shownAnswers.map((answer) => answer.item), plan];
+  const shownItems = [
+    shownAsk,
+    { ...approval, prompt: "update src/a.ts\nwrite withheld" },
+    task,
+    ...shownAnswers.map((answer) => answer.item),
+    plan,
+  ];
   const rows = (of: ReadonlyArray<object>) => of.map((item) => ({ visibility: "local", item }));
   const checkout = { type: "existing_worktree", branch: "main" };
   const runHandles = { transcriptDir: "/home/me/.claude/x", scriptPath: "/home/me/x.js" };
@@ -705,6 +716,7 @@ describe("linked machines", () => {
     checkpointScopes: [{ id: "scope", cwd: "/" }],
     subagents: [{ ...subagent, remoteChild, workflow: { ...workflow, runHandles } }],
     providerThreads: [],
+    providerTurns: [],
     turnItems: items,
     visibleTurnItems: rows(items),
   } as unknown as OrchestrationV2ThreadProjection;
@@ -726,6 +738,7 @@ describe("linked machines", () => {
     { kind: "snapshot", snapshotSequence: 1, projection },
     ...[
       ["thread.visited", linked],
+      ["thread.issue-synced", linked],
       ...projection.messages.map((message) => ["message.updated", message]),
       ["subagent.updated", projection.subagents[0]],
       ["run.updated", projection.runs[0]],
@@ -754,6 +767,7 @@ describe("linked machines", () => {
         expect(first?.kind === "snapshot" && first.projection).toMatchObject(shown);
         expect(events.map((item) => item.kind === "event" && item.event.payload)).toMatchObject([
           shown.thread,
+          shown.thread,
           ...shown.messages,
           ...shown.subagents,
           ...shown.runs,
@@ -763,7 +777,7 @@ describe("linked machines", () => {
         ]);
         const read = (item: object) =>
           filterTurnItemForSubject(subject, own)({ item } as never).item;
-        expect(items.map(read)).toEqual([...shownItems.slice(0, 2), null, ...shownItems.slice(2)]);
+        expect(items.map(read)).toEqual([...shownItems.slice(0, 3), null, ...shownItems.slice(3)]);
         const timeline = filterTimelineForSubject(subject, own)({ items: rows(items) as never });
         expect(timeline.items).toEqual(rows(shownItems));
         const wire = JSON.stringify([first, events, timeline]);
@@ -878,6 +892,7 @@ describe("threads outside the app's project", () => {
     checkpointScopes: [],
     subagents: [],
     providerThreads: [{ id: "p", nativeMetadata: { title: "T", cursorStoreCwd: "/home/me" } }],
+    providerTurns: [{ id: "turn", nativeThreadRef: { nativeId: "native" } }],
     turnItems: [sent],
     visibleTurnItems: [row],
   } as unknown as OrchestrationV2ThreadProjection;
@@ -890,6 +905,11 @@ describe("threads outside the app's project", () => {
     { kind: "snapshot", snapshotSequence: 1, projection },
     event("message.updated"),
     event("turn-item.updated"),
+    {
+      kind: "event",
+      sequence: 3,
+      event: { type: "provider-turn.updated", payload: projection.providerTurns[0] },
+    } as unknown as OrchestrationV2ThreadStreamItem,
   ];
   const outsiders = [
     formatAppSubject(rocketwright),
@@ -908,12 +928,14 @@ describe("threads outside the app's project", () => {
         for (const read of [whole, first?.kind === "snapshot" ? first.projection : undefined]) {
           expect(read?.messages).toEqual([shared]);
           expect(read?.providerThreads).toEqual([{ id: "p", nativeMetadata: { title: "T" } }]);
+          expect(read?.providerTurns).toEqual([{ id: "turn" }]);
           expect(read?.turnItems).toEqual([shared]);
           expect(read?.visibleTurnItems).toEqual([{ ...row, item: shared }]);
         }
         expect(events.map((item) => item.kind === "event" && item.event.payload)).toEqual([
           shared,
           shared,
+          { id: "turn" },
         ]);
         expect(filterTurnItemForSubject(subject, own)({ item: sent } as never)).toEqual({
           item: shared,
@@ -949,6 +971,24 @@ describe("threads outside the app's project", () => {
     const whole = { ...shared, text: link(response), context: { version: 1, records: [response] } };
     expect(outsideMessage(whole, own)).toBe(whole);
     expect(hasWithheldMention(whole)).toBe(false);
+  });
+
+  it("are not named by the subagents of a history page or a turn's other repositories", () => {
+    const page = {
+      items: [],
+      subagents: [{ id: "task", prompt: "Check", remoteChild: { label: "VPS" } }],
+    } as never;
+    const diff = { diff: "", repositories: [{ path: "/host/web", diff: "" }] };
+    const embed = formatEmbedSubject(rocketwright, rocketProject);
+    for (const subject of [embed, formatAppSubject(rocketwright)]) {
+      expect(filterTimelineForSubject(subject, own)(page)).toEqual({
+        items: [],
+        subagents: [{ id: "task", prompt: "Check" }],
+      });
+      expect(filterTurnDiffForSubject(subject)(diff)).toEqual({ diff: "" });
+    }
+    expect(filterTimelineForSubject("owner", own)(page)).toBe(page);
+    expect(filterTurnDiffForSubject("owner")(diff)).toBe(diff);
   });
 
   it("stay on the messages the owner's sessions read", () => {
@@ -1054,7 +1094,7 @@ describe("app server settings filter", () => {
   });
 });
 
-it("sends an embed a theme's palette without its CSS", () => {
+it("sends an embed a theme's palette without its CSS and image", () => {
   const embed = formatEmbedSubject(rocketwright, rocketProject);
   const palette = {
     id: "agent-look",
@@ -1063,7 +1103,9 @@ it("sends an embed a theme's palette without its CSS", () => {
     canvas: "#101010",
     accent: "#7aa2f7",
   };
-  const themed = [{ ...palette, css: "[data-chat-header] { display: none; }" }];
+  const themed = [
+    { ...palette, background: "image-1", css: "[data-chat-header] { display: none; }" },
+  ];
   const config = {
     providers: [],
     settings: DEFAULT_SERVER_SETTINGS,
@@ -1079,7 +1121,9 @@ it("sends an embed a theme's palette without its CSS", () => {
     payload: { themes: themed },
   } as unknown as ServerConfigStreamEvent;
   expect(filter(snapshot)).toMatchObject({ config: { environmentThemes: [palette] } });
-  expect(JSON.stringify([filter(snapshot), filter(update)])).not.toContain("data-chat-header");
+  expect(JSON.stringify([filter(snapshot), filter(update)])).not.toMatch(
+    /data-chat-header|image-1/,
+  );
   expect(filter(update)).toMatchObject({ payload: { themes: [palette] } });
   expect(filterServerConfigEventForSubject("owner")(update)).toBe(update);
 });
@@ -1214,6 +1258,30 @@ describe("providers and usage in an embed", () => {
     expect(read()).toEqual(shown);
   });
 
+  it("does not say which option is an agent's own mode", () => {
+    const mode = { id: "mode", label: "Mode", type: "boolean", agentMode: true };
+    const models = [{ slug: "m", name: "M", capabilities: { optionDescriptors: [mode] } }];
+    const [shown] = filterProvidersForSubject(embed)([
+      provider("acp", "acp", {
+        models,
+        workspaceSnapshots: [
+          {
+            cwd: "/w",
+            checkedAt,
+            slashCommands: [],
+            skills: [],
+            optionDescriptors: [mode],
+            models,
+          },
+        ],
+      }),
+    ]);
+    expect(JSON.stringify(shown)).not.toContain("agentMode");
+    expect(shown!.models[0]!.capabilities!.optionDescriptors).toEqual([
+      { id: "mode", label: "Mode", type: "boolean" },
+    ]);
+  });
+
   it("counts a provider's banked resets without their ids", () => {
     const [shown] = filterProvidersForSubject(embed)([
       provider("codex", "codex", {
@@ -1231,16 +1299,21 @@ describe("providers and usage in an embed", () => {
     });
   });
 
-  it("leaves where the server is installed and its own update out of the ready event", () => {
+  it("leaves what only the owner may do with the server out of the ready event", () => {
     const capabilities = { threadStop: true };
-    const serverInstallation = { kind: "npm-global", prefix: "/work/npm" };
+    const forOwner = {
+      issues: true,
+      peerLinkPairingCodes: true,
+      serverInstallation: { kind: "npm-global", prefix: "/work/npm" },
+      serverUpdateStaging: true,
+    };
     const ready = {
       version: 1,
       sequence: 2,
       type: "ready",
       payload: {
         at: checkedAt,
-        environment: { capabilities: { ...capabilities, serverInstallation } },
+        environment: { capabilities: { ...capabilities, ...forOwner } },
         updateOutcome: { reason: "/work/bin failed" },
       },
     } as unknown as ServerLifecycleStreamEvent;

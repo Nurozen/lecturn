@@ -1,3 +1,4 @@
+import { msg, T, useGT, useMessages } from "gt-react";
 import {
   APP_PAIRING_APPROVE_LABEL,
   appPairingKind,
@@ -29,18 +30,21 @@ import {
 import { useConnectedAppCommands } from "./useConnectedAppCommands";
 
 const PROMPT_TITLES: Readonly<Record<AppPairingKind, (name: string) => string>> = {
-  new: (name) => `Connect ${name} to Lecturn?`,
-  changed: (name) => `${name} changed what it runs`,
-  renew: (name) => `${name} wants to reconnect`,
-  repair: (name) => `Pair ${name} again?`,
+  new: (name) => msg("Connect {name} to Lecturn?", { name }),
+  changed: (name) => msg("{name} changed what it runs", { name }),
+  renew: (name) => msg("{name} wants to reconnect", { name }),
+  repair: (name) => msg("Pair {name} again?", { name }),
 };
 
 const PROMPT_DESCRIPTIONS: Readonly<Record<AppPairingKind, string>> = {
-  new: "It asks to run agent threads in its own workspaces and offer its tools to their agents.",
-  changed:
+  new: msg(
+    "It asks to run agent threads in its own workspaces and offer its tools to their agents.",
+  ),
+  changed: msg(
     "Its command, environment or allowed origins differ from what you approved. Its access is paused until you decide.",
-  renew: "It asks for a new credential with the command you already approved.",
-  repair: "You revoked or denied it before. Approving restores its access.",
+  ),
+  renew: msg("It asks for a new credential with the command you already approved."),
+  repair: msg("You revoked or denied it before. Approving restores its access."),
 };
 
 /**
@@ -95,6 +99,8 @@ function AppPairingPrompt({
   readonly onDeny: () => void;
   readonly onDismiss: () => void;
 }) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
   const [ceiling, setCeiling] = useState(app.runtimeCeiling);
   const kind = appPairingKind(app) ?? "new";
   const registration = app.pendingRequest?.registration;
@@ -112,24 +118,24 @@ function AppPairingPrompt({
           <div className="flex items-center gap-3">
             <ConnectedAppIcon iconDataUrl={registration.iconDataUrl} size="lg" />
             <div className="min-w-0 space-y-1">
-              <DialogTitle>{PROMPT_TITLES[kind](registration.name)}</DialogTitle>
+              <DialogTitle>{resolveMessage(PROMPT_TITLES[kind](registration.name))}</DialogTitle>
               <p className="truncate font-mono text-xs text-muted-foreground">{app.appId}</p>
             </div>
           </div>
-          <DialogDescription>{PROMPT_DESCRIPTIONS[kind]}</DialogDescription>
+          <DialogDescription>{resolveMessage(PROMPT_DESCRIPTIONS[kind])}</DialogDescription>
         </DialogHeader>
         <DialogPanel>
-          <PromptSection title="Headless command">
+          <PromptSection title={gt("Headless command")}>
             <ConnectedAppCommand tools={registration.headlessTools ?? null} />
           </PromptSection>
-          <PromptSection title="Tools that need approval">
+          <PromptSection title={gt("Tools that need approval")}>
             <ConnectedAppGatedTools
               toolPrefix={registration.toolPrefix}
               gatedTools={registration.gatedTools}
             />
           </PromptSection>
           {registration.embedOrigins !== undefined && registration.embedOrigins.length > 0 ? (
-            <PromptSection title="May embed Lecturn in">
+            <PromptSection title={gt("May embed Lecturn in")}>
               <p className="font-mono text-xs text-foreground/90">
                 {registration.embedOrigins.join(", ")}
               </p>
@@ -137,9 +143,11 @@ function AppPairingPrompt({
           ) : null}
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0 space-y-0.5">
-              <h3 className="text-sm font-medium text-foreground">Runtime ceiling</h3>
+              <h3 className="text-sm font-medium text-foreground">
+                <T>Runtime ceiling</T>
+              </h3>
               <p className="text-xs text-muted-foreground">
-                The most its gated tools may run without asking. Change it later in Settings.
+                <T>The most its gated tools may run without asking. Change it later in Settings.</T>
               </p>
             </div>
             <RuntimeCeilingSelect value={ceiling} disabled={busy} onChange={setCeiling} />
@@ -147,10 +155,10 @@ function AppPairingPrompt({
         </DialogPanel>
         <DialogFooter>
           <Button variant="outline" disabled={busy} onClick={onDeny}>
-            Deny
+            <T>Deny</T>
           </Button>
           <Button disabled={busy} onClick={() => onApprove(ceiling)}>
-            {APP_PAIRING_APPROVE_LABEL[kind]}
+            {resolveMessage(APP_PAIRING_APPROVE_LABEL[kind])}
           </Button>
         </DialogFooter>
       </DialogPopup>

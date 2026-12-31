@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { XIcon } from "lucide-react";
 
 import { ContextChip, ContextChipAction, ContextChipLabel } from "../ContextChip";
@@ -25,6 +26,7 @@ export function AppRefChip({
   readonly iconUrl?: string | null;
   readonly onRemove?: () => void;
 }) {
+  const gt = useGT();
   const appReferences = useAppReferences();
   const knownLabel = useAppRefLabel(reference, givenLabel === undefined);
   const label = givenLabel ?? knownLabel;
@@ -47,7 +49,7 @@ export function AppRefChip({
         {icon}
         <ContextChipLabel>{label}</ContextChipLabel>
         <ContextChipAction
-          aria-label={`Remove ${label}`}
+          aria-label={gt("Remove {label}", { label })}
           data-testid="app-ref-chip-remove"
           onClick={onRemove}
         >

@@ -1,4 +1,5 @@
-import { fileBasename } from "@lecturn/shared/path";
+import { isHiddenInProjectsMode } from "@lecturn/client-runtime/state/app-projects";
+import { fileDisplayName } from "@lecturn/shared/path";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import type { EnvironmentPresentation } from "../../state/environments";
 import type { ResolvedSettingsScope, SettingsScopeSearch } from "./settingsScope";
@@ -72,14 +73,26 @@ export function projectAxisValue(search: SettingsScopeSearch): string {
   return search.project ?? ALL_PROJECTS_VALUE;
 }
 
+/** Every project on the chosen machine, for the Projects page: nowhere else manages a hidden one. */
+export function projectScopeGroups(
+  groups: readonly SidebarProjectSnapshot[],
+  { machine }: Pick<SettingsScopeSearch, "machine">,
+) {
+  return groups.filter(
+    (group) =>
+      machine === undefined ||
+      group.memberProjects.some((member) => member.environmentId === machine),
+  );
+}
+
 export function projectScopeMenuGroups(
   groups: readonly SidebarProjectSnapshot[],
-  search: Pick<SettingsScopeSearch, "machine">,
+  search: Pick<SettingsScopeSearch, "machine" | "project">,
 ) {
-  const { machine } = search;
-  if (machine === undefined) return groups;
-  return groups.filter((group) =>
-    group.memberProjects.some((member) => member.environmentId === machine),
+  return projectScopeGroups(groups, search).filter(
+    (group) =>
+      // The Projects page or a link can select a hidden project, and the menu then keeps naming it.
+      group.projectKey === search.project || !group.memberProjects.every(isHiddenInProjectsMode),
   );
 }
 
@@ -134,8 +147,8 @@ export function settingsScopeCheckoutLabel(
   checkout: ScopeCheckout,
   checkouts: readonly ScopeCheckout[],
 ) {
-  const name = fileBasename(checkout.workspaceRoot);
-  return checkouts.filter((other) => fileBasename(other.workspaceRoot) === name).length > 1
+  const name = fileDisplayName(checkout.workspaceRoot);
+  return checkouts.filter((other) => fileDisplayName(other.workspaceRoot) === name).length > 1
     ? checkout.workspaceRoot
     : name;
 }

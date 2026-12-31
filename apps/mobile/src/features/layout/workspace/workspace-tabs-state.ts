@@ -1,3 +1,6 @@
+import { msg } from "gt-react-native";
+
+import { m, type MessageResolver } from "../../../i18n/messages";
 import {
   NAVIGATION_TAB_ORDER,
   navigationCustomizationAvailable,
@@ -18,9 +21,9 @@ export type WorkspaceTab = NavigationTab;
 export type WorkspaceSearchTab = WorkspaceTab | "settings";
 export type WorkspaceSearchMode = "resting" | "active" | "expanded";
 
-/** Settings, Chats, Apps and pull requests pair a list with a detail column; Usage is one page. */
+/** Settings, Chats, Apps, pull requests and issues pair a list with a detail column; the others are one page. */
 export function workspaceUsesColumns(tab: WorkspaceTab, settingsOpen = false) {
-  return settingsOpen || tab !== "usage";
+  return settingsOpen || (tab !== "usage" && tab !== "workflows");
 }
 
 /** How the iOS workspace stack shows the selected tab above its pushed pages. */
@@ -61,14 +64,21 @@ export function isWorkspaceTab(value: string): value is WorkspaceTab {
   return (WORKSPACE_TABS as ReadonlyArray<string>).includes(value);
 }
 
-export function workspaceTabSearchLabel(tab: WorkspaceSearchTab): string {
-  return tab === "apps"
-    ? "Search apps"
-    : tab === "pullRequests"
-      ? "Search pull requests"
-      : tab === "settings"
-        ? "Search settings"
-        : "Search threads";
+export function workspaceTabSearchLabel(
+  tab: WorkspaceSearchTab,
+  resolve: MessageResolver = m,
+): string {
+  return resolve(
+    tab === "apps"
+      ? msg("Search apps")
+      : tab === "pullRequests"
+        ? msg("Search pull requests")
+        : tab === "issues"
+          ? msg("Search issues")
+          : tab === "settings"
+            ? msg("Search settings")
+            : msg("Search threads"),
+  );
 }
 
 function emptyTab(): WorkspaceTabState {
@@ -78,6 +88,7 @@ function emptyTab(): WorkspaceTabState {
 /** The list a workspace page belongs to. */
 export function workspaceTabOf(routeName: string | undefined): WorkspaceTab {
   if (routeName === "AppThreads") return "apps";
+  if (routeName === "Issue") return "issues";
   return routeName === "PullRequest" ? "pullRequests" : "threads";
 }
 
@@ -91,6 +102,8 @@ export function initialWorkspaceTabsState(
       threads: emptyTab(),
       apps: emptyTab(),
       pullRequests: emptyTab(),
+      issues: emptyTab(),
+      workflows: emptyTab(),
       usage: emptyTab(),
       settings: emptyTab(),
     },
@@ -102,7 +115,7 @@ export type WorkspaceTabsAction =
   | { readonly type: "search"; readonly tab?: WorkspaceSearchTab }
   | { readonly type: "query"; readonly query: string; readonly tab?: WorkspaceSearchTab }
   | { readonly type: "expand"; readonly tab?: WorkspaceSearchTab }
-  | { readonly type: "cancel"; readonly tab?: WorkspaceSearchTab }
+  | { readonly type: "cancel"; readonly tab?: WorkspaceSearchTab; readonly scrollToTop?: boolean }
   | { readonly type: "scroll"; readonly tab: WorkspaceSearchTab; readonly offset: number };
 
 export function workspaceTabsReducer(
@@ -118,7 +131,7 @@ export function workspaceTabsReducer(
           selectionRevision: state.selectionRevision + 1,
         };
   const tab = action.tab ?? state.selectedTab;
-  if (tab === "usage") return state;
+  if (tab === "usage" || tab === "workflows") return state;
   const current = state.tabs[tab];
   let next: WorkspaceTabState;
   switch (action.type) {
@@ -142,7 +155,8 @@ export function workspaceTabsReducer(
         ...current,
         query: "",
         searchMode: "resting",
-        scrollOffset: current.searchEntryOffset,
+        scrollOffset: action.scrollToTop ? 0 : current.searchEntryOffset,
+        searchEntryOffset: action.scrollToTop ? 0 : current.searchEntryOffset,
       };
       break;
     case "scroll":

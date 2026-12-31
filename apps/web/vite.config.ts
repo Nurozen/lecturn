@@ -14,10 +14,7 @@ import pkg from "./package.json" with { type: "json" };
 import pdfjsPkg from "pdfjs-dist/package.json" with { type: "json" };
 import { htmlRenderLeakCommands } from "./test/htmlRenderLeakCommands.ts";
 
-import {
-  DEV_PROXIED_ORIGIN_PRESERVING_PREFIXES,
-  DEV_PROXIED_PATH_PREFIXES,
-} from "@lecturn/shared/devProxy";
+import { DEV_PROXIED_PATH_PREFIXES } from "@lecturn/shared/devProxy";
 
 import {
   assertAndroidHostPublicConfig,
@@ -56,7 +53,6 @@ const configuredDesktopUpdateRepository =
   process.env.LECTURN_DESKTOP_UPDATE_REPOSITORY?.trim() ||
   process.env.GITHUB_REPOSITORY?.trim() ||
   "";
-const configuredFeatureSecrets = process.env.LECTURN_FEATURE_SECRETS?.trim() || "";
 const hostedAgentApproval = hostedAgentApprovalEnabled(process.env.LECTURN_HOSTED_AGENT_APPROVAL);
 const configuredHostedAppUrl = (() => {
   const explicitHostedAppUrl = process.env.VITE_HOSTED_APP_URL?.trim();
@@ -103,12 +99,14 @@ const unitTestProject = {
     setupFiles: [
       "../../packages/shared/src/testing/longTempDir.ts",
       "../../packages/shared/src/testing/providerEnv.ts",
+      "../../packages/shared/src/testing/gitEnv.ts",
     ],
   },
 } satisfies TestProjectInlineConfiguration;
 
-// Hash checkout paths to ports 61000-64999; Vitest's fixed port collides under inherited strictPort.
-const browserTestApiPort = 61_000 + ((Hash.string(import.meta.dirname) >>> 0) % 4_000);
+// Hash checkout paths to ports 20000-23999; Vitest's fixed port collides under inherited strictPort.
+// Stay below ephemeral ranges: Windows reserves Hyper-V/WSL blocks there and EACCES is not skipped.
+const browserTestApiPort = 20_000 + ((Hash.string(import.meta.dirname) >>> 0) % 4_000);
 
 // Each test file loads its modules again in a long-lived page. Chromium 156 keeps 2 MiB of shared
 // memory per 304 answer until a major GC, and at 32 GiB it closes the page's sockets, which ends
@@ -133,6 +131,9 @@ const browserTestProject = {
       "vite-plus/test/browser",
       "@effect/vitest",
       "@base-ui/react/autocomplete",
+      "@effect/vitest",
+      "@pierre/diffs/ssr",
+      "effect/testing",
       "saxes",
       "@betteroffice/docx/editor",
       "@betteroffice/docx/layout",
@@ -145,7 +146,7 @@ const browserTestProject = {
       "fast-xml-parser",
       "entities",
       "dompurify",
-      "heic-to/next",
+      "heic-to/csp",
       "jszip",
       "pdfjs-dist",
       "sql.js",
@@ -171,6 +172,13 @@ const browserTestProject = {
         // position starts hovered. test/browserSetup.ts parks it off the page before each test.
         resetPointer: async ({ page }) => {
           await page.mouse.move(-1, -1);
+        },
+        // A press held across a render: userEvent only offers whole clicks.
+        pointerDown: async ({ page }) => {
+          await page.mouse.down();
+        },
+        pointerUp: async ({ page }) => {
+          await page.mouse.up();
         },
       },
     },
@@ -397,7 +405,6 @@ export default defineConfig(({ command }) => {
       "import.meta.env.LECTURN_DESKTOP_UPDATE_REPOSITORY": JSON.stringify(
         configuredDesktopUpdateRepository,
       ),
-      "import.meta.env.LECTURN_FEATURE_SECRETS": JSON.stringify(configuredFeatureSecrets),
       "import.meta.env.LECTURN_HOSTED_AGENT_APPROVAL": JSON.stringify(
         hostedAgentApproval ? "1" : "",
       ),
@@ -430,7 +437,9 @@ export default defineConfig(({ command }) => {
                 prefix,
                 {
                   target: devProxyTarget,
-                  changeOrigin: !DEV_PROXIED_ORIGIN_PRESERVING_PREFIXES.has(prefix),
+                  // Keep the client's Host: OAuth metadata, cookie Origin checks and DPoP proofs
+                  // all compare against the URL the client used.
+                  changeOrigin: false,
                   ...(prefix === "/ws" || prefix === "/api" ? { ws: true } : {}),
                 },
               ]),

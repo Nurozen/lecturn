@@ -11,29 +11,7 @@ import {
   useEmbedComposerPlaceholder,
 } from "./embedComposerPlaceholder";
 
-const LECTURN_PLACEHOLDER = "Ask anything, @tag files/folders, $use skills, or / for commands";
-
-/** ChatComposer's idle states: an empty thread, a follow-up, resting with and without attach. */
-type IdleState = Omit<Parameters<typeof idleComposerPlaceholder>[0], "hostPlaceholder">;
-const EXPANDED: IdleState = { hasSession: true, resting: false, canAttach: true };
-const IDLE_STATES: ReadonlyArray<readonly [string, IdleState, string]> = [
-  [
-    "a copied thread with no session yet",
-    { hasSession: false, resting: true, canAttach: true },
-    "Ask for changes, send follow-ups, or attach images",
-  ],
-  [
-    "a resting follow-up",
-    { hasSession: true, resting: true, canAttach: true },
-    "Ask for changes, send follow-ups, or attach files",
-  ],
-  [
-    "a resting follow-up without attach",
-    { hasSession: true, resting: true, canAttach: false },
-    "Ask for changes or send a follow-up",
-  ],
-  ["an expanded composer", EXPANDED, LECTURN_PLACEHOLDER],
-];
+const LECTURN_PLACEHOLDER = "Ask anything. @ files, $ skills, / commands";
 
 // Marks the document as the embed and owns the installed placeholder bridge for one test.
 // The container is handed to render(), which removes it on dispose.
@@ -80,11 +58,8 @@ function fakeBridge(initial: EmbedHostContext) {
 const base: EmbedHostContext = { theme: "dark", displayMode: "inline", locale: "en-US" };
 
 // The idle prompt as ChatComposer chooses it, inside the embed's one-line input (embed.css).
-function Composer({ state = EXPANDED }: { readonly state?: IdleState }) {
-  const placeholder = idleComposerPlaceholder({
-    ...state,
-    hostPlaceholder: useEmbedComposerPlaceholder(),
-  });
+function Composer() {
+  const placeholder = idleComposerPlaceholder(useEmbedComposerPlaceholder());
   return (
     <div data-slot="composer-shell" className="relative">
       <div data-chat-composer-body="true" className="relative px-3 pt-3.5 pb-2">
@@ -126,13 +101,13 @@ describe.each([352, 320])("the host's composer placeholder in a %i px pane", (wi
   });
 });
 
-describe.each([352, 320])("every idle prompt in a %i px pane", (width) => {
-  it.each(IDLE_STATES)("gives %s the host's placeholder", async (_name, state, lecturn) => {
+describe.each([352, 320])("the idle prompt in a %i px pane", (width) => {
+  it("gives way to the host's placeholder", async () => {
     using env = setup(width);
     const bridge = fakeBridge(base);
     env.install(bridge);
-    await using _screen = await render(<Composer state={state} />, { container: env.container });
-    expect(placeholderElement().textContent).toBe(lecturn);
+    await using _screen = await render(<Composer />, { container: env.container });
+    expect(placeholderElement().textContent).toBe(LECTURN_PLACEHOLDER);
 
     await act(async () =>
       bridge.change({ ...base, composerPlaceholder: "Ask about this design…" }),

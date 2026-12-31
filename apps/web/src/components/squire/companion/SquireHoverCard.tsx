@@ -4,6 +4,7 @@ import {
   type SquireSnapshotEntry,
 } from "@lecturn/client-runtime/state/squire";
 import type { SquireIndicatorState } from "@lecturn/client-runtime/state/squireIndicator";
+import { useMessages } from "gt-react";
 import { useEffect, useSyncExternalStore, type ReactElement } from "react";
 
 import { useRelativeTimeState } from "../../../hooks/useRelativeTimeState";
@@ -36,8 +37,7 @@ let lastPointerType = "mouse";
 /** "just now", "5m ago": re-renders only when the text changes. */
 export function useActivityAge(at: string | null): string | null {
   const relative = useRelativeTimeState(at);
-  if (relative.status !== "relative") return null;
-  return relative.suffix === null ? relative.value : `${relative.value} ${relative.suffix}`;
+  return relative.status === "relative" ? relative.label : null;
 }
 
 /** Wraps a sidebar portrait; hovering it with a mouse opens the Squire's live bust. */
@@ -101,14 +101,18 @@ function SquireHoverCardBody(props: {
   /** False while the card fades out, so the bust (and its lease) goes the moment it closes. */
   readonly live: boolean;
 }) {
+  const m = useMessages();
   const { entry, indicator, isLead, live } = props;
   const { squire } = entry;
-  const stateLine = squireStateLine({
-    squire,
-    indicator,
-    openDecisionCount: entry.openDecisionCount,
-    heldCount: entry.held.length,
-  });
+  const stateLine = squireStateLine(
+    {
+      squire,
+      indicator,
+      openDecisionCount: entry.openDecisionCount,
+      heldCount: entry.held.length,
+    },
+    m,
+  );
   const last = squireRecentFromSnapshot(entry.recentActivity, 1)[0] ?? null;
   const age = useActivityAge(last?.at ?? null);
   const figure = squire.companion.presence === "figure";
@@ -139,7 +143,7 @@ function SquireHoverCardBody(props: {
       <span className="text-foreground/80">{stateLine}</span>
       {last === null ? null : (
         <span>
-          {squireRecentLabel(last, { threadTitle: null, cardTitle: null })}
+          {squireRecentLabel(last, { threadTitle: null, cardTitle: null }, m)}
           {age === null ? null : ` · ${age}`}
         </span>
       )}

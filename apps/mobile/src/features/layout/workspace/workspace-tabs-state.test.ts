@@ -60,6 +60,7 @@ describe("Duo list clearance", () => {
 describe("workspace root navigation", () => {
   it("pairs Settings, chats and pull requests with a detail column, and keeps Usage one page", () => {
     expect(workspaceUsesColumns("usage")).toBe(false);
+    expect(workspaceUsesColumns("workflows")).toBe(false);
     expect(workspaceUsesColumns("usage", true)).toBe(true);
     expect(workspaceUsesColumns("threads")).toBe(true);
     expect(workspaceUsesColumns("pullRequests")).toBe(true);
@@ -98,6 +99,7 @@ describe("workspace root navigation", () => {
       "threads",
       "apps",
       "pullRequests",
+      "issues",
       "usage",
     ]);
     expect(resolveWorkspaceTabOrder(["home", "usage", "issues", "threads"])).toEqual(
@@ -166,6 +168,21 @@ describe("workspace root navigation", () => {
     expect(state.tabs.threads.query).toBe("diff");
   });
 
+  it("applying an empty-query view resets the position that search cancellation restores", () => {
+    let state = initialWorkspaceTabsState();
+    state = workspaceTabsReducer(state, { type: "scroll", tab: "pullRequests", offset: 640 });
+    state = workspaceTabsReducer(state, { type: "search", tab: "pullRequests" });
+    state = workspaceTabsReducer(state, { type: "query", tab: "pullRequests", query: "old query" });
+    state = workspaceTabsReducer(state, { type: "scroll", tab: "pullRequests", offset: 80 });
+    state = workspaceTabsReducer(state, { type: "cancel", tab: "pullRequests", scrollToTop: true });
+    expect(state.tabs.pullRequests).toEqual({
+      query: "",
+      searchMode: "resting",
+      scrollOffset: 0,
+      searchEntryOffset: 0,
+    });
+  });
+
   it("a late native blur cannot reopen a cancelled search", () => {
     let state = workspaceTabsReducer(initialWorkspaceTabsState(), { type: "search" });
     state = workspaceTabsReducer(state, { type: "cancel" });
@@ -202,13 +219,15 @@ describe("workspace root navigation", () => {
     expect(state.tabs.pullRequests.query).toBe("");
   });
 
-  it("orders the tabs Threads, Apps, Pulls and rejects the native compose key", () => {
-    expect(WORKSPACE_TABS).toEqual(["threads", "apps", "pullRequests", "usage"]);
+  it("orders the tabs Threads, Apps, Pulls, Issues and rejects the native compose key", () => {
+    // Workflows is built but stays out of the tab bar.
+    expect(WORKSPACE_TABS).toEqual(["threads", "apps", "pullRequests", "issues", "usage"]);
     expect(Object.keys(initialWorkspaceTabsState().tabs).sort()).toEqual(
-      [...WORKSPACE_TABS, "settings"].sort(),
+      [...WORKSPACE_TABS, "workflows", "settings"].sort(),
     );
     expect(WORKSPACE_TABS.every(isWorkspaceTab)).toBe(true);
     expect(isWorkspaceTab("compose")).toBe(false);
+    expect(isWorkspaceTab("workflows")).toBe(false);
   });
 
   it("keeps an empty search closed after iOS closes it with only a blur", () => {
@@ -314,7 +333,8 @@ vi.mock("../../pull-requests/PullRequestFilterMenuContext", () => ({
 vi.mock("../../pull-requests/PullRequestsScreen", () => ({ PullRequestsScreen: () => null }));
 vi.mock("../../apps/AppsScreen", () => ({ AppsScreen: () => null }));
 vi.mock("../../apps/AppsToolbar.android", () => ({ AppsToolbar: () => null }));
-vi.mock("./PullRequestToolbar.android", () => ({ PullRequestToolbar: () => null }));
+vi.mock("../../issues/IssuesScreen", () => ({ IssuesScreen: () => null }));
+vi.mock("./ListSearchToolbar.android", () => ({ ListSearchToolbar: () => null }));
 vi.mock("./AndroidWorkspaceNavigation", () => ({
   AndroidWorkspaceNavigation: () => null,
   FloatingWorkspaceTabs: () => null,

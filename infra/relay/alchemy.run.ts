@@ -81,7 +81,7 @@ export default Alchemy.Stack(
       clientTracingUrl: observability.traces.otelTracesEndpoint,
       clientTracingDataset: observability.traces.name,
       clientTracingToken: observability.clientIngestToken.token,
-      // Only with MOBILE_TELEMETRY_ENABLED; see docs/operations/relay-observability.md.
+      // Only with MOBILE_TELEMETRY_ENABLED; see docs/operations/05_relay-observability.md.
       ...(mobileTelemetry === undefined || mobileSourceMapsUploadCredentials === undefined
         ? {}
         : {

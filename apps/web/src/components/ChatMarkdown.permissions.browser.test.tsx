@@ -122,12 +122,14 @@ vi.mock(import("../localApi"), async (original) => ({
       shell: { openExternal: state.openExternal },
     }) as never,
 }));
+vi.mock(import("../env"), async (original) => ({ ...(await original()), isElectron: true }));
 vi.mock(import("@lecturn/client-runtime/change-request-links"), async (original) => ({
   ...(await original()),
   resolvePullRequestPreviewTarget: () => null,
   findProjectForChangeRequest: ((projects: readonly { id: ProjectId }[]) => projects[0]) as never,
 }));
 
+import { RightPanelAllowedContext } from "../lib/rightPanelAllowed";
 import ChatMarkdown from "./ChatMarkdown";
 import { MarkdownFileLink } from "./chat/MarkdownFileLink";
 
@@ -348,6 +350,41 @@ it("keeps a Mac app's link plain in an embed, which may not open it or read its 
   expect(state.assetUrl).not.toHaveBeenCalled();
 });
 
+it("offers an embed no editor, file manager or pull request link action", async () => {
+  using _setup = setup();
+  state.embedded = true;
+  {
+    await using screen = await renderMarkdown("[Readme](docs/readme.md)");
+    await screen.openContextMenu();
+    expect(offeredActions()).toEqual(["copy-relative", "copy-full"]);
+  }
+  await using screen = await renderMarkdown(`[Fix](${linkedPullRequest.url})`);
+  await screen.openContextMenu();
+  expect(offeredActions()).not.toContain("link-to-thread");
+  state.embedded = false;
+  await using own = await renderMarkdown(`[Fix](${linkedPullRequest.url})`);
+  await own.openContextMenu();
+  expect(offeredActions()).toContain("link-to-thread");
+});
+
+it("opens no file panel where none is drawn, and offers the file's menu instead", async () => {
+  using _setup = setup();
+  state.allowed = false;
+  const markdown = (
+    <ChatMarkdown cwd="/work" threadRef={threadRef} text="[Readme](docs/readme.md)" />
+  );
+  await using screen = await render(
+    <RightPanelAllowedContext value={false}>{markdown}</RightPanelAllowedContext>,
+  );
+  await act(async () =>
+    screen.container
+      .querySelector("button, a")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })),
+  );
+  expect(state.openFile).not.toHaveBeenCalled();
+  expect(offeredActions()).toEqual(["copy-relative", "copy-full"]);
+});
+
 it("preserves keyboard activation of a file-options button", async () => {
   using _setup = setup();
   await using screen = await render(
@@ -362,6 +399,7 @@ it("preserves keyboard activation of a file-options button", async () => {
       copyMarkdown="[Readme](readme.md)"
       theme="dark"
       onOpenInPanel={vi.fn()}
+      resolveDragPath={async () => "/work/readme.md"}
       resolveCopyPaths={async () => ({ relativePath: "readme.md", fullPath: "/work/readme.md" })}
       openInEditorMenuLabel="Open in editor"
     />,
@@ -375,4 +413,20 @@ it("preserves keyboard activation of a file-options button", async () => {
   }
   await userEvent.click(button);
   await vi.waitFor(() => expect(state.choose.mock.lastCall?.[2]).toBe("mouse"));
+});
+
+it("opens an editor link over the desktop bridge on a click and on a middle-click", async () => {
+  using _setup = setup();
+  const href = "vscode://file/work/docs/readme.md:3";
+  await using screen = await renderMarkdown(`[Open in editor](${href})`);
+  for (const [type, button] of [
+    ["click", 0],
+    ["auxclick", 1],
+  ] as const) {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, button });
+    await act(async () => screen.anchor().dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
+    expect(state.openExternal).toHaveBeenLastCalledWith(href);
+  }
+  expect(state.openExternal).toHaveBeenCalledTimes(2);
 });

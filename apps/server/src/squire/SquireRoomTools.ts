@@ -14,6 +14,7 @@ import {
   TrimmedNonEmptyString,
   isUnknownUnionMember,
 } from "@lecturn/contracts";
+import { cutText } from "@lecturn/shared/String";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -719,7 +720,7 @@ const make = Effect.gen(function* () {
         ctx,
         null,
         Effect.succeed({
-          result: kit.ok(`${text.slice(0, ROOM_READ_MAX_CHARS)}${note}`, {
+          result: kit.ok(`${cutText(text, ROOM_READ_MAX_CHARS)}${note}`, {
             roomId,
             posts: lines.length,
             ...(more ? { before: oldest } : {}),

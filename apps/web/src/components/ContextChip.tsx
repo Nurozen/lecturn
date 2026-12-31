@@ -8,7 +8,7 @@ import { cn } from "~/lib/utils";
 // The Lecturn look is the bordered pill. Beta "New design" (data-redesign) gets the inline
 // chip without a pill through the redesign: classes, colored from the theme's chip palette.
 const contextChipVariants = cva(
-  "inline-flex h-[1.41em] max-w-full items-center gap-[0.33em] rounded-[0.5em] border px-[0.5em] align-middle font-medium [:root:not([data-redesign])_&]:text-[0.86em] leading-none [&_svg]:block [&_svg]:size-[1.17em] [&_svg]:shrink-0 [&_svg]:self-center [button&,a&,[data-popup-open]&]:cursor-pointer [button&,a&]:transition-colors [button&,a&]:motion-reduce:transition-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-foreground disabled:cursor-default redesign:h-auto redesign:gap-[0.2em] redesign:rounded-sm redesign:border-0 redesign:bg-transparent! redesign:px-0 redesign:align-baseline redesign:leading-[normal] redesign:text-(--context-chip-ink) redesign:[--context-chip-ink:var(--context-chip-accent)] redesign:[--document-icon-stroke:var(--context-chip-ink)] redesign:[&_svg]:size-[1em] redesign:focus-visible:outline-current",
+  "inline-flex h-[1.41em] max-w-full items-center gap-[0.33em] rounded-[0.5em] border px-[0.5em] align-middle font-medium [:root:not([data-redesign])_&]:text-[0.86em] leading-none [&_svg]:block [&_svg]:size-[1.17em] [&_svg]:shrink-0 [&_svg]:self-center [button&,a&,[data-popup-open]&]:cursor-pointer [button&,a&]:transition-colors [button&,a&]:motion-reduce:transition-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-foreground disabled:cursor-default redesign:h-auto redesign:gap-[0.2em] redesign:rounded-sm redesign:border-0 redesign:bg-transparent! redesign:px-0 redesign:align-baseline redesign:leading-[normal] redesign:text-(--context-chip-ink) redesign:[--context-chip-ink:var(--context-chip-message-ink,var(--context-chip-accent))] redesign:[--document-icon-stroke:var(--context-chip-ink)] redesign:[&_svg]:size-[1em] redesign:focus-visible:outline-current",
   {
     defaultVariants: { kind: "neutral" },
     variants: {
@@ -50,8 +50,9 @@ const contextChipVariants = cva(
           "[--context-chip-accent:oklch(0.62_0.11_145)] redesign:[--context-chip-accent:var(--context-chip-environment)]",
         citation:
           "[--context-chip-accent:oklch(0.62_0.16_259)] redesign:[--context-chip-accent:var(--context-chip-citation)]",
+        // PDF red reads as the invalid state, so only the icon carries it.
         "doc-pdf":
-          "[--context-chip-accent:light-dark(#d52c36,#ff6762)] redesign:[--context-chip-accent:var(--context-chip-doc-pdf)]",
+          "[--context-chip-accent:light-dark(#d52c36,#ff6762)] redesign:[--context-chip-accent:var(--context-chip-doc-pdf)] redesign:[--context-chip-ink:var(--context-chip-message-ink,currentColor)] redesign:[--document-icon-stroke:var(--context-chip-message-ink,var(--context-chip-accent))]",
         "doc-word":
           "[--context-chip-accent:light-dark(#1a85d4,#69b1ff)] redesign:[--context-chip-accent:var(--context-chip-doc-word)]",
         "doc-spreadsheet":
@@ -71,7 +72,7 @@ const contextChipVariants = cva(
         unresolved:
           "border-dashed redesign:data-[state=unresolved]:[--context-chip-accent:currentColor]",
         invalid:
-          "redesign:data-[state=invalid]:[--context-chip-accent:var(--context-chip-invalid,var(--destructive-foreground))]",
+          "redesign:data-[state=invalid]:[--context-chip-accent:var(--context-chip-invalid,var(--destructive-foreground))] redesign:data-[state=invalid]:[--context-chip-ink:var(--context-chip-message-ink,var(--context-chip-accent))]",
       },
     },
     compoundVariants: [

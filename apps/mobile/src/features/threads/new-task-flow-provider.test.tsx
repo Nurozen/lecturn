@@ -14,7 +14,7 @@ import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-import { act, useLayoutEffect } from "react";
+import { act, useEffect, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 import type { ComposerDraft } from "../../state/use-composer-drafts";
@@ -56,6 +56,7 @@ vi.mock("../../state/entities", () => ({
 vi.mock("../../state/vcs", () => ({
   vcsEnvironment: { status: mocks.status, listRefs: mocks.refs },
 }));
+vi.mock("../../state/filesystem", () => ({ filesystemEnvironment: {} }));
 vi.mock("../../state/projects", () => ({
   projectEnvironment: { readFile: mocks.readFile, openScratch: {} },
 }));
@@ -216,11 +217,15 @@ function setup() {
   mocks.writeSettings.mockImplementation(write);
   mocks.writeText.mockImplementation((key, text) => write(key, { text }));
   let current: ReturnType<typeof useNewTaskFlow>;
-  function Probe() {
+  function Probe(props: { readonly pickOnMount?: EnvironmentProject }) {
     const value = useNewTaskFlow();
     useLayoutEffect(() => {
       current = value;
     });
+    // Mirrors the draft screen applying its route project on mount, before the provider's effects run.
+    useEffect(() => {
+      if (props.pickOnMount) value.setProject(props.pickOnMount);
+    }, []);
     return null;
   }
   const root = createRoot(document.createElement("div"));
@@ -248,16 +253,20 @@ function setup() {
     get current() {
       return current;
     },
-    async render(active: boolean) {
+    async render(active: boolean, pickOnMount?: EnvironmentProject, appliesProject = true) {
       await act(async () =>
         root.render(
           <RegistryContext.Provider value={registry}>
             <NewTaskFlowProvider active={active} flowKey="test-flow">
-              <Probe />
+              <Probe pickOnMount={pickOnMount} />
             </NewTaskFlowProvider>
           </RegistryContext.Provider>,
         ),
       );
+      // The draft screen applies a project whenever it shows without a draft.
+      if (active && appliesProject && current.draftKey === null) {
+        await act(async () => current.setProject(projects[0]!));
+      }
     },
     async emit(cwd: string, branch: string, isRepo = true) {
       await act(async () => emitters.get(cwd)!(branch, isRepo));
@@ -273,6 +282,24 @@ function setup() {
   };
 }
 
+it("keeps the draft on a project the screen picks as it mounts", async () => {
+  using screen = setup();
+  await screen.render(true, screen.projects[2]);
+  expect(screen.current.selectedProject).toEqual(screen.projects[2]);
+  expect(screen.snapshot(screen.current.draftKey).project).toEqual({
+    environmentId: "two",
+    projectId: "b",
+  });
+});
+
+it("leaves the inferred first project without a draft until a project is bound", async () => {
+  using screen = setup();
+  await screen.render(true, undefined, false);
+  expect(screen.current.selectedProject).toEqual(screen.projects[0]);
+  expect(screen.current.draftKey).toBeNull();
+  expect(mocks.createDraft).not.toHaveBeenCalled();
+});
+
 it("owns a status stream only while the draft is active, retaining draft choices on reopen", async () => {
   using screen = setup();
   await screen.render(false);
@@ -282,9 +309,6 @@ it("owns a status stream only while the draft is active, retaining draft choices
 
   await screen.render(true);
   expect(screen.events).toEqual(["start:/a"]);
-  // Lecturn: the inferred first project stays draft-free until a project is bound.
-  expect(screen.current.draftKey).toBeNull();
-  await act(async () => screen.current.setProject(screen.projects[0]!));
   const draftKey = screen.current.draftKey!;
   act(() => screen.current.setPrompt("keep this draft"));
 

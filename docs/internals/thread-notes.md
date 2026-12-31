@@ -15,3 +15,6 @@ Persistent highlights have a shared viewport observer to detect both source muta
 Highlight hit testing skips interactive controls and non-collapsed text selections, prefers native highlight hit testing, then uses caret fallbacks. Shorter overlapping anchors win. A highlight opens Notes; a note navigates with existing citation paging and folding support. User-message bodies expand before navigation completes.
 
 Native mobile note UI is deferred. The contracts and query atoms are platform-neutral. Local SQLite migration 054 is automatic; no relay schema or service changes are needed.
+
+User and assistant message bodies share the source wrappers and navigation, but Cite and provider quote
+expansion remain assistant-only.

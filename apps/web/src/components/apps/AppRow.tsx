@@ -1,3 +1,4 @@
+import { T, useGT, Var } from "gt-react";
 import { scopeProjectRef } from "@lecturn/client-runtime/environment";
 import type { ScopedProjectRef } from "@lecturn/contracts";
 import { ChevronDownIcon, ExternalLinkIcon, PlusIcon } from "lucide-react";
@@ -102,8 +103,10 @@ export function AppWorkingBadge({
   if (badge === null) return null;
   return (
     <Badge variant={badge.variant} size="sm" data-testid={testId}>
-      {badge.count}
-      <span className="sr-only"> working</span>
+      <T>
+        <Var>{badge.count}</Var>
+        <span className="sr-only"> working</span>
+      </T>
     </Badge>
   );
 }
@@ -125,6 +128,7 @@ export function AppRow({
   readonly onSelect: () => void;
   readonly onNewThread: (projectRef: ScopedProjectRef) => void;
 }) {
+  const gt = useGT();
   const presentation = useAppPresentation(app);
   const target = appTargetWorkspace(app);
   const canOpenApp = useCanOpenApp(target?.project.environmentId ?? null);
@@ -140,7 +144,11 @@ export function AppRow({
         data-lecturn-hover
         data-testid="sidebar-app-expand"
         className="rounded p-1 text-muted-foreground hover:bg-sidebar-row-hover"
-        aria-label={`${collapsed ? "Expand" : "Collapse"} ${presentation.name}`}
+        aria-label={
+          collapsed
+            ? gt("Expand {app}", { app: presentation.name })
+            : gt("Collapse {app}", { app: presentation.name })
+        }
         aria-expanded={!collapsed}
         onClick={onToggle}
       >
@@ -157,7 +165,7 @@ export function AppRow({
             <button
               type="button"
               data-lecturn-hover
-              aria-label={`Show only ${presentation.name}`}
+              aria-label={gt("Show only {name}", { name: presentation.name })}
               className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 text-left text-xs font-medium text-sidebar-foreground"
               onClick={onSelect}
             />
@@ -178,7 +186,7 @@ export function AppRow({
       >
         {target ? (
           <AppRowAction
-            label={`New thread in ${target.project.title}`}
+            label={gt("New thread in {project}", { project: target.project.title })}
             testId="sidebar-app-new-thread"
             onClick={() =>
               onNewThread(scopeProjectRef(target.project.environmentId, target.project.id))
@@ -189,7 +197,7 @@ export function AppRow({
         ) : null}
         {openUrl ? (
           <AppRowAction
-            label={`Open in ${presentation.name}`}
+            label={gt("Open in {app}", { app: presentation.name })}
             testId="sidebar-app-open"
             onClick={() => openAppUrl(openUrl, presentation.openUrlTemplate)}
           >

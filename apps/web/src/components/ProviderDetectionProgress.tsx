@@ -1,3 +1,4 @@
+import { T, useGT, useMessages } from "gt-react";
 import type { EnvironmentId, ServerProvider } from "@lecturn/contracts";
 import { Link } from "@tanstack/react-router";
 import { CheckCircle2Icon, RotateCwIcon, XIcon } from "lucide-react";
@@ -22,6 +23,8 @@ export function ProviderDetectionRecovery({
   provider: ServerProvider;
   details?: string;
 }) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
   const refresh = useAtomCommand(serverEnvironment.refreshProviders, { reportFailure: false });
   const pending = useRef(false);
   const [retrying, setRetrying] = useState(false);
@@ -58,7 +61,7 @@ export function ProviderDetectionRecovery({
           variant="ghost"
           size="icon"
           onClick={() => void retry()}
-          aria-label="Retry provider detection"
+          aria-label={gt("Retry provider detection")}
           className="relative size-10 shrink-0"
         >
           <GoldThreadSpinner variant="idle" className="size-10" />
@@ -67,37 +70,43 @@ export function ProviderDetectionRecovery({
       )}
       <div className="min-w-0 flex-1 space-y-1 text-sm">
         <p className="font-medium">
-          {retrying && !ready ? "Retrying provider detection…" : providerDetectionLabel(provider)}
+          {retrying && !ready
+            ? gt("Retrying provider detection…")
+            : providerDetectionLabel(provider, resolveMessage)}
         </p>
         {ready ? (
           <p className="text-muted-foreground">
-            The earlier attempt failed. Try sending your message again.
+            <T>The earlier attempt failed. Try sending your message again.</T>
           </p>
         ) : !detecting ? (
           <>
-            <p className="text-muted-foreground">{providerDetectionHint(provider)}</p>
+            <p className="text-muted-foreground">
+              {providerDetectionHint(provider, resolveMessage)}
+            </p>
             <div className="flex gap-3">
               <Button variant="link" size="xs-flush" onClick={() => void retry()}>
-                Retry
+                <T>Retry</T>
               </Button>
               <Link
                 className="self-center text-primary underline underline-offset-4"
                 to="/settings/providers"
                 search={{ environmentId, instanceId: provider.instanceId }}
               >
-                Provider settings
+                <T>Provider settings</T>
               </Link>
             </div>
           </>
         ) : null}
         {retryError && !ready ? (
           <p className="text-warning">
-            Detection could not be retried. Check the environment connection, then try again.
+            <T>Detection could not be retried. Check the environment connection, then try again.</T>
           </p>
         ) : null}
         {details ? (
           <details className="text-muted-foreground">
-            <summary className="cursor-pointer">Show details</summary>
+            <summary className="cursor-pointer">
+              <T>Show details</T>
+            </summary>
             <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all text-xs">
               {details}
             </pre>
@@ -110,6 +119,7 @@ export function ProviderDetectionRecovery({
 
 /** Lives above routes so settings and navigation remain available during discovery. */
 export function ProviderDetectionProgress() {
+  const gt = useGT();
   const { environments } = useEnvironments();
   const providersByEnvironment = useEnvironmentProviders();
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
@@ -151,7 +161,7 @@ export function ProviderDetectionProgress() {
   if (visibleRows.length === 0) return null;
   return (
     <aside
-      aria-label="Provider detection"
+      aria-label={gt("Provider detection")}
       className="pointer-events-none fixed top-[calc(env(safe-area-inset-top)+0.5rem)] right-4 z-40 flex max-h-[min(35dvh,28rem)] w-96 max-w-[calc(100vw-2rem)] flex-col gap-2 overflow-y-auto sm:top-auto sm:bottom-4 sm:max-h-[min(50vh,28rem)]"
     >
       {visibleRows.map(({ environment, provider, key }) => (
@@ -162,7 +172,7 @@ export function ProviderDetectionProgress() {
           <Button
             variant="ghost"
             size="icon"
-            aria-label="Dismiss provider notification"
+            aria-label={gt("Dismiss provider notification")}
             className="absolute top-1 right-1 size-9"
             onClick={() => setDismissed((previous) => new Set([...previous, key]))}
           >

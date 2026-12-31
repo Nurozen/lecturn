@@ -3,6 +3,9 @@ import type {
   SagaWorkbenchStage,
   SagaWorkbenchWorkflow,
 } from "@lecturn/contracts";
+import { msg } from "gt-i18n";
+import type { MFunctionType } from "gt-i18n/types";
+
 import { scopeProjectRef } from "../environment/scoped.ts";
 import type { EnvironmentProject } from "./models.ts";
 import {
@@ -12,8 +15,17 @@ import {
 } from "./projectGrouping.ts";
 
 export const SAGA_WORKBENCH_STAGES = ["spec", "plan", "build", "review", "accept"] as const;
-export const sagaWorkbenchStageLabel = (stage: SagaWorkbenchStage): string =>
-  stage.charAt(0).toUpperCase() + stage.slice(1);
+const STAGE_LABELS: Readonly<Record<SagaWorkbenchStage, string>> = {
+  spec: msg("Spec", { $context: "saga stage" }),
+  plan: msg("Plan", { $context: "saga stage" }),
+  build: msg("Build", { $context: "saga stage" }),
+  review: msg("Review", { $context: "saga stage" }),
+  accept: msg("Accept", { $context: "saga stage" }),
+};
+export const sagaWorkbenchStageLabel = (
+  stage: SagaWorkbenchStage,
+  resolve: MFunctionType,
+): string => resolve(STAGE_LABELS[stage]);
 
 /** Navigation may split physical spaces; this never changes logical settings groups. */
 export function buildPhysicalSagaProjectGroups<T extends EnvironmentProject>(
@@ -119,17 +131,36 @@ export function countSagaWorkbenchStages(snapshot: SagaWorkbenchSnapshot) {
   return counts;
 }
 
-export function sagaWorkbenchSummaryFallback(workflow: SagaWorkbenchWorkflow | null): string {
-  if (!workflow) return "Workspace is unavailable. Its current progress cannot be verified.";
+export function sagaWorkbenchSummaryFallback(
+  workflow: SagaWorkbenchWorkflow | null,
+  resolve: MFunctionType,
+): string {
+  if (!workflow)
+    return resolve(msg("Workspace is unavailable. Its current progress cannot be verified."));
   if (workflow.evidenceState === "stale")
-    return "Local evidence has changed since acceptance. Review the current revisions before accepting again.";
+    return resolve(
+      msg(
+        "Local evidence has changed since acceptance. Review the current revisions before accepting again.",
+      ),
+    );
   if (workflow.completedAt)
-    return "Completion was verified. Refresh evidence to check for subsequent changes.";
+    return resolve(
+      msg("Completion was verified. Refresh evidence to check for subsequent changes."),
+    );
   if (workflow.stage === "accept")
     return workflow.accepted
-      ? "Acceptance recorded. Required CI and merge evidence must still be verified before completion."
-      : "Awaiting acceptance, required CI, and merge verification.";
-  return `${sagaWorkbenchStageLabel(workflow.stage)} stage. No generated summary yet.`;
+      ? resolve(
+          msg(
+            "Acceptance recorded. Required CI and merge evidence must still be verified before completion.",
+          ),
+        )
+      : resolve(msg("Awaiting acceptance, required CI, and merge verification."));
+  return resolve(
+    msg(
+      "{stage, select, spec {Spec stage.} plan {Plan stage.} build {Build stage.} other {Review stage.}} No generated summary yet.",
+      { stage: workflow.stage },
+    ),
+  );
 }
 
 /** Retain newer durable rows if a delayed response arrives after a local mutation. */

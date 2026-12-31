@@ -90,6 +90,5 @@ export const ceilingRefusesApprovals = (ceiling: AppRuntimeCeiling) =>
  * `RuntimeMode`, so Read-only stays in the registry, where `decide` reads it;
  * mapping it to the lowest mode would turn its refusals into prompts.
  */
-export const credentialRuntimeModeCeiling = (
-  ceiling: AppRuntimeCeiling,
-): RuntimeMode | undefined => (ceiling === null || ceiling === "read-only" ? undefined : ceiling);
+export const credentialRuntimeModeCeiling = (ceiling: AppRuntimeCeiling): RuntimeMode | undefined =>
+  ceiling === null || ceiling === "read-only" ? undefined : ceiling;

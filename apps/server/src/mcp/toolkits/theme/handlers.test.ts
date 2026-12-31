@@ -245,6 +245,7 @@ it.effect.each<
               read: () =>
                 Effect.succeed({
                   current: "agent-look",
+                  themesDir: "/themes",
                   themes: [{ ...AGENT_THEME, id: "agent-look" }],
                   theme: { ...AGENT_THEME, id: "agent-look" },
                 } as never),

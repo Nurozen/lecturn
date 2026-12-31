@@ -4,7 +4,9 @@ import {
   type EnvironmentCloudLinkStateResult,
   type EnvironmentId,
 } from "@lecturn/contracts";
+import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
 import * as Cause from "effect/Cause";
+import { useGT, useMessages } from "gt-react";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -76,6 +78,8 @@ export function readCachedCloudLinkState(target: CloudLinkTarget) {
 }
 
 export function useCloudLinkState(environmentId: EnvironmentId | null) {
+  const gt = useGT();
+  const resolve = useMessages();
   const canReadRelay = useEnvironmentScope(environmentId, AuthRelayReadScope);
   const target: CloudLinkTarget | null = environmentId === null ? null : { environmentId };
   // Builds without Lecturn Connect have no link to read; skip the request.
@@ -90,7 +94,9 @@ export function useCloudLinkState(environmentId: EnvironmentId | null) {
   let error: string | null = null;
   if (result._tag === "Failure") {
     const cause = Cause.squash(result.cause);
-    error = cause instanceof Error ? cause.message : "Could not read Lecturn Connect link state.";
+    error =
+      (cause instanceof Error ? thrownErrorMessage(cause, resolve) : null) ??
+      gt("Could not read Lecturn Connect link state.");
   }
 
   return {

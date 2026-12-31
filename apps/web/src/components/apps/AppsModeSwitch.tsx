@@ -1,3 +1,5 @@
+import { msg, useGT, useMessages } from "gt-react";
+
 import { useRouter } from "@tanstack/react-router";
 
 import { useThreadSelectionStore } from "../../threadSelectionStore";
@@ -7,8 +9,8 @@ import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { AppsScopePicker } from "./AppsScopePicker";
 
 const MODES = [
-  { value: "projects", label: "Projects" },
-  { value: "apps", label: "Apps" },
+  { value: "projects", label: msg("Projects") },
+  { value: "apps", label: msg("Apps") },
 ] as const satisfies ReadonlyArray<{ value: SidebarMode; label: string }>;
 
 /**
@@ -16,6 +18,8 @@ const MODES = [
  * row, which takes the place the host's own scope row has in Projects mode.
  */
 export function AppsModeSwitch() {
+  const gt = useGT();
+  const resolveMessage = useMessages();
   const router = useRouter();
   const mode = useUiStateStore((state) => state.sidebarMode);
   const setMode = useUiStateStore((state) => state.setSidebarMode);
@@ -24,7 +28,7 @@ export function AppsModeSwitch() {
     <>
       <div className="px-px" data-testid="sidebar-mode-control">
         <ToggleGroup
-          aria-label="Sidebar mode"
+          aria-label={gt("Sidebar mode")}
           value={[mode]}
           className="w-full"
           onValueChange={(next) => {
@@ -43,7 +47,7 @@ export function AppsModeSwitch() {
               data-selected={candidate.value === mode}
               className="flex-1"
             >
-              {candidate.label}
+              {resolveMessage(candidate.label)}
             </ToggleGroupItem>
           ))}
         </ToggleGroup>

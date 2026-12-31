@@ -1,3 +1,5 @@
+import { msg } from "gt-react";
+import { m } from "~/i18n/messages";
 import {
   DecisionFundingApprovalInfo,
   DecisionFundingApprovalRequest,
@@ -12,11 +14,11 @@ const decodeInfo = Schema.decodeUnknownSync(DecisionFundingApprovalInfo);
 const decodeApproval = Schema.decodeUnknownSync(DecisionFundingApprovalResult);
 
 const messageForStatus = (status: number) => {
-  if (status === 401) return "Sign in again to approve this request.";
-  if (status === 403) return "This account cannot approve this Decisions request.";
-  if (status === 409) return "This request has changed. Start a new request in Lecturn.";
-  if (status === 410) return "This request expired. Start a new request in Lecturn.";
-  return "Decisions approval is unavailable. Try again shortly.";
+  if (status === 401) return m(msg("Sign in again to approve this request."));
+  if (status === 403) return m(msg("This account cannot approve this Decisions request."));
+  if (status === 409) return m(msg("This request has changed. Start a new request in Lecturn."));
+  if (status === 410) return m(msg("This request expired. Start a new request in Lecturn."));
+  return m(msg("Decisions approval is unavailable. Try again shortly."));
 };
 
 export function createDecisionFundingApprovalClient(options: {
@@ -32,10 +34,10 @@ export function createDecisionFundingApprovalClient(options: {
   ) => {
     signal?.throwIfAborted();
     const token = await options.token(accountId).catch(() => {
-      throw new Error("Sign in again to approve this request.");
+      throw new Error(m(msg("Sign in again to approve this request.")));
     });
     signal?.throwIfAborted();
-    if (!token) throw new Error("Sign in again to approve this request.");
+    if (!token) throw new Error(m(msg("Sign in again to approve this request.")));
     const url = new URL(
       approve ? "/v1/decisions/funding/approve" : "/v1/decisions/funding/approval",
       options.relayUrl,
@@ -61,11 +63,11 @@ export function createDecisionFundingApprovalClient(options: {
         ...(signal ? { signal } : {}),
       })
       .catch(() => {
-        throw new Error("Decisions approval is unavailable. Try again shortly.");
+        throw new Error(m(msg("Decisions approval is unavailable. Try again shortly.")));
       });
     if (!response.ok) throw new Error(messageForStatus(response.status));
     return response.json().catch(() => {
-      throw new Error("Decisions returned an invalid approval response.");
+      throw new Error(m(msg("Decisions returned an invalid approval response.")));
     });
   };
   return {
@@ -74,7 +76,7 @@ export function createDecisionFundingApprovalClient(options: {
       try {
         return decodeInfo(payload);
       } catch {
-        throw new Error("Decisions returned an invalid approval response.");
+        throw new Error(m(msg("Decisions returned an invalid approval response.")));
       }
     },
     approve: async (accountId: string, challengeId: string, signal?: AbortSignal) => {
@@ -82,7 +84,7 @@ export function createDecisionFundingApprovalClient(options: {
       try {
         return decodeApproval(payload);
       } catch {
-        throw new Error("Decisions returned an invalid approval response.");
+        throw new Error(m(msg("Decisions returned an invalid approval response.")));
       }
     },
   };
@@ -90,7 +92,7 @@ export function createDecisionFundingApprovalClient(options: {
 
 export const decisionFundingApprovalClient = () => {
   const relayUrl = resolveCloudPublicConfig().relayUrl;
-  if (!relayUrl) throw new Error("Decisions approval is unavailable.");
+  if (!relayUrl) throw new Error(m(msg("Decisions approval is unavailable.")));
   return createDecisionFundingApprovalClient({
     relayUrl,
     token: readToken,

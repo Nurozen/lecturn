@@ -9,6 +9,7 @@ import {
   type ExternalSessionsListResult,
   type ProviderInstanceId,
 } from "@lecturn/contracts";
+import { cutText } from "@lecturn/shared/String";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -19,7 +20,7 @@ const EXTERNAL_SESSION_TEXT_MAX_LENGTH = 200;
 function capText(value: string): string {
   const trimmed = value.trim();
   return trimmed.length > EXTERNAL_SESSION_TEXT_MAX_LENGTH
-    ? `${trimmed.slice(0, EXTERNAL_SESSION_TEXT_MAX_LENGTH - 1).trimEnd()}…`
+    ? `${cutText(trimmed, EXTERNAL_SESSION_TEXT_MAX_LENGTH - 1).trimEnd()}…`
     : trimmed;
 }
 

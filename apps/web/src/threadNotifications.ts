@@ -9,7 +9,9 @@ import type {
   ThreadId,
 } from "@lecturn/contracts";
 import type { ClientSettings } from "@lecturn/contracts/settings";
+import { msg } from "gt-react";
 
+import { m } from "./i18n/messages";
 import completionUrl from "./assets/notification-completion.mp3";
 import inputUrl from "./assets/notification-input.mp3";
 import { useThreadSelectionStore } from "./threadSelectionStore";
@@ -17,10 +19,10 @@ import { useUiStateStore } from "./uiStateStore";
 
 type NotificationMode = ClientSettings["notificationMode"];
 export const NOTIFICATION_MODE_LABELS = {
-  off: "Off",
-  notifications: "Notifications only",
-  sound: "Sound only",
-  "notifications-and-sound": "Notifications with sound",
+  off: msg("Off", { $context: "notification setting, no notifications or sound" }),
+  notifications: msg("Notifications only"),
+  sound: msg("Sound only"),
+  "notifications-and-sound": msg("Notifications with sound"),
 } satisfies Record<NotificationMode, string>;
 
 export function hasNotificationSound(mode: NotificationMode) {
@@ -215,10 +217,13 @@ export function squireNotificationIntents(
     const count = entry.openDecisionCount;
     const body =
       count === 0
-        ? "New update"
-        : count === 1
-          ? "1 item waits on you"
-          : `${count} items wait on you`;
+        ? m(msg("New update"))
+        : m(
+            msg(
+              "{count, plural, one {{count} item waits on you} other {{count} items wait on you}}",
+              { count },
+            ),
+          );
     for (const sequence of pushed) {
       if (sequence > last) {
         intents.push({ squireId: entry.squire.id, sequence, title: entry.squire.name, body });

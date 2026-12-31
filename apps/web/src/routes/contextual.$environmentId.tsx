@@ -1,3 +1,4 @@
+import { T } from "gt-react";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { EnvironmentId } from "@lecturn/contracts";
 import { ContextualHostSettings } from "../components/contextual/ContextualHostSettings";
@@ -23,7 +24,9 @@ function ContextualSettingsPage() {
       <AccountSurface environmentId={environmentId} className="flex min-h-0 flex-1 flex-col">
         <WorkspacePageHeader electron={isElectron}>
           <SidebarTrigger />
-          <h1 className="truncate text-sm font-medium">Contextual sources</h1>
+          <h1 className="truncate text-sm font-medium">
+            <T>Contextual sources</T>
+          </h1>
         </WorkspacePageHeader>
         <div className="scrollbar-gutter-both overflow-auto p-4 sm:p-6">
           <div className="mx-auto max-w-3xl">

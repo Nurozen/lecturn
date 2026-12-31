@@ -1,3 +1,4 @@
+import { m } from "~/i18n/messages";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -148,7 +149,7 @@ describe("appStatusChip", () => {
     [{ state: "revoked", live: null }, "Revoked", "Revoked", "error"],
     [{ state: "pairing-requested", live: null }, "Pairing", "Pairing requested", "warning"],
   ] as const)("labels %o as %s", (app, label, description, variant) => {
-    expect(appStatusChip(app)).toEqual({ label, description, variant });
+    expect(appStatusChip(app, m)).toEqual({ label, description, variant });
   });
 });
 
@@ -215,7 +216,7 @@ describe("buildAppsSidebarApps", () => {
     });
 
     expect(apps[0]!.primary?.environmentId).toBe(SERVER);
-    expect(appStatusChip(apps[0]!.primary!.app).label).toBe("Running");
+    expect(appStatusChip(apps[0]!.primary!.app, m).label).toBe("Running");
   });
 
   it("lists an app with no workspaces yet, and app projects whose status is unreadable", () => {

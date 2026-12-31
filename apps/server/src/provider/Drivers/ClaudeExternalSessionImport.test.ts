@@ -241,6 +241,25 @@ describe("makeClaudeExternalSessionImporter", () => {
     }),
   );
 
+  it.effect("cuts a long first prompt between characters, never inside an emoji", () =>
+    Effect.gen(function* () {
+      const home = yield* makeHome;
+      for (let lead = 0; lead < 2; lead += 1) {
+        const imported = yield* makeClaudeExternalSessionImporter({
+          instanceId: INSTANCE,
+          configDir: home,
+          forkSession: async () => ({ sessionId: NodeCrypto.randomUUID() }),
+          getSessionInfo: async () => undefined,
+          getSessionMessages: async () => [
+            message("user", `${"a".repeat(lead)}${"👍".repeat(400)}`),
+          ],
+        })({ sessionId: NodeCrypto.randomUUID(), cwd: "/synthetic/thread" });
+        assert.isTrue(imported.title.endsWith("…"));
+        assert.isTrue(imported.title.isWellFormed());
+      }
+    }),
+  );
+
   it.effect("reports a session missing from the home as session-not-found", () =>
     Effect.gen(function* () {
       const home = yield* makeHome;

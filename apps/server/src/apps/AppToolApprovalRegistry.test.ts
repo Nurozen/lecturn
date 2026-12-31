@@ -44,6 +44,7 @@ import { LecturnOrchestrationHooks } from "../orchestration-v2/fork/LecturnOrche
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import { layerRuntimeNeeds } from "../orchestration-v2/ProviderTurnStartService.testkit.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
@@ -51,6 +52,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as AppRuntimeState from "./AppRuntimeState.ts";
 import * as AppsLayer from "./AppsLayer.ts";
@@ -98,6 +100,7 @@ const layerRuntime = Layer.mergeAll(RuntimeLayer.layer, RuntimeLayer.layerEventS
   Layer.provide(McpProviderSessions.layer),
   Layer.provide(SqlitePersistence.layerMemory),
   Layer.provide(Layer.mock(CheckpointStore.CheckpointStore)({})),
+  Layer.provide(layerRuntimeNeeds),
   Layer.provide(layerConfig),
   Layer.provide(ServerSettings.layerTest()),
   Layer.provide(layerProviderInstances),
@@ -131,6 +134,7 @@ const layerAppsDependencies = Layer.mergeAll(
   }),
   Layer.mock(ServerEnvironment.ServerEnvironmentIdentity)({}),
   ServerSettings.layerTest(),
+  Layer.mock(WorkspaceFolders.WorkspaceFolders)({}),
 ).pipe(
   Layer.provideMerge(Layer.merge(SqlitePersistence.layerMemory, layerConfig)),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),

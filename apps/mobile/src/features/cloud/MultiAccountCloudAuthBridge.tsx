@@ -1,3 +1,4 @@
+import { msg } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { Platform } from "react-native";
 import { environmentCatalog } from "../../connection/catalog";
@@ -14,6 +15,7 @@ import {
 import { squashAtomCommandFailure } from "@lecturn/client-runtime/state/runtime";
 import { useEffect, useRef, type ReactNode } from "react";
 import * as Effect from "effect/Effect";
+import { m } from "../../i18n/messages";
 import { runtime } from "../../lib/runtime";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -130,8 +132,12 @@ export function MultiAccountCloudAuthBridge({ children }: { readonly children: R
         for (const session of rejectedSessions) await session.remove();
         if (rejectedSessions.length > 0)
           Dialog.alert(
-            "Account could not be added",
-            "This account was not added. Up to five accounts are supported, and adding an account requires a compatible sign-in service, linked environments, and multi-account push support on iOS. Use Add account in Settings to check availability.",
+            m(msg("Account could not be added")),
+            m(
+              msg(
+                "This account was not added. Up to five accounts are supported, and adding an account requires a compatible sign-in service, linked environments, and multi-account push support on iOS. Use Add account in Settings to check availability.",
+              ),
+            ),
           );
         if (cancelled) return;
         const observed = clerk.client?.sessions ?? [];

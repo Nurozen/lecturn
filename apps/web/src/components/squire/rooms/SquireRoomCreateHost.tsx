@@ -3,6 +3,7 @@ import { isAtomCommandInterrupted } from "@lecturn/client-runtime/state/runtime"
 import { squireRoomTtlLabel } from "@lecturn/client-runtime/state/squire";
 import type { SquireId } from "@lecturn/contracts";
 import { useNavigate } from "@tanstack/react-router";
+import { T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
 
 import { randomUUID } from "../../../lib/utils";
@@ -61,6 +62,8 @@ export function SquireRoomCreateHost() {
 }
 
 function SquireRoomCreateForm(props: { readonly target: SquireRoomCreateTarget }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId } = props.target;
   const state = useSquireEnvironmentState(environmentId);
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
@@ -78,7 +81,7 @@ function SquireRoomCreateForm(props: { readonly target: SquireRoomCreateTarget }
   const squires = (state?.squires ?? []).filter((entry) => entry.squire.role === "squire");
   const lead = state?.squires.find((entry) => entry.squire.id === state.lead) ?? null;
   const ttl = ttlHours ?? defaultTtl;
-  const problem = squireRoomCreateProblem({ topic, memberCount: members.length });
+  const problem = squireRoomCreateProblem({ topic, memberCount: members.length }, m);
 
   const toggle = (squireId: SquireId, checked: boolean) => {
     setError(null);
@@ -107,7 +110,7 @@ function SquireRoomCreateForm(props: { readonly target: SquireRoomCreateTarget }
     setPending(false);
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) {
-        setError(commandFailureMessage(result, "The room could not be opened. Try again."));
+        setError(commandFailureMessage(result, gt("The room could not be opened. Try again."), m));
       }
       return;
     }
@@ -128,31 +131,40 @@ function SquireRoomCreateForm(props: { readonly target: SquireRoomCreateTarget }
         }}
       >
         <DialogHeader>
-          <DialogTitle>New room</DialogTitle>
+          <DialogTitle>
+            <T>New room</T>
+          </DialogTitle>
           <DialogDescription>
-            Squires talk it through here. Each post wakes only the members it is meant for.
+            <T>Squires talk it through here. Each post wakes only the members it is meant for.</T>
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="squire-room-topic">Topic</Label>
+            <Label htmlFor="squire-room-topic">
+              <T context="noun, field label">Topic</T>
+            </Label>
             <Input
               id="squire-room-topic"
               value={topic}
               maxLength={120}
-              placeholder="Release 4.2 blockers"
+              placeholder={gt("Release 4.2 blockers")}
               onChange={(event) => setTopic(event.target.value)}
             />
           </div>
           <fieldset className="flex flex-col gap-1">
             <legend className="mb-1.5 text-sm font-medium">
-              Squires{" "}
-              <span className="font-normal text-muted-foreground">
-                ({members.length} of 2 to {SQUIRE_ROOM_MAX_MEMBERS})
-              </span>
+              <T>
+                Squires{" "}
+                <span className="font-normal text-muted-foreground">
+                  (<Var name="count">{members.length}</Var> of 2 to{" "}
+                  <Var name="max">{SQUIRE_ROOM_MAX_MEMBERS}</Var>)
+                </span>
+              </T>
             </legend>
             {squires.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No Squires yet.</p>
+              <p className="text-sm text-muted-foreground">
+                <T>No Squires yet.</T>
+              </p>
             ) : (
               squires.map((entry) => {
                 const checked = members.includes(entry.squire.id);
@@ -176,7 +188,11 @@ function SquireRoomCreateForm(props: { readonly target: SquireRoomCreateTarget }
                       />
                     </span>
                     <span className="min-w-0 flex-1 truncate">{entry.squire.name}</span>
-                    {paused ? <span className="text-xs text-muted-foreground">paused</span> : null}
+                    {paused ? (
+                      <span className="text-xs text-muted-foreground">
+                        <T context="this Squire is paused">paused</T>
+                      </span>
+                    ) : null}
                   </label>
                 );
               })
@@ -184,25 +200,27 @@ function SquireRoomCreateForm(props: { readonly target: SquireRoomCreateTarget }
             {lead === null ? null : (
               <label className="mt-1 flex cursor-pointer items-center gap-2 rounded-md px-1 py-1 text-sm">
                 <Checkbox checked={includeLead} onCheckedChange={setIncludeLead} />
-                <span>Include {lead.squire.name}</span>
+                <span>{gt("Include {name}", { name: lead.squire.name })}</span>
               </label>
             )}
           </fieldset>
           <div className="flex items-center justify-between gap-3">
-            <Label>Close after idle</Label>
+            <Label>
+              <T>Close after idle</T>
+            </Label>
             <Select
               value={String(ttl)}
               onValueChange={(value) => {
                 if (value !== null) setTtlHours(Number(value));
               }}
             >
-              <SelectTrigger size="sm" aria-label="Close after idle" className="w-32">
-                <SelectValue>{(value: string) => squireRoomTtlLabel(Number(value))}</SelectValue>
+              <SelectTrigger size="sm" aria-label={gt("Close after idle")} className="w-32">
+                <SelectValue>{(value: string) => squireRoomTtlLabel(Number(value), m)}</SelectValue>
               </SelectTrigger>
               <SelectPopup>
                 {squireRoomTtlOptions(ttl).map((hours) => (
                   <SelectItem key={hours} value={String(hours)}>
-                    {squireRoomTtlLabel(hours)}
+                    {squireRoomTtlLabel(hours, m)}
                   </SelectItem>
                 ))}
               </SelectPopup>
@@ -216,14 +234,14 @@ function SquireRoomCreateForm(props: { readonly target: SquireRoomCreateTarget }
         </DialogPanel>
         <DialogFooter>
           <Button type="button" variant="ghost" onClick={closeSquireRoomCreate}>
-            Cancel
+            <T>Cancel</T>
           </Button>
           <Button
             type="submit"
             disabled={!canCreate || problem !== null || pending}
             title={problem ?? undefined}
           >
-            Open room
+            <T>Open room</T>
           </Button>
         </DialogFooter>
       </form>

@@ -9,6 +9,7 @@
 - [Terminal history](./user/terminal.md)
 - [Source control](./user/source-control.md)
 - [Project settings](./user/project-settings.md)
+- [Projects with several repositories](./user/multi-repo-projects.md)
 - [Appearance and themes](./user/appearance.md)
 - [Keyboard shortcuts](./user/keybindings.md)
 - [Voice input](./user/voice-input.md)
@@ -42,52 +43,61 @@
 
 ## Working on Lecturn
 
-Start with the [development runbook](./operations/development.md) and
-[contribution policy](../CONTRIBUTING.md).
+Start with the [development runbook](./operations/00_development.md) and [contribution policy](../CONTRIBUTING.md).
 
-Internal notes preserve architectural decisions, constraints, and implementation traps that the
-source alone does not explain. Most code changes do not need an internal documentation update. Follow the
-[documentation rules](../AGENTS.md#documentation) before adding one.
+Internal docs preserve architectural decisions, trust boundaries, conventions, and cross-cutting
+traps that the source alone does not explain. Most code changes do not need an internal
+documentation update. Follow the [documentation rules](../AGENTS.md#documentation) before adding
+anything.
 
-- [Architecture overview](./internals/overview.md)
-- [Glossary](./internals/glossary.md)
-- [Connection runtime](./internals/connection-runtime.md)
-- [Providers](./internals/providers.md)
-- [Thread notes](./internals/thread-notes.md)
-- [Thread forking](./internals/thread-forking.md)
-- [Adding a provider](./internals/adding-a-provider.md)
-- [Pull request file revisions](./internals/pull-request-file-revisions.md)
-- [Model classification](./internals/model-manifest.md)
-- [Remote environments](./internals/remote.md)
-- [Server updates](./internals/server-updates.md)
-- [Resource telemetry](./internals/resource-telemetry.md)
-- [Stave integration](internals/stave-integration.md) — fork-only: how a project maps to a Stave space, the manifest reader, derived `project.stave`, admission rules.
-- [Product analytics](./internals/product-analytics.md)
-- [Environment auth](./internals/environment-auth.md)
+### Internals (in reading order)
+
+- [00 · Glossary](./internals/00_glossary.md)
+- [01 · Architecture](./internals/01_architecture.md)
+- [02 · Effect services](./internals/02_effect-services.md)
+- [03 · Providers](./internals/03_providers.md)
+- [04 · Environment auth](./internals/04_environment-auth.md)
+- [05 · Remote environments](./internals/05_remote.md)
+- [06 · Lecturn Connect](./internals/06_lecturn-connect.md)
+- [07 · Server updates](./internals/07_server-updates.md)
+- [08 · Product analytics](./internals/08_product-analytics.md)
+- [09 · Connection runtime](./internals/09_connection-runtime.md)
+- [10 · Web UI](./internals/10_web-ui.md)
+- [11 · Mobile layout](./internals/11_mobile-layout.md)
+- [12 · Mobile navigation](./internals/12_mobile-navigation.md)
+- [13 · Mobile development lifecycle](./internals/13_mobile-development.md)
+- [14 · Translating the UI (i18n)](./internals/14_i18n.md)
+- [15 · Testing](./internals/15_testing.md)
+- [16 · Performance regression checks](./internals/16_performance-regressions.md)
+- [17 · Scripts](./internals/17_scripts.md)
+
+### Lecturn features
+
+- [Stave integration](./internals/stave-integration.md)
+- [Squires](./internals/squire.md)
+- [Thread decisions](./internals/thread-decisions.md)
+- [Extensions](./internals/extensions.md) and the [contract catalog](./internals/extension-contract-catalog.md)
 - [App trust boundary](./internals/app-trust-boundary.md)
-- [Lecturn Connect](./internals/lecturn-connect.md)
+- [Thread forking and imports](./internals/thread-forking.md)
+- [Thread notes](./internals/thread-notes.md)
+- [Pull request watches](./internals/pull-request-watches.md)
 - [Teams architecture](./internals/teams.md)
+- [Mobile glass surfaces](./internals/mobile-glass-surfaces.md)
+- [Adding a provider](./internals/adding-a-provider.md)
 - [Architecture decision records](./adr/README.md)
-- [Assistant citations](./internals/assistant-citations.md)
-- [Mobile layout](./internals/mobile-layout.md)
-- [Mobile navigation](./internals/mobile-navigation.md)
-- [Mobile development lifecycle](./internals/mobile-development.md)
-- [Terminal runtime](./internals/terminal-runtime.md)
-- [Devices](./internals/devices.md)
-- [Voice input](./internals/voice-input.md)
 
 ### Runbooks
 
-- [Development and local builds](./operations/development.md)
-- [Scenarios: real-app proof for a fix](./operations/scenarios.md)
-- [Lecturn Connect setup](./operations/connect-setup.md)
-- [Release](./operations/release.md)
-- [Observability](./operations/observability.md)
-- [Relay observability](./operations/relay-observability.md)
+- [00 · Development and local builds](./operations/00_development.md)
+- [01 · Dev container](./operations/01_devcontainer.md)
+- [02 · Lecturn Connect setup](./operations/02_connect-setup.md)
+- [03 · Release](./operations/03_release.md)
+- [04 · Observability](./operations/04_observability.md)
+- [05 · Relay observability](./operations/05_relay-observability.md)
+- [Lecturn releases](./operations/lecturn-release.md)
+- [Extensions releases](./operations/extensions-release.md)
+- [Connect billing](./operations/connect-billing.md)
 - [Teams operations](./operations/teams.md)
-- [Mobile app store screenshots](./operations/mobile-app-store-screenshots.md)
-
 - [Decisions operations](./operations/decisions.md)
-
-- [Thread Decisions architecture](internals/thread-decisions.md)
-- [Squires](./internals/squire.md)
+- [Web previews](./operations/web-previews.md)
+- [Integrating upstream](./operations/upstream-batches.md)

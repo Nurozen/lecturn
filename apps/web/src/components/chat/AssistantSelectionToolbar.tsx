@@ -4,6 +4,7 @@ import {
   type AssistantCitation,
   type ScopedThreadRef,
 } from "@lecturn/contracts";
+import { useGT } from "gt-react";
 import { NotebookPenIcon, QuoteIcon } from "lucide-react";
 import { use, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -46,11 +47,12 @@ export function AssistantSelectionToolbar({
   onSaveNote?: ((selection: ThreadNoteSelection) => void) | undefined;
 }) {
   const [selection, setSelection] = useState<
-    (ThreadNoteSelection & { position: SelectionActionPoint }) | null
+    (ThreadNoteSelection & { position: SelectionActionPoint; noteable: boolean }) | null
   >(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const actionsRef = useRef<ReturnType<typeof observeSelectionActions> | null>(null);
   const backgroundThread = use(BackgroundThreadContext);
+  const gt = useGT();
 
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- measures the toolbar DOM node and clamps its position inside the window before paint
   useLayoutEffect(() => {
@@ -73,7 +75,9 @@ export function AssistantSelectionToolbar({
         return;
       }
       const role = selectionSourceRole(captured.source);
-      if (!onSaveNote && (role === "user" || !onCite)) {
+      const noteable =
+        onSaveNote !== undefined && !("citationNotesUnsupported" in captured.source.dataset);
+      if (!noteable && (role === "user" || !onCite)) {
         clear();
         return;
       }
@@ -141,6 +145,7 @@ export function AssistantSelectionToolbar({
         );
       setSelection({
         role,
+        noteable,
         sourceAnchor: { source: captured.source, range: captured.range, viewport },
         citation: {
           version: 1,
@@ -160,6 +165,7 @@ export function AssistantSelectionToolbar({
       element: viewport,
       getActionElement: () => toolbarRef.current,
       restoreAfterScroll: true,
+      immediateMultiClick: true,
       onSelection: update,
       onDismiss: clear,
     });
@@ -221,7 +227,9 @@ export function AssistantSelectionToolbar({
           size="xs"
           variant="glass"
           disabled={tooLong}
-          aria-label={tooLong ? "Selection is too long to cite" : "Cite selection in composer"}
+          aria-label={
+            tooLong ? gt("Selection is too long to cite") : gt("Cite selection in composer")
+          }
           onClick={() => {
             if (tooLong || !onCite(selection.citation, selection.sourceAnchor)) return;
             window.getSelection()?.removeAllRanges();
@@ -229,20 +237,26 @@ export function AssistantSelectionToolbar({
           }}
         >
           <QuoteIcon aria-hidden="true" className="size-3.5" />
-          {tooLong ? "Shorten selection" : "Cite"}
+          {tooLong
+            ? gt("Shorten selection")
+            : gt("Cite", { $context: "verb, button that quotes the selected text" })}
         </Button>
       ) : null}
-      {onSaveNote ? (
+      {selection.noteable && onSaveNote ? (
         <Button
           type="button"
           size="xs"
           variant="glass"
           disabled={tooLong}
-          aria-label={tooLong ? "Selection is too long to save" : "Save selection as a note"}
+          aria-label={
+            tooLong ? gt("Selection is too long to save") : gt("Save selection as a note")
+          }
           onClick={() => {
             if (tooLong) return;
+            const { role, citation } = selection;
             onSaveNote({
-              ...selection,
+              role,
+              citation,
               sourceAnchor: {
                 ...selection.sourceAnchor,
                 range: selection.sourceAnchor.range.cloneRange(),
@@ -253,7 +267,7 @@ export function AssistantSelectionToolbar({
           }}
         >
           <NotebookPenIcon aria-hidden="true" className="size-3.5" />
-          {tooLong ? "Shorten selection" : "Save note"}
+          {tooLong ? gt("Shorten selection") : gt("Save note")}
         </Button>
       ) : null}
     </div>,
@@ -271,6 +285,7 @@ export function ThreadNoteSelectionEditor({
   onSave: (comment: string) => void;
   onCancel: () => void;
 }) {
+  const gt = useGT();
   const editorRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const [voiceSetupOpen, setVoiceSetupOpen] = useState(false);
@@ -313,10 +328,10 @@ export function ThreadNoteSelectionEditor({
       hidden={voiceSetupOpen}
       role="dialog"
       data-slot="popover-popup"
-      aria-label="Save thread note"
+      aria-label={gt("Save thread note")}
       className="fixed z-50 w-80 max-w-[calc(100vw-1rem)] rounded-xl border border-border p-3 shadow-xl surface-glass"
     >
-      <p className="mb-2 text-sm font-medium">Save note</p>
+      <p className="mb-2 text-sm font-medium">{gt("Save note")}</p>
       <AssistantCitationCommentEditor
         citation={selection.citation}
         inputRef={inputRef}

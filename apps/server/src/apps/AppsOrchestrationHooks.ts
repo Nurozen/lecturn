@@ -17,7 +17,9 @@ import {
   LecturnOrchestrationHooks,
   type LecturnRunTerminalNotice,
   type LecturnTurnStartInput,
+  type LecturnWorkflowUseInput,
 } from "../orchestration-v2/fork/LecturnOrchestrationHooks.ts";
+import { isSlashCommandMessage } from "../orchestration-v2/ContextHandoffDelivery.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -27,6 +29,7 @@ import {
   AppRegistrationRepository,
   layer as AppRegistrationRepositoryLayer,
 } from "../persistence/AppRegistrations.ts";
+import { isPathUnder } from "../stave/StaveSpaceLock.ts";
 import { formatAppContext, hostContextForTurn } from "./AppHostContextStore.ts";
 import { RUNNING_STATUSES } from "./AppProjectService.ts";
 import { type AppCredentialTools, AppRuntimeState } from "./AppRuntimeState.ts";
@@ -90,6 +93,45 @@ const make = Effect.gen(function* () {
       });
     },
   );
+
+  /** The binding alone decides: a revoked app's project is still the app's, not a workflow's. */
+  const refuseWorkflows = Effect.fn("AppsOrchestrationHooks.refuseWorkflows")(function* (
+    input: LecturnWorkflowUseInput,
+  ) {
+    const refusal = (reason: string, cause?: unknown) =>
+      new LecturnHookRejectedError({
+        hook: "beforeWorkflowUse",
+        contribution: CONTRIBUTION,
+        reason,
+        ...(cause === undefined ? {} : { cause }),
+      });
+    const project = yield* projects
+      .get(input.projectId)
+      .pipe(
+        Effect.mapError((cause) =>
+          refusal("Could not read the project to check its app binding.", cause),
+        ),
+      );
+    if (Option.isNone(project)) return yield* refusal("The project was not found.");
+    if (project.value.appBinding !== undefined) {
+      return yield* refusal("Workflows are unavailable for a connected app's project.");
+    }
+    if (input.folder === undefined || (yield* isPathUnder(input.workspaceRoot, input.folder))) {
+      return;
+    }
+    const all = yield* projects
+      .list()
+      .pipe(
+        Effect.mapError((cause) =>
+          refusal("Could not check the folder for a connected app.", cause),
+        ),
+      );
+    for (const { appBinding, workspaceRoot } of all) {
+      if (appBinding !== undefined && (yield* isPathUnder(workspaceRoot, input.folder))) {
+        return yield* refusal("Workflows are unavailable in a connected app's folder.");
+      }
+    }
+  });
 
   /**
    * A revoked or denied app keeps its project rows, so the binding alone does
@@ -157,7 +199,9 @@ const make = Effect.gen(function* () {
   const hostContextPrefix = Effect.fn("AppsOrchestrationHooks.hostContextPrefix")(function* (
     input: LecturnTurnStartInput,
   ) {
-    if (input.compaction) return;
+    if (input.compaction || input.nativeResume === true) return;
+    // Sent verbatim (no prefix); the context stays set for the next turn.
+    if (isSlashCommandMessage(input.message)) return;
     const text = hostContextForTurn(
       yield* Ref.get(hostContext),
       input.thread.id,
@@ -177,6 +221,7 @@ const make = Effect.gen(function* () {
     aroundCommand: <A, E, R>(input: LecturnCommandAdmissionInput, commit: Effect.Effect<A, E, R>) =>
       refuseAppWorkspaceMove(input).pipe(Effect.andThen(commit)),
     beforeTurnStart: hostContextPrefix,
+    beforeWorkflowUse: refuseWorkflows,
     onRunTerminal: reapIdleHeadless,
   };
 });

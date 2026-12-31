@@ -1,5 +1,6 @@
 import { scopeThreadRef } from "@lecturn/client-runtime/environment";
 import {
+  errorDisplayMessage,
   staveAdmissionErrorMessage,
   threadImportFailureReason,
 } from "@lecturn/client-runtime/errors";
@@ -16,6 +17,7 @@ import {
   type RuntimeMode,
   type ScopedThreadRef,
 } from "@lecturn/contracts";
+import { useGT, useMessages } from "gt-react-native";
 import { useRef } from "react";
 import * as Dialog from "../../components/ui/Dialog";
 
@@ -34,8 +36,6 @@ import {
   threadImportFailureMessage,
   type ThreadImportAvailability,
 } from "./thread-import";
-
-const ALERT_TITLE = "Could not import session";
 
 /**
  * The gate every import entry point shares: a live connection, a server that
@@ -81,6 +81,8 @@ export type ImportThreadAttempt =
 export function useImportThreadAttempt(): (
   input: ImportThreadInput,
 ) => Promise<ImportThreadAttempt> {
+  const gt = useGT();
+  const m = useMessages();
   const importMutation = useAtomCommand(threadEnvironment.import, { reportFailure: false });
   const inFlightSessionKeys = useRef(new Set<string>());
 
@@ -107,7 +109,7 @@ export function useImportThreadAttempt(): (
       ),
     });
     if (modelSelection === null) {
-      return { ok: false, message: threadImportFailureMessage("provider-unavailable") };
+      return { ok: false, message: threadImportFailureMessage("provider-unavailable", m) };
     }
 
     inFlightSessionKeys.current.add(key);
@@ -137,11 +139,10 @@ export function useImportThreadAttempt(): (
         ok: false,
         message:
           reason !== null
-            ? threadImportFailureMessage(reason)
-            : (staveAdmissionErrorMessage(error) ??
-              (error instanceof Error && error.message.trim().length > 0
-                ? error.message
-                : "The session could not be imported.")),
+            ? threadImportFailureMessage(reason, m)
+            : (staveAdmissionErrorMessage(error, m) ??
+              errorDisplayMessage(error, m) ??
+              gt("The session could not be imported.")),
       };
     }
     return { ok: true, value: scopeThreadRef(project.environmentId, threadId) };
@@ -153,11 +154,12 @@ export function useImportThreadAttempt(): (
  * imported thread's ref, or null after alerting why the import failed.
  */
 export function useImportThread(): (input: ImportThreadInput) => Promise<ScopedThreadRef | null> {
+  const gt = useGT();
   const importThread = useImportThreadAttempt();
   return async (input) => {
     const attempt = await importThread(input);
     if (attempt.ok) return attempt.value;
-    if (attempt.message !== null) Dialog.alert(ALERT_TITLE, attempt.message);
+    if (attempt.message !== null) Dialog.alert(gt("Could not import session"), attempt.message);
     return null;
   };
 }

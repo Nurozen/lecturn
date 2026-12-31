@@ -1,6 +1,7 @@
 import { hasPhoneConnectAccount } from "../../lib/androidHostAccess";
 import { PhoneConnectSidebarEntry } from "../cloud/PhoneConnectAccount";
 import { useAuth } from "@clerk/react";
+import { T } from "gt-react";
 import { LogInIcon, RotateCwIcon } from "lucide-react";
 
 import { hasCloudPublicConfig } from "../../cloud/publicConfig";
@@ -41,7 +42,9 @@ function ConfiguredLecturnConnectSidebarSignIn({
         <SidebarMenuItem>
           <SidebarMenuButton onClick={retryClerkLoad}>
             <RotateCwIcon />
-            <span className={labelClassName}>Retry Lecturn Connect</span>
+            <span className={labelClassName}>
+              <T>Retry Lecturn Connect</T>
+            </span>
           </SidebarMenuButton>
         </SidebarMenuItem>
       </SidebarMenu>
@@ -54,7 +57,9 @@ function ConfiguredLecturnConnectSidebarSignIn({
       <SidebarMenuItem>
         <SidebarMenuButton onClick={openAuthPrompt}>
           <LogInIcon />
-          <span className={labelClassName}>Sign in to Lecturn Connect</span>
+          <span className={labelClassName}>
+            <T>Sign in to Lecturn Connect</T>
+          </span>
         </SidebarMenuButton>
       </SidebarMenuItem>
     </SidebarMenu>

@@ -1,3 +1,4 @@
+import { m } from "~/i18n/messages";
 import {
   DEFAULT_SERVER_SETTINGS,
   ProjectId,
@@ -32,17 +33,20 @@ const withSetup = { canAuthenticate: true, canInstall: true } as const;
 describe("deriveEmbedProviderRows", () => {
   it("lists only enabled providers, with how a ready one is signed in", () => {
     const plan = "ChatGPT Plus Subscription";
-    const rows = deriveEmbedProviderRows([
-      provider("codex", { auth: { status: "authenticated", label: plan } }),
-      provider("codex", {
-        instanceId: ProviderInstanceId.make("codex_2"),
-        displayName: "ChatGPT - Work",
-        auth: { status: "authenticated", label: plan },
-      }),
-      provider("githubCopilot"),
-      provider("cursor", { enabled: false, status: "disabled" }),
-      provider("opencode", { discovery: { status: "detecting", phase: "provider" } }),
-    ]);
+    const rows = deriveEmbedProviderRows(
+      [
+        provider("codex", { auth: { status: "authenticated", label: plan } }),
+        provider("codex", {
+          instanceId: ProviderInstanceId.make("codex_2"),
+          displayName: "ChatGPT - Work",
+          auth: { status: "authenticated", label: plan },
+        }),
+        provider("githubCopilot"),
+        provider("cursor", { enabled: false, status: "disabled" }),
+        provider("opencode", { discovery: { status: "detecting", phase: "provider" } }),
+      ],
+      m,
+    );
     expect(
       rows.map(({ name, state, detail, account }) => ({ name, state, detail, account })),
     ).toEqual([
@@ -54,14 +58,17 @@ describe("deriveEmbedProviderRows", () => {
   });
 
   it("keeps the provider's own CLI sign-in instruction", () => {
-    const [row] = deriveEmbedProviderRows([
-      provider("claudeAgent", {
-        status: "error",
-        auth: { status: "unauthenticated" },
-        message: "Claude Code is not signed in. Run `claude auth login` and try again.",
-        setup: withSetup,
-      }),
-    ]);
+    const [row] = deriveEmbedProviderRows(
+      [
+        provider("claudeAgent", {
+          status: "error",
+          auth: { status: "unauthenticated" },
+          message: "Claude Code is not signed in. Run `claude auth login` and try again.",
+          setup: withSetup,
+        }),
+      ],
+      m,
+    );
     expect(row).toMatchObject({
       state: "signed-out",
       detail: "Claude Code is not signed in. Run `claude auth login` and try again.",
@@ -69,16 +76,23 @@ describe("deriveEmbedProviderRows", () => {
   });
 
   it("never points at Lecturn's provider setup, which the embed does not have", () => {
-    const rows = deriveEmbedProviderRows([
-      provider("codex", { status: "error", auth: { status: "unauthenticated" }, setup: withSetup }),
-      provider("githubCopilot", {
-        installed: false,
-        status: "error",
-        auth: { status: "unknown" },
-        setup: withSetup,
-      }),
-      provider("grok", { status: "error", auth: { status: "unauthenticated" } }),
-    ]);
+    const rows = deriveEmbedProviderRows(
+      [
+        provider("codex", {
+          status: "error",
+          auth: { status: "unauthenticated" },
+          setup: withSetup,
+        }),
+        provider("githubCopilot", {
+          installed: false,
+          status: "error",
+          auth: { status: "unknown" },
+          setup: withSetup,
+        }),
+        provider("grok", { status: "error", auth: { status: "unauthenticated" } }),
+      ],
+      m,
+    );
     expect(rows.map(({ state, detail }) => ({ state, detail }))).toEqual([
       { state: "signed-out", detail: "Sign in via the CLI to authenticate again." },
       {
@@ -91,10 +105,13 @@ describe("deriveEmbedProviderRows", () => {
   });
 
   it("flags a usable provider with a status problem, but not Antigravity's unchecked sign-in", () => {
-    const rows = deriveEmbedProviderRows([
-      provider("codex", { status: "warning", message: "Codex is rate limited." }),
-      provider("antigravity", { status: "warning", auth: { status: "unknown" } }),
-    ]);
+    const rows = deriveEmbedProviderRows(
+      [
+        provider("codex", { status: "warning", message: "Codex is rate limited." }),
+        provider("antigravity", { status: "warning", auth: { status: "unknown" } }),
+      ],
+      m,
+    );
     expect(rows.map(({ state, detail }) => ({ state, detail }))).toEqual([
       { state: "attention", detail: "Codex is rate limited." },
       { state: "ready", detail: null },

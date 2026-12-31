@@ -33,13 +33,15 @@ export interface ProcessRunInput {
    */
   readonly unsetEnv?: ReadonlyArray<string> | undefined;
   /**
-   * Text written to the child's stdin. Any string, including `""`, is written
-   * and then ENDS the pipe so the child sees EOF; `undefined` never runs the
-   * stdin sink and leaves the pipe open.
+   * Text written to the child's stdin, which then ENDS so the child sees EOF.
+   * `""` gives it an empty stdin without a pipe, so a child that ends at once
+   * cannot fail the write; `undefined` leaves the pipe open.
    */
   readonly stdin?: string | undefined;
   /** Receives every stdout chunk, including bytes beyond the buffered output limit. */
   readonly onStdoutChunk?: ((chunk: Uint8Array) => void) | undefined;
+  /** Runs after successful spawn, before cancellation can interrupt acquisition. */
+  readonly onSpawn?: (() => void) | undefined;
   readonly maxOutputBytes?: number | undefined;
   readonly outputMode?: "error" | "truncate" | undefined;
   readonly truncatedMarker?: string | undefined;
@@ -391,13 +393,14 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
       cause,
     });
 
-  const child = yield* spawner
+  const spawn = spawner
     .spawn(
       ChildProcess.make(spawnCommand.command, spawnCommand.args, {
         ...((input.spawnCwd ?? input.cwd) ? { cwd: input.spawnCwd ?? input.cwd } : {}),
         ...envOptions,
         shell: spawnCommand.shell,
         forceKillAfter: FORCE_KILL_AFTER,
+        ...(input.stdin === "" ? { stdin: "ignore" as const } : {}),
       }),
     )
     .pipe(
@@ -405,11 +408,17 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
       // Synchronous spawn throws arrive as defects; recover them too so callers see typed spawn failures.
       Effect.catchDefect((cause) => Effect.fail(toSpawnError(cause))),
     );
+  const child = yield* input.onSpawn === undefined
+    ? spawn
+    : spawn.pipe(
+        Effect.tap(() => Effect.sync(() => input.onSpawn?.())),
+        Effect.uninterruptible,
+      );
 
   const stdin = input.stdin;
   const onStdoutChunk = input.onStdoutChunk;
   const writeStdin =
-    stdin === undefined
+    stdin === undefined || stdin === ""
       ? Effect.void
       : Stream.run(Stream.encodeText(Stream.make(stdin)), child.stdin).pipe(
           Effect.mapError(

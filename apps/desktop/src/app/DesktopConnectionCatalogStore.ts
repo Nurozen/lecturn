@@ -405,6 +405,22 @@ export const make = Effect.gen(function* () {
     ),
   );
 
+  const decryptDocument = (document: EncryptedConnectionCatalogDocument) =>
+    decodeSecretBytes(catalogPath, document.encryptedCatalog).pipe(
+      Effect.flatMap((encryptedCatalog) =>
+        safeStorage.decryptString(encryptedCatalog).pipe(
+          Effect.mapError(
+            (cause) =>
+              new DesktopConnectionCatalogStoreProtectionError({
+                operation: "decrypt-catalog",
+                catalogPath,
+                cause,
+              }),
+          ),
+        ),
+      ),
+    );
+
   const writeCatalog = Effect.fn("desktop.connectionCatalogStore.writeCatalog")(function* (
     catalog: string,
   ) {
@@ -486,8 +502,7 @@ export const make = Effect.gen(function* () {
       return;
     }
     const readable = yield* decodeEncryptedConnectionCatalogDocumentJson(raw).pipe(
-      Effect.flatMap((document) => decodeSecretBytes(catalogPath, document.encryptedCatalog)),
-      Effect.flatMap((encryptedCatalog) => safeStorage.decryptString(encryptedCatalog)),
+      Effect.flatMap(decryptDocument),
       Effect.flatMap(decodeRuntimeConnectionCatalogDocumentJson),
       Effect.as(true),
       Effect.orElseSucceed(() => false),
@@ -564,21 +579,7 @@ export const make = Effect.gen(function* () {
       if (!(yield* encryptionAvailable)) {
         return Option.none<string>();
       }
-      const decrypted = yield* decodeSecretBytes(catalogPath, document.value.encryptedCatalog).pipe(
-        Effect.flatMap((encryptedCatalog) =>
-          safeStorage.decryptString(encryptedCatalog).pipe(
-            Effect.mapError(
-              (cause) =>
-                new DesktopConnectionCatalogStoreProtectionError({
-                  operation: "decrypt-catalog",
-                  catalogPath,
-                  cause,
-                }),
-            ),
-          ),
-        ),
-      );
-      return Option.some(decrypted);
+      return Option.some(yield* decryptDocument(document.value));
     }).pipe(Effect.withSpan("desktop.connectionCatalogStore.get")),
     set: Effect.fn("desktop.connectionCatalogStore.set")(function* (catalog) {
       if (!(yield* encryptionAvailable)) {

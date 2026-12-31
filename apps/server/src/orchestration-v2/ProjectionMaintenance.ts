@@ -1,3 +1,4 @@
+import type { ThreadId } from "@lecturn/contracts";
 import * as NodeSqliteClient from "@lecturn/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -7,6 +8,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 
 import * as ServerConfig from "../config.ts";
 import type { PersistenceSqlError } from "../persistence/Errors.ts";
@@ -14,6 +16,14 @@ import {
   EVENT_LOG_PRUNE_MARK,
   EVENT_LOG_PRUNED_THROUGH,
 } from "../persistence/OrchestrationEventStore.ts";
+import { type ErasableDeletions, erasableDeletions } from "../persistence/oldDeletedThreads.ts";
+import {
+  DELETED_THREAD_IMPORT_TITLE_PATH,
+  DELETED_THREAD_PAYLOAD_PATHS,
+  ErasedForkContent,
+  forkContent,
+  type ForkContent,
+} from "./fork/DeletedThreadForkContent.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 export class ProjectionMaintenanceError extends Schema.TaggedError<ProjectionMaintenanceError>()(
@@ -28,15 +38,24 @@ export interface ProjectionMaintenanceV2Shape {
   /**
    * Lecturn: with `PruneCoveredEvents` off (the default) deletes only superseded events. On, it
    * deletes events the projections already cover once they are older than the retained history.
+   * Either way it purges any deleted thread that still holds conversation content.
    */
   readonly pruneEventStore: (betweenPages?: Effect.Effect<void>) => Effect.Effect<
     {
       readonly deletedEventCount: number;
       readonly deletedReceiptCount: number;
+      readonly purgedRowCount: number;
       readonly reclaimableBytes: number;
     },
     ProjectionMaintenanceError
   >;
+  /**
+   * Removes a deleted thread's conversation, and that of deleted run-fork sources it alone kept.
+   * Returns the number of rows removed.
+   */
+  readonly purgeDeletedThread: (
+    threadId: ThreadId,
+  ) => Effect.Effect<number, ProjectionMaintenanceError>;
 }
 
 export class ProjectionMaintenanceV2 extends Context.Service<
@@ -79,6 +98,29 @@ const RETAINED_EVENT_HISTORY = Duration.days(1);
 // Small pages bound work on the reader worker and synchronous fallback.
 const PAGE_SIZE = 50;
 const REFERENCE_SCAN_WINDOW = 1000;
+// Bounds how long one purge statement holds the writer: on a real database a 500-row batch of
+// turn items took about 400 ms, index and count-trigger work included.
+const PURGE_BATCH_SIZE = 50;
+// Titles default to the first message, so a tombstone cannot keep the real one.
+export const DELETED_THREAD_TITLE = "Deleted thread";
+
+// Every thread_id table that holds conversation text. The thread row stays as the tombstone, and
+// the metadata that storage cleanup and usage history still read (checkpoints, provider sessions,
+// provider turns, run attempts, context transfers) stays with it.
+export const DELETED_THREAD_CONTENT_TABLES = [
+  "orchestration_v2_turn_item_positions",
+  "orchestration_v2_projection_turn_items",
+  "orchestration_v2_projection_messages",
+  "orchestration_v2_projection_nodes",
+  "orchestration_v2_projection_runs",
+  "orchestration_v2_projection_subagents",
+  "orchestration_v2_projection_context_handoffs",
+  "orchestration_v2_projection_runtime_requests",
+  "orchestration_v2_projection_plans",
+  "mcp_app_model_context",
+  // A legacy thread's transcript source; deleting it means the importer has nothing to restore.
+  "projection_thread_messages",
+] as const;
 
 const encodeEntityKey = Schema.encodeSync(
   Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.String, Schema.NullOr(Schema.String)])),
@@ -97,6 +139,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
     // Lecturn: optional so upstream and test callers prune as before.
     const compactionFloor = yield* Effect.serviceOption(CompactionFloor);
     const pruneCoveredEvents = yield* PruneCoveredEvents;
+    const erasedForkContent = yield* ErasedForkContent;
 
     // Lecturn: the history events `apps/threadHistoryRevision.ts` reads a revision from.
     const historyEventWhere = (alias: "event" | "newer") => {
@@ -338,6 +381,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       "thread.active-reordered",
       "thread.metadata-updated",
       "thread.pull-request-synced",
+      "thread.issue-synced",
       "thread.runtime-mode-updated",
       "thread.interaction-mode-updated",
       "thread.model-selection-updated",
@@ -570,11 +614,317 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       return { deletedEventCount, deletedReceiptCount, reclaimableBytes };
     });
 
+    // The title and the guest link go, from the thread row and its kept events. Lecturn: the fork's
+    // own text fields only once their kind is switched on.
+    const erasesThreadFields = erasedForkContent.includes("thread-fields");
+    const erasedPayloadPaths = [
+      "$.guestShare",
+      ...(erasesThreadFields ? DELETED_THREAD_PAYLOAD_PATHS : []),
+    ];
+    const titledPayload = sql`json_set(payload_json, '$.title', ${DELETED_THREAD_TITLE})`;
+    const tombstonePayload = sql`json_remove(
+      ${
+        erasesThreadFields
+          ? sql`json_replace(${titledPayload}, ${DELETED_THREAD_IMPORT_TITLE_PATH}, '')`
+          : titledPayload
+      },
+      ${sql.csv(erasedPayloadPaths.map((path) => sql`${path}`))}
+    )`;
+
+    // Null for a database that lacks a table, as `lecturn doctor` can meet before a migration.
+    const readForkContent = Effect.gen(function* () {
+      const squireReadThrough =
+        erasedForkContent.includes("squire") && Option.isSome(compactionFloor)
+          ? Option.getOrNull(yield* compactionFloor.value.pullRequestLinkFloor)
+          : undefined;
+      const content = forkContent(sql, squireReadThrough).filter(({ kind }) =>
+        erasedForkContent.includes(kind),
+      );
+      const tables = new Set([
+        ...DELETED_THREAD_CONTENT_TABLES,
+        ...content.map((entry) => entry.table),
+      ]);
+      const present = yield* sql<{ readonly count: number }>`
+        SELECT COUNT(*) AS count FROM sqlite_master
+        WHERE type = 'table' AND name IN ${sql.in([...tables])}
+      `.pipe(NodeSqliteClient.readOnly);
+      return present[0]?.count === tables.size ? content : null;
+    });
+
+    // A run fork shows its source's history without copying it, through any chain of forks, and a
+    // pending merge-back still reads its source. Such a deleted thread keeps its content until
+    // every live thread that shows it is deleted too.
+    const purgeableThreads = (
+      deletedThreadId: ThreadId | undefined,
+      erasable: ErasableDeletions,
+      lecturnContent: ReadonlyArray<ForkContent>,
+    ) =>
+      sql<{
+        readonly thread_id: string;
+      }>`
+      WITH RECURSIVE shown(thread_id) AS (
+        SELECT thread_id FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL
+        UNION
+        SELECT transfer.source_thread_id
+        FROM orchestration_v2_projection_context_transfers AS transfer
+        JOIN orchestration_v2_projection_threads AS target
+          ON target.thread_id = transfer.target_thread_id
+        WHERE transfer.type = 'merge_back' AND transfer.status = 'pending'
+          AND target.deleted_at IS NULL
+        UNION
+        SELECT json_extract(fork.payload_json, '$.forkedFrom.threadId')
+        FROM shown
+        JOIN orchestration_v2_projection_threads AS fork ON fork.thread_id = shown.thread_id
+        WHERE json_extract(fork.payload_json, '$.forkedFrom.type') = 'run'
+      ),
+      candidate(thread_id) AS (${
+        deletedThreadId === undefined
+          ? sql`SELECT thread_id FROM orchestration_v2_projection_threads WHERE deleted_at IS NOT NULL`
+          : // Deleting a fork can release the deleted sources it was the last to show.
+            sql`
+              SELECT ${deletedThreadId}
+              UNION
+              SELECT json_extract(fork.payload_json, '$.forkedFrom.threadId')
+              FROM candidate
+              JOIN orchestration_v2_projection_threads AS fork
+                ON fork.thread_id = candidate.thread_id
+              WHERE json_extract(fork.payload_json, '$.forkedFrom.type') = 'run'
+            `
+      })
+      SELECT thread.thread_id
+      FROM candidate
+      JOIN orchestration_v2_projection_threads AS thread ON thread.thread_id = candidate.thread_id
+      WHERE thread.deleted_at IS NOT NULL
+        -- Lecturn: a deleted thread keeps its text unless the owner's settings erase it.
+        AND thread.deleted_at >= ${erasable.since}
+        AND (${erasable.before} IS NULL OR thread.deleted_at < ${erasable.before})
+        AND thread.thread_id NOT IN (SELECT thread_id FROM shown WHERE thread_id IS NOT NULL)
+        -- Earlier effects still read the thread; a later purge or sweep takes it.
+        AND NOT EXISTS (
+          SELECT 1 FROM orchestration_v2_effect_outbox AS effect
+          WHERE effect.thread_id = thread.thread_id
+            AND effect.status IN ('pending', 'running')
+            -- Title generation has its own lane and needs nothing the purge removes.
+            AND effect.effect_type NOT IN ('thread-content.purge', 'thread-title.generate')
+        )
+        -- A live parent settles its delegated task from this child's runs.
+        AND NOT EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_subagents AS task
+          JOIN orchestration_v2_projection_threads AS parent ON parent.thread_id = task.thread_id
+          WHERE task.child_thread_id = thread.thread_id
+            AND task.status IN ('idle', 'pending', 'running', 'waiting')
+            AND parent.deleted_at IS NULL
+        )
+        -- The delete's own purge always runs; the sweep only takes threads with something left.
+        AND ${
+          deletedThreadId !== undefined
+            ? sql`1 = 1`
+            : sql.or([
+                sql`thread.title <> ${DELETED_THREAD_TITLE}`,
+                // A thread renamed to the placeholder still has its first title in thread.created.
+                sql`EXISTS (
+            SELECT 1 FROM orchestration_events
+              INDEXED BY idx_orchestration_events_agent_stream_sequence
+            WHERE application_event_version = 2
+              AND aggregate_kind = 'thread'
+              AND stream_id = thread.thread_id
+              AND event_type IN ('thread.created', 'thread.deleted')
+              AND json_extract(payload_json, '$.title') IS NOT ${DELETED_THREAD_TITLE}
+          )`,
+                ...erasedPayloadPaths.map(
+                  (path) => sql`json_type(thread.payload_json, ${path}) IS NOT NULL`,
+                ),
+                ...(erasesThreadFields
+                  ? [
+                      sql`json_extract(thread.payload_json, ${DELETED_THREAD_IMPORT_TITLE_PATH}) <> ''`,
+                    ]
+                  : []),
+                // An interrupted pass leaves events the purge does not keep.
+                sql`EXISTS (
+                  SELECT 1 FROM orchestration_events
+                    INDEXED BY idx_orchestration_events_agent_stream_sequence
+                  WHERE application_event_version = 2
+                    AND aggregate_kind = 'thread'
+                    AND stream_id = thread.thread_id
+                    AND event_type NOT IN ('thread.created', 'thread.deleted')
+                    AND NOT (
+                      event_type = 'run.updated'
+                      AND json_extract(payload_json, '$.status') = 'running'
+                    )
+                )`,
+                // The purge deletes settled requests and clears a failed one's error.
+                sql`EXISTS (
+                  SELECT 1 FROM orchestration_v2_effect_outbox AS effect
+                  WHERE effect.thread_id = thread.thread_id
+                    AND effect.effect_type <> 'thread-content.purge'
+                    AND (
+                      effect.status IN ('succeeded', 'cancelled')
+                      OR (effect.status = 'failed' AND effect.last_error IS NOT NULL)
+                    )
+                )`,
+                ...DELETED_THREAD_CONTENT_TABLES.map(
+                  (table) =>
+                    sql`EXISTS (SELECT 1 FROM ${sql(table)} WHERE thread_id = thread.thread_id)`,
+                ),
+                ...lecturnContent.map(
+                  (content) => sql`thread.thread_id IN (
+                    SELECT thread_id FROM (${content.rows}) WHERE thread_id IS NOT NULL
+                  )`,
+                ),
+              ])
+        }
+    `.pipe(NodeSqliteClient.readOnly);
+
+    const purgeThreads = Effect.fnUntraced(function* (
+      deletedThreadId: ThreadId | undefined,
+      betweenPages: Effect.Effect<void>,
+    ) {
+      const erasable = yield* erasableDeletions().pipe(
+        Effect.provideService(SqlClient.SqlClient, sql),
+      );
+      if (erasable === null) return 0;
+      const lecturnContent = yield* readForkContent;
+      if (lecturnContent === null) return 0;
+      const threads = yield* purgeableThreads(deletedThreadId, erasable, lecturnContent);
+      const now = DateTime.formatIso(yield* DateTime.now);
+      let purged = 0;
+      // Each statement commits on its own, so a huge thread never holds the writer for long.
+      const drain = Effect.fnUntraced(function* (
+        deleteBatch: Effect.Effect<ReadonlyArray<unknown>, SqlError.SqlError>,
+      ) {
+        for (;;) {
+          const rows = yield* deleteBatch;
+          purged += rows.length;
+          yield* Effect.yieldNow;
+          yield* betweenPages;
+          if (rows.length < PURGE_BATCH_SIZE) return;
+        }
+      });
+      for (const { thread_id: threadId } of threads) {
+        const tombstone = sql`(
+          SELECT ${tombstonePayload}
+          FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
+        )`;
+        yield* sql`
+          UPDATE orchestration_events
+          SET payload_json = ${tombstonePayload}
+          WHERE application_event_version = 2
+            AND aggregate_kind = 'thread'
+            AND stream_id = ${threadId}
+            AND event_type IN ('thread.created', 'thread.deleted')
+        `;
+        // The head row only holds the stream's position, so any other head becomes the tombstone.
+        // First, so the head never borrows a prompt from an anchor already deleted below.
+        yield* sql`
+          UPDATE orchestration_events
+          SET event_type = 'thread.deleted', payload_json = ${tombstone}, metadata_json = '{}'
+          WHERE sequence = (
+              SELECT MAX(sequence) FROM orchestration_events
+              WHERE application_event_version = 2
+                AND aggregate_kind = 'thread'
+                AND stream_id = ${threadId}
+            )
+            AND event_type NOT IN ('thread.created', 'thread.deleted')
+            AND NOT (
+              event_type = 'run.updated' AND json_extract(payload_json, '$.status') = 'running'
+            )
+        `;
+        for (const table of DELETED_THREAD_CONTENT_TABLES) {
+          yield* drain(sql`
+            DELETE FROM ${sql(table)}
+            WHERE rowid IN (
+              SELECT rowid FROM ${sql(table)} WHERE thread_id = ${threadId} LIMIT ${PURGE_BATCH_SIZE}
+            )
+            RETURNING 1 AS purged
+          `);
+        }
+        for (const { table, rows, clear } of lecturnContent) {
+          const batch = sql`rowid IN (
+            SELECT row_id FROM (${rows}) WHERE thread_id = ${threadId} LIMIT ${PURGE_BATCH_SIZE}
+          ) RETURNING 1 AS purged`;
+          yield* drain(
+            clear === undefined
+              ? sql`DELETE FROM ${sql(table)} WHERE ${batch}`
+              : sql`UPDATE ${sql(table)} SET ${clear} WHERE ${batch}`,
+          );
+        }
+        // Keep only what the pruner keeps for any stream: replay still delivers the deletion.
+        yield* drain(sql`
+          DELETE FROM orchestration_events
+          WHERE sequence IN (
+            SELECT sequence FROM orchestration_events
+              INDEXED BY idx_orchestration_events_agent_stream_sequence
+            WHERE application_event_version = 2
+              AND aggregate_kind = 'thread'
+              AND stream_id = ${threadId}
+              AND event_type NOT IN ('thread.created', 'thread.deleted')
+              AND NOT (
+                event_type = 'run.updated' AND json_extract(payload_json, '$.status') = 'running'
+              )
+              AND sequence < (
+                SELECT MAX(sequence) FROM orchestration_events
+                WHERE application_event_version = 2
+                  AND aggregate_kind = 'thread'
+                  AND stream_id = ${threadId}
+              )
+            -- Newest first: a row borrowing its prompt goes before the anchor it borrows from.
+            ORDER BY sequence DESC
+            LIMIT ${PURGE_BATCH_SIZE}
+          )
+          RETURNING 1 AS purged
+        `);
+        // Settled requests can hold answers, feedback, and titles. A failed one stays as the
+        // marker that keeps a deleted thread's worktree, so only its text goes.
+        yield* sql`
+          DELETE FROM orchestration_v2_effect_outbox
+          WHERE thread_id = ${threadId} AND status IN ('succeeded', 'cancelled')
+        `;
+        yield* sql`
+          UPDATE orchestration_v2_effect_outbox
+          SET payload_json = CASE
+            WHEN json_type(payload_json, '$.title') = 'text'
+              THEN json_set(payload_json, '$.title', ${DELETED_THREAD_TITLE})
+            ELSE json_remove(payload_json, '$.feedback', '$.answers')
+          END,
+            last_error = NULL
+          WHERE thread_id = ${threadId} AND status = 'failed'
+        `;
+        // Its v1 events then go with the imported-history prune, and no import refills it.
+        yield* sql`
+          UPDATE orchestration_v2_legacy_imports
+          SET transcript_imported_at = ${now}
+          WHERE thread_id = ${threadId} AND transcript_imported_at IS NULL
+        `;
+        // Last, because the new title is what marks the purge as done.
+        yield* sql`
+          UPDATE projection_threads SET title = ${DELETED_THREAD_TITLE} WHERE thread_id = ${threadId}
+        `;
+        yield* sql`
+          UPDATE orchestration_v2_projection_threads
+          SET title = ${DELETED_THREAD_TITLE}, payload_json = ${tombstone}
+          WHERE thread_id = ${threadId}
+        `;
+      }
+      return purged;
+    });
+
+    const purgeDeletedThread: ProjectionMaintenanceV2Shape["purgeDeletedThread"] = (threadId) =>
+      purgeThreads(threadId, Effect.void).pipe(
+        Effect.withSpan("ProjectionMaintenance.purgeDeletedThread"),
+        Effect.mapError(
+          (cause) => new ProjectionMaintenanceError({ operation: "purge deleted thread", cause }),
+        ),
+      );
+
     // A pass prunes through the mark the previous pass left once that mark is a day old, so
     // at least RETAINED_EVENT_HISTORY of events always remains. Receipts stay for idempotency.
     const pruneEventStore = Effect.fn("ProjectionMaintenance.pruneEventStore")(
       function* (betweenPages: Effect.Effect<void> = Effect.void) {
-        if (!pruneCoveredEvents) return yield* compactSupersededEvents(betweenPages);
+        if (!pruneCoveredEvents) {
+          // Lecturn: first, so the compaction takes the v1 events of the threads it marks.
+          const purgedRowCount = yield* purgeThreads(undefined, betweenPages);
+          return { ...(yield* compactSupersededEvents(betweenPages)), purgedRowCount };
+        }
         const now = yield* DateTime.now;
         const metadata = yield* sql<MetadataRow>`
           SELECT projection_name, last_sequence, updated_at
@@ -620,6 +970,10 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
         }
         if (mark === undefined || markIsDue) yield* writeMetadata(EVENT_LOG_PRUNE_MARK, head, now);
 
+        // Catches threads deleted before purging existed, and any purge a crash interrupted.
+        // It runs first so the legacy prune below takes the v1 events of threads it marks.
+        const purgedRowCount = yield* purgeThreads(undefined, betweenPages);
+
         const legacy = yield* pruneImportedLegacyHistory(
           head,
           bounds[0]?.receipt_row_id ?? 0,
@@ -635,6 +989,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
         return {
           deletedEventCount,
           deletedReceiptCount: legacy.deletedReceiptCount,
+          purgedRowCount,
           reclaimableBytes,
         };
       },
@@ -643,6 +998,6 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       ),
     );
 
-    return ProjectionMaintenanceV2.of({ pruneEventStore });
+    return ProjectionMaintenanceV2.of({ pruneEventStore, purgeDeletedThread });
   }),
 );

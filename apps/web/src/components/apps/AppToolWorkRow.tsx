@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { ChevronRightIcon, CircleCheckIcon, XIcon } from "lucide-react";
 import type { ComponentProps } from "react";
 
@@ -13,24 +14,28 @@ type AppToolWorkRowProps = ComponentProps<typeof WorkLogRow> & {
 
 /**
  * Takes the standard row's props so the timeline swaps it in for app tools without restating the
- * row: the disclosure state is read back from the row's own `aria-expanded`, and `trailing` is left
+ * row: the disclosure state is read back from the toggle's own `aria-expanded`, and `trailing` is left
  * out because this row draws its chevron first and ends on the outcome mark.
  */
 export function AppToolWorkRow({
   icon,
   label,
   trailing: _trailing,
+  toggle,
   ...rowProps
 }: AppToolWorkRowProps) {
-  const ariaExpanded = rowProps["aria-expanded"];
+  const gt = useGT();
+  const ariaExpanded = toggle?.["aria-expanded"];
   const expanded = ariaExpanded === true || ariaExpanded === "true";
   const outcome = rowProps["data-app-tool-outcome"];
   const summary = rowProps["data-app-tool-summary"];
-  const ariaLabel = rowProps["aria-label"];
+  const ariaLabel = toggle?.["aria-label"];
   return (
     <WorkLogRow
       {...rowProps}
-      {...(summary && ariaLabel ? { "aria-label": `${ariaLabel}, ${summary}` } : {})}
+      toggle={
+        summary && ariaLabel ? { ...toggle, "aria-label": `${ariaLabel}, ${summary}` } : toggle
+      }
       data-testid="app-tool-row"
       icon={
         <ChevronRightIcon
@@ -75,7 +80,7 @@ export function AppToolWorkRow({
           {outcome === "succeeded" ? (
             <CircleCheckIcon
               role="img"
-              aria-label="Tool call succeeded"
+              aria-label={gt("Tool call succeeded")}
               data-testid="app-tool-row-status"
               data-status="success"
               className="size-4 shrink-0 text-success-foreground"

@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
 import {
   SQUIRE_LEAD_INTRO_START_LABEL,
   squireLeadIntro,
@@ -7,6 +8,7 @@ import {
 import type { EnvironmentId, SquireCard, SquireCardId, SquireId } from "@lecturn/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { T, useGT, useMessages } from "gt-react";
 import { useEffect, useRef, useState } from "react";
 
 import { squireEnvironment } from "../../../state/squires";
@@ -94,6 +96,8 @@ export function SquireLeadOnboarding(props: {
    */
   readonly showFigure?: boolean;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environmentId, lead } = props;
   const leadId = lead.squire.id;
   const proposals = useAtomValue(leadProposalsAtom(leadProposalsKey(environmentId, leadId)));
@@ -135,7 +139,10 @@ export function SquireLeadOnboarding(props: {
     const result = await act(cardIds, action);
     setBusy((ids) => ids.filter((id) => !cardIds.includes(id)));
     if (result._tag === "Failure") {
-      toastManager.add({ type: "error", title: "The proposal could not be updated. Try again." });
+      toastManager.add({
+        type: "error",
+        title: gt("The proposal could not be updated. Try again."),
+      });
       return;
     }
     const failed = result.value.results.filter((outcome) => outcome.error);
@@ -149,7 +156,7 @@ export function SquireLeadOnboarding(props: {
 
   return (
     <section
-      aria-label={`${lead.squire.name} onboarding`}
+      aria-label={gt("{name} onboarding", { name: lead.squire.name })}
       className="mx-4 mb-3 flex flex-col gap-4 rounded-lg border border-border bg-card px-4 py-4 @2xl/squire:flex-row"
     >
       {props.showFigure !== false ? <LeadFigure lead={lead} looking={phase === "looking"} /> : null}
@@ -163,7 +170,7 @@ export function SquireLeadOnboarding(props: {
             label={lead.squire.name}
           />
           <p className="min-w-0 pt-0.5 text-sm text-foreground">
-            {squireLeadGreeting(lead.squire.name, phase, shown.length)}
+            {squireLeadGreeting(lead.squire.name, phase, shown.length, m)}
           </p>
         </div>
         {phase === "intro" ? (
@@ -171,7 +178,7 @@ export function SquireLeadOnboarding(props: {
         ) : phase === "looking" ? null : (
           <>
             <p className="text-xs text-muted-foreground">
-              Each starts recommend-only. Accept to create it, or edit it first.
+              <T>Each starts recommend-only. Accept to create it, or edit it first.</T>
             </p>
             {/* Sized by the cards' own width, not the page's, which includes the companion panel. */}
             <div className="grid grid-cols-[repeat(auto-fill,minmax(15rem,1fr))] gap-2">
@@ -199,7 +206,7 @@ export function SquireLeadOnboarding(props: {
                     )
                   }
                 >
-                  Accept all
+                  <T>Accept all</T>
                 </Button>
               ) : null}
               <SquireLeadAskMore environmentId={environmentId} lead={lead} />
@@ -213,6 +220,8 @@ export function SquireLeadOnboarding(props: {
 
 /** What Squires are, in the Lead's voice, before any paid turn; the conversation below takes questions. */
 function SquireLeadIntro(props: { readonly environmentId: EnvironmentId }) {
+  const gt = useGT();
+  const m = useMessages();
   const { allowed, start } = useSquireLeadStartOnboarding(props.environmentId);
   const [starting, setStarting] = useState(false);
   const lookOver = async () => {
@@ -220,12 +229,12 @@ function SquireLeadIntro(props: { readonly environmentId: EnvironmentId }) {
     const started = await start();
     setStarting(false);
     if (!started) {
-      toastManager.add({ type: "error", title: "The Lead could not start. Try again." });
+      toastManager.add({ type: "error", title: gt("The Lead could not start. Try again.") });
     }
   };
   return (
     <>
-      {squireLeadIntro("desktop").map((paragraph) => (
+      {squireLeadIntro("desktop", m).map((paragraph) => (
         <p key={paragraph} className="text-sm text-foreground/85">
           {paragraph}
         </p>
@@ -233,7 +242,7 @@ function SquireLeadIntro(props: { readonly environmentId: EnvironmentId }) {
       {allowed ? (
         <div className="flex flex-wrap items-center gap-1.5">
           <Button size="xs" disabled={starting} onClick={() => void lookOver()}>
-            {SQUIRE_LEAD_INTRO_START_LABEL}
+            {m(SQUIRE_LEAD_INTRO_START_LABEL)}
           </Button>
         </div>
       ) : null}
@@ -280,14 +289,16 @@ function ProposalCard(props: {
       <SquireProposalSummary environmentId={environmentId} proposal={payload} />
       {card.why.trim() === "" ? null : (
         <div className="flex flex-col gap-0.5">
-          <span className="text-xs font-medium text-muted-foreground">Why</span>
+          <span className="text-xs font-medium text-muted-foreground">
+            <T>Why</T>
+          </span>
           <p className="text-xs text-foreground/85">{card.why}</p>
         </div>
       )}
       {props.canAct ? (
         <div className="mt-auto flex items-center gap-1.5 pt-1">
           <Button size="xs" disabled={props.busy} onClick={props.onAccept}>
-            Accept
+            <T context="verb, accepts a proposal">Accept</T>
           </Button>
           <Button
             size="xs"
@@ -302,10 +313,10 @@ function ProposalCard(props: {
               })
             }
           >
-            Edit
+            <T>Edit</T>
           </Button>
           <Button size="xs" variant="ghost" disabled={props.busy} onClick={props.onSkip}>
-            Skip
+            <T context="verb, declines a proposal">Skip</T>
           </Button>
         </div>
       ) : null}
@@ -321,6 +332,8 @@ export function SquireLeadAskMore(props: {
   readonly environmentId: EnvironmentId;
   readonly lead: SquireSnapshotEntry;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const send = useQuickSteer();
   const [sending, setSending] = useState(false);
   const threadId = props.lead.squire.homeThreadId;
@@ -334,16 +347,16 @@ export function SquireLeadAskMore(props: {
     setSending(false);
     toastManager.add(
       failure === null
-        ? { type: "success", title: `Asked ${props.lead.squire.name} for more` }
+        ? { type: "success", title: gt("Asked {name} for more", { name: props.lead.squire.name }) }
         : {
             type: "error",
-            title: failure instanceof Error ? failure.message : "The request could not be sent.",
+            title: thrownErrorMessage(failure, m) ?? gt("The request could not be sent."),
           },
     );
   };
   return (
     <Button size="xs" variant="ghost" disabled={sending} onClick={() => void ask()}>
-      Ask for more proposals
+      <T>Ask for more proposals</T>
     </Button>
   );
 }

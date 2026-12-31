@@ -219,6 +219,7 @@ const providerFixture = Effect.gen(function* () {
           events.push(`delete-tunnel:${tunnelId}`);
           tunnels.delete(tunnelId);
         }),
+      disconnect: () => Effect.die("unexpected tunnel disconnect"),
     }),
     Effect.provideService(Provider.ManagedEndpointDnsClient, {
       listRecords: (name) =>

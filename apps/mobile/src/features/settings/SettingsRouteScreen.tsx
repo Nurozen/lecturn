@@ -40,9 +40,7 @@ import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
 import { useSettingsConnectAccount } from "./useSettingsConnectAccount";
 import { filterSettingsSections } from "./settings-search";
 import { usePaneRole } from "../../components/ui/Pane";
-import { I18nProvider, useGT, useLanguagePreference } from "../../i18n/I18nProvider";
-import { nativeLanguageName } from "@lecturn/client-runtime/locales";
-import { SUPPORTED_LOCALES } from "../../i18n/locales";
+import { T, useGT, useMessages } from "gt-react-native";
 
 export function SettingsRouteScreen() {
   const list = useSettingsListPlacement();
@@ -55,9 +53,7 @@ export function WorkspaceSettingsList() {
   return (
     <SettingsSidebarContext value={list.sidebar ? { selected: list.selected } : null}>
       <View className="flex-1 bg-screen">
-        <I18nProvider>
-          <SettingsListContent />
-        </I18nProvider>
+        <SettingsListContent />
       </View>
     </SettingsSidebarContext>
   );
@@ -82,17 +78,6 @@ function SettingsListContent() {
 }
 
 export function SettingsListScreen(props: {
-  readonly sidebar: boolean;
-  readonly selected: string | null;
-}) {
-  return (
-    <I18nProvider>
-      <TranslatedSettingsListScreen {...props} />
-    </I18nProvider>
-  );
-}
-
-function TranslatedSettingsListScreen(props: {
   readonly sidebar: boolean;
   readonly selected: string | null;
 }) {
@@ -149,7 +134,7 @@ function ConfiguredSettingsRouteScreen() {
           <TeamSelector accountId={selectedAccountId} />
           <ConnectBillingStatus accountId={selectedAccountId} />
           <Text className="px-2 text-sm text-foreground-muted">
-            Lecturn works locally without signing in. Cloud features are optional.
+            <T>Lecturn works locally without signing in. Cloud features are optional.</T>
           </Text>
         </View>
       }
@@ -192,6 +177,7 @@ function SettingsList(props: {
   readonly connections: readonly SettingsListRow[];
 }) {
   const gt = useGT();
+  const m = useMessages();
   const insets = useSafeAreaInsets();
   // UIKit insets the scroll view by its column's safe area, which this context can report as 0.
   const bottomSafeArea = useNativeColumnLayoutMetrics()?.safeArea.bottom ?? insets.bottom;
@@ -206,12 +192,13 @@ function SettingsList(props: {
       ...indexSections,
     ],
     query,
+    m,
   );
   // Lecturn: the Connect account controls sit above Connections; a search for an account term
   // (sign in, connect) keeps them.
   const showAccounts =
     props.accounts !== undefined &&
-    filterSettingsSections([{ rows: [{ id: "account", label: "Lecturn Account" }] }], query)
+    filterSettingsSections([{ rows: [{ id: "account", label: gt("Lecturn Account") }] }], query, m)
       .length > 0;
   const accountsIndex = showAccounts
     ? sections.findIndex((section) => section.title !== undefined)
@@ -265,7 +252,6 @@ function SettingsList(props: {
 
 function useSettingsIndexSections(): SettingsListSection[] {
   const gt = useGT();
-  const language = useLanguagePreference();
   const { selectedTargets, projectGroups, selectedProjectKey } = useSettingsEnvironmentFilter();
   const noServerTargets = selectedTargets.length === 0;
   const selectedProject = projectGroups.find((group) => group.key === selectedProjectKey);
@@ -276,8 +262,9 @@ function useSettingsIndexSections(): SettingsListSection[] {
         selectedTargets.some((target) => target.environmentId === project.environmentId),
       ) ?? [];
   const projectLabel =
-    scopedProjectMembers.length > 0
+    selectedProject && scopedProjectMembers.length > 0
       ? deriveProjectGroupLabel({
+          groupKey: selectedProject.key,
           representative: scopedProjectMembers[0]!,
           members: scopedProjectMembers,
         })
@@ -297,11 +284,6 @@ function useSettingsIndexSections(): SettingsListSection[] {
       rows: [
         page("SettingsOrganization", "gearshape", gt("General")),
         page("SettingsAppearance", "paintbrush", gt("Appearance")),
-        page("SettingsLanguage", "globe", gt("Language"), {
-          value: SUPPORTED_LOCALES.includes(language)
-            ? nativeLanguageName(language)
-            : gt("System default"),
-        }),
         page("SettingsFollowUp", "bubble.left.and.bubble.right", gt("Chat")),
         ...(navigationCustomizationAvailable()
           ? [page("SettingsNavigation", "line.3.horizontal", gt("Navigation tabs"))]
@@ -331,7 +313,7 @@ function useSettingsIndexSections(): SettingsListSection[] {
         serverPage(
           "SettingsEnvironmentSourceControl",
           "arrow.triangle.branch",
-          gt("Source control"),
+          gt("Source control & issues"),
         ),
         serverPage("SettingsWorktrees", "square.on.square", gt("Worktrees")),
       ],
@@ -341,24 +323,29 @@ function useSettingsIndexSections(): SettingsListSection[] {
         serverPage("SettingsEnvironmentMaintenance", "arrow.clockwise", gt("Maintenance")),
         page("SettingsLabs", "flask", gt("Labs")),
         page("SettingsAbout", "info.circle", gt("About")),
-        page("SettingsArchive", "archivebox", gt("Archive")),
+        page(
+          "SettingsArchive",
+          "archivebox",
+          gt("Archive", { $context: "noun, settings page of archived threads" }),
+        ),
       ],
     },
   ];
 }
 
 function useContextualSection(): SettingsListSection {
+  const gt = useGT();
   const { environments } = useEnvironments();
   const navigation = useNavigation<NavigationProp<{ Contextual: { environmentId: string } }>>();
   const supported = environments.filter(
     (environment) => environment.serverConfig?.environment.capabilities.contextual === true,
   );
   return {
-    title: "Contextual",
+    title: gt("Contextual"),
     rows: supported.map((environment) => ({
       id: `contextual:${environment.environmentId}`,
       icon: "text.bubble",
-      label: `Sources and membership · ${environment.label}`,
+      label: gt("Sources and membership · {environment}", { environment: environment.label }),
       onPress: () =>
         navigation.navigate("Contextual", { environmentId: environment.environmentId }),
     })),
@@ -368,6 +355,7 @@ function useContextualSection(): SettingsListSection {
 }
 
 function useOverflowRows(): SettingsListRow[] {
+  const m = useMessages();
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
   const { layout } = useAdaptiveWorkspaceLayout();
@@ -377,7 +365,7 @@ function useOverflowRows(): SettingsListRow[] {
   return tabs.map((tab) => ({
     id: tab,
     icon: NAVIGATION_TAB_ICONS[tab],
-    label: WORKSPACE_TAB_LABELS[tab],
+    label: m(WORKSPACE_TAB_LABELS[tab]),
     onPress: () => selectTab(tab),
   }));
 }
