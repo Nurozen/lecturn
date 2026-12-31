@@ -2453,7 +2453,7 @@ async function captureIos(
       }
     }
     // Capture-only (batch-112b85): run the scene's steps by accessibility label or screen fraction.
-    const iosSteps = CAPTURE_STEPS[scene as string];
+    const iosSteps = CAPTURE_STEPS[iosShot] ?? CAPTURE_STEPS[scene as string];
     type IosFrame = { x: number; y: number; width: number; height: number };
     const iosPick = (nodes: Array<Record<string, unknown>>, last?: boolean) => {
       const items = nodes.filter((n) => /MenuItem/.test(iosKind(n)));
@@ -3309,7 +3309,7 @@ async function captureAndroid(
       for (const line of log.split("\n").filter((l) => /ReactNative|ReactNativeJS|RNScreens/.test(l)).slice(-300)) NodeProcess.stdout.write(`${tag} LOG ${line.trim()}\n`);
     }
     // Capture-only (batch-112b85): run the scene's steps by text, description or screen fraction.
-    const captureSteps = CAPTURE_STEPS[scene as string];
+    const captureSteps = CAPTURE_STEPS[shot] ?? CAPTURE_STEPS[scene as string];
     type AndroidHit = { readonly x: number; readonly y: number; readonly label: string; readonly left?: number; readonly right?: number };
     const androidHits = async (pattern: RegExp, fieldsOnly: boolean): Promise<AndroidHit[]> => {
       let xml = "";
@@ -3613,6 +3613,8 @@ Object.assign(CAPTURE_STEPS, {
   "search-empty": { steps: [{ field: /^(?:Search(?: threads)?|Suchen|Threads durchsuchen|検索|スレッドを検索)$/ }, { type: "zzqqxx" }], close: /^(?:Close search|Cancel|Close)$/ },
   "threads~31": { steps: [{ drag: CAPTURE_THREAD_ROW }] },
   "threads~32": { steps: [{ drag: /^Put the command center/ }] },
+  // The answered approval stands in the folded work group.
+  "status-rows~31": { steps: [{ tap: /^Worked for|gearbeitet$|作業しました$/, last: true }] },
   // A low settled row; after scrolling the list; after a thread was opened and left again.
   "threads~33": { steps: [{ tap: /^Settled\b|^\d+ settled threads?$/, optional: true }, { drag: /^Tune the handoff haptics/ }] },
   "threads~34": { steps: [{ swipe: [0.5, 0.7, 0.5, 0.3] }, { swipe: [0.5, 0.3, 0.5, 0.75] }, { drag: CAPTURE_THREAD_ROW }] },
