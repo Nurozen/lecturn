@@ -2045,6 +2045,8 @@ async function captureIos(
     }
     // Capture-only (F9): "pr-diff~2NN", "thread~2NN" and "threads~2NN" are timed steps; each is left 30 s after the app
     // calls it ready. The first scene is timed from the launch of the app.
+    // The first opening waits until the load of the simulator's start is gone, at most 15 minutes; the same on both sides.
+    if (sceneIndex === 1 && /^pr-diff~2\d\d$/.test(iosShot)) await quiet(900_000);
     const opening = sceneIndex === 0 ? iosStart : /^(?:pr-diff|threads?)~2\d\d$/.test(iosShot) ? await watchOpening(simulator.udid, iosShot) : null;
     if (sceneIndex > 0) opening?.request();
     await NodeFSP.writeFile(scenePath, scene);
