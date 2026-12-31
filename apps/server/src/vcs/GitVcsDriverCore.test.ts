@@ -7922,6 +7922,52 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         assert.isFalse(yield* fs.exists(`${indexPath}.lock`));
       }),
     );
+    it.effect("never leaves the index lock standing while it swaps in the refreshed index", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        // The hook sets the second the checkout ended in, so the refresh always waits it out.
+        const checkoutSecond = Date.UTC(2035, 0, 1) / 1000;
+        yield* writeTextFile(
+          cwd,
+          ".git/hooks/post-checkout",
+          '#!/bin/sh\nTZ=UTC touch -t 203501010000.00 "$(git rev-parse --git-path index)"\n',
+        );
+        yield* fs.chmod(path.join(cwd, ".git/hooks/post-checkout"), 0o755);
+        yield* TestClock.setTime(checkoutSecond * 1000 + 500);
+        const worktreePath = path.join(yield* makeTmpDir("git-worktrees-"), "swapped");
+        yield* driver.createWorktree({
+          cwd,
+          path: worktreePath,
+          refName: initialBranch,
+          newRefName: "feature/swapped",
+        });
+        const indexPath = path.resolve(
+          worktreePath,
+          yield* git(worktreePath, ["rev-parse", "--git-path", "index"]),
+        );
+        const before = NodeFS.statSync(indexPath).ino;
+
+        yield* TestClock.adjust("1 second");
+        // Anything the event loop runs in between must find no lock, as a Git command would.
+        const seenLocks = yield* Effect.promise(async () => {
+          let seen = 0;
+          // oxlint-disable-next-line lecturn/no-polling-loop-in-tests -- looks in every turn of the event loop for a lock that must never show; no event marks its absence.
+          while (NodeFS.statSync(indexPath).ino === before) {
+            if (NodeFS.existsSync(`${indexPath}.lock`)) seen++;
+            // oxlint-disable-next-line lecturn/no-real-time-wait-in-tests -- gives up one turn of the event loop, not a time.
+            await new Promise((resolve) => setImmediate(resolve));
+          }
+          return seen;
+        });
+
+        assert.equal(seenLocks, 0);
+        assert.isFalse(NodeFS.existsSync(`${indexPath}.lock`));
+      }),
+    );
     it.effect("returns the worktree when its index refresh fails", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
