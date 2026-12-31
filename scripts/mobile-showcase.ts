@@ -276,6 +276,18 @@ async function finalizeCapture(destination: string, device: ShowcaseDevice): Pro
 }
 
 // Capture-only: "<scene>~N" repeats a scene in one sequence; its frame is "<scene>-rN.png".
+/** Capture-only (F9): did a server refuse a pairing code since this launch? Then the app only repeats a spent code. */
+async function pairingCodeRefused(since: number): Promise<boolean> {
+  const folder = NodeProcess.env.F9_DIR;
+  if (!folder) return false;
+  const from = new Date(since).toISOString().slice(11, 23);
+  const names = (await NodeFSP.readdir(folder).catch(() => [])).filter((name) => /^server-pairing-\d+\.txt$/.test(name));
+  for (const name of names) {
+    const lines = (await NodeFSP.readFile(NodePath.join(folder, name), "utf8").catch(() => "")).split("\n");
+    if (lines.some((line) => line.slice(0, 12) >= from && line.includes("code-for-token ANSWERED 401"))) return true;
+  }
+  return false;
+}
 export const showcaseBaseScene = (shot: string) => shot.replace(/~\d+$/, "") as ShowcaseScene;
 const showcaseShotFile = (shot: string) => `${shot.replace(/~(\d+)$/, "-r$1")}.png`;
 
@@ -2063,10 +2075,11 @@ async function captureIos(
           throw new Error(`iOS showcase scene '${scene}' did not render within 900000ms.`);
         }
         const launcherGaveUp = await iosDevLauncherVisible(simulator.udid);
-        if (relaunches < 4 && (launcherGaveUp || Date.now() - launchedAt > 300_000)) {
+        const codeSpent = await pairingCodeRefused(launchedAt);
+        if (relaunches < 4 && (launcherGaveUp || codeSpent || Date.now() - launchedAt > 300_000)) {
           relaunches += 1;
           NodeProcess.stdout.write(
-            `Relaunching ${capture.device.id} (${launcherGaveUp ? "dev launcher gave up" : "no scene after 5 minutes"}).\n`,
+            `Relaunching ${capture.device.id} (${launcherGaveUp ? "dev launcher gave up" : codeSpent ? "a server answered 401 to a pairing code, fresh codes" : "no scene after 5 minutes"}).\n`,
           );
           await launchShowcaseApp(true);
           launchedAt = Date.now();
