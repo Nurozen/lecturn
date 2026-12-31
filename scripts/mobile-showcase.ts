@@ -1308,10 +1308,16 @@ async function buildIos(): Promise<string> {
   const derivedData = NodePath.join(MOBILE_ROOT, ".showcase/ios-derived-data");
   const started = Date.now();
   await runCommand("bash", ["scripts/capture-intel.sh"], { cwd: REPO_ROOT });
-  await runCommand("pnpm", ["exec", "expo", "prebuild", "--clean", "--platform", "ios"], {
-    cwd: MOBILE_ROOT,
-    env: MOBILE_BUILD_ENV,
-  });
+  // Capture-only: a runner can lose its network for a moment; prebuild then ends without the workspace.
+  for (let round = 1; round <= 4; round += 1) {
+    await runCommand("pnpm", ["exec", "expo", "prebuild", "--clean", "--platform", "ios"], {
+      cwd: MOBILE_ROOT,
+      env: MOBILE_BUILD_ENV,
+    }).catch((error: unknown) => NodeProcess.stdout.write(`G1 prebuild ${round}: ${String(error).slice(0, 200)}\n`));
+    if (await NodeFSP.access(NodePath.join(MOBILE_ROOT, "ios/Lecturn.xcworkspace")).then(() => true, () => false)) break;
+    NodeProcess.stdout.write(`G1 prebuild ${round} left no workspace, again in 60 s\n`);
+    await delay(60_000);
+  }
   // Capture-only: which Expo packages still link a prebuilt framework, and how long each part takes.
   const pods = await NodeFSP.readFile(NodePath.join(MOBILE_ROOT, "ios/Pods/Pods.xcodeproj/project.pbxproj"), "utf8").catch(() => "");
   const switches = [...new Set(pods.match(/\[Expo\] Switch \w+ XCFramework/g) ?? [])].sort();
