@@ -55,11 +55,21 @@ jobs:
           cache: false
           run-install: false
       - name: Fonts for Japanese
+        if: matrix.group != 'probe'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq fonts-noto-cjk
       - name: Install each version's own packages
         run: |
-          for tree in main head; do (cd "$tree" && vp install); done
+          (cd head && vp install)
+          if [ "${{ matrix.group }}" != probe ]; then (cd main && vp install); fi
+      - name: Short commands through the server's process launcher
+        if: matrix.group == 'probe'
+        run: |
+          mkdir -p "$RUNNER_TEMP/out" /tmp/fixture/stave-root /tmp/fixture/bin
+          echo '{"spaces":[]}' > /tmp/fixture/stave-root/fixture.json
+          install -m 755 tool/webshots/stave-stub.mjs /tmp/fixture/bin/stave.mjs
+          (cd head && node --version && node --no-warnings "$GITHUB_WORKSPACE/tool/webshots/launcher-probe.ts" "$GITHUB_WORKSPACE/head" /tmp/fixture/bin/stave.mjs) 2>&1 | tee "$RUNNER_TEMP/out/probe.txt"
       - name: Build both web apps
+        if: matrix.group != 'probe'
         env:
           LECTURN_RELAY_URL: ""
           VITE_LECTURN_RELAY_URL: ""
@@ -68,6 +78,7 @@ jobs:
           for tree in main head; do (cd "$tree/apps/web" && vp build > "$RUNNER_TEMP/build-$tree.log" 2>&1 || { tail -40 "$RUNNER_TEMP/build-$tree.log"; exit 1; }); done
           ls -d main/apps/web/dist head/apps/web/dist
       - name: Before and after
+        if: matrix.group != 'probe'
         run: |
           node_dir=$(dirname "$(cd head && node -p process.execPath)")
           export PATH="$node_dir:$PATH"
