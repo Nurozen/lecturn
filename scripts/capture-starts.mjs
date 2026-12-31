@@ -1,7 +1,8 @@
 // Capture-only (not for merge), F9 start job: starts the finished release apps of both sides in turn and counts the
 // connections that are replaced. node scripts/capture-starts.mjs <out folder> <minutes>
 // The connections come from the socket log of capture-tick.mjs: opened, bytes, the client's end, closed with its age.
-// SIDES = [{ side, tree, app }], the branch first. Each side has its own simulator, servers and sources.
+// SIDES = [{ side, tree, source }], the branch first. Each side has its own servers and sources. There is ONE simulator: the two apps
+// have the same identifier and are swapped in blocks (two simulators at once had a load of 301 in run 52903707421).
 import { execFile, spawn } from "node:child_process";
 import { appendFileSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -64,25 +65,29 @@ async function boot(s) {
   await must(simctl(["bootstatus", s.udid, "-b"], 900_000), "bootstatus");
 }
 
-async function startSimulator(s, like) {
-  s.udid = await must(simctl(["create", `starts-${s.side}`, like.type, like.runtime], 600_000), "create");
-  await boot(s);
-  for (const key of ["SBChamoisWindowingEnabled", "SBMedusaMultitaskingEnabled", "SBFlexibleWindowingPreviouslyEnabledAutomaticStageCreation"]) await simctl(["spawn", s.udid, "defaults", "write", "com.apple.springboard", key, "-bool", "false"]);
-  for (const domain of ["com.apple.keyboard.preferences", "com.apple.Preferences"]) await simctl(["spawn", s.udid, "defaults", "write", domain, "AutomaticMinimizationEnabled", "-bool", "NO"]);
-  await simctl(["shutdown", s.udid], 600_000); await boot(s);
-  await simctl(["ui", s.udid, "appearance", "light"]);
-  await install(s);
-  const log = openSync(join(s.dir, "app-active.txt"), "a");
-  children.push(spawn("xcrun", ["simctl", "spawn", s.udid, "log", "stream", "--style", "compact", "--level", "info", "--predicate",
+async function startSimulator(like) {
+  const sim = { side: "the", dir: out };
+  sim.udid = await must(simctl(["create", "starts", like.type, like.runtime], 600_000), "create");
+  for (const s of sides) s.udid = sim.udid;
+  await boot(sim);
+  for (const key of ["SBChamoisWindowingEnabled", "SBMedusaMultitaskingEnabled", "SBFlexibleWindowingPreviouslyEnabledAutomaticStageCreation"]) await simctl(["spawn", sim.udid, "defaults", "write", "com.apple.springboard", key, "-bool", "false"]);
+  for (const domain of ["com.apple.keyboard.preferences", "com.apple.Preferences"]) await simctl(["spawn", sim.udid, "defaults", "write", domain, "AutomaticMinimizationEnabled", "-bool", "NO"]);
+  await simctl(["shutdown", sim.udid], 600_000); await boot(sim);
+  await simctl(["ui", sim.udid, "appearance", "light"]);
+  const log = openSync(join(out, "app-active.txt"), "a");
+  children.push(spawn("xcrun", ["simctl", "spawn", sim.udid, "log", "stream", "--style", "compact", "--level", "info", "--predicate",
     'process == "Lecturn" AND category != "PointerLockState" AND category != "UIPeripheralHost" AND (eventMessage CONTAINS[c] "deactivation reason" OR eventMessage CONTAINS "applicationState" OR eventMessage CONTAINS "activationState" OR eventMessage CONTAINS "lifecycle")'],
     { stdio: ["ignore", log, log] }));
-  say(`${s.side} simulator ${s.udid} is ready`);
+  say(`simulator ${sim.udid} is ready`);
 }
 
 function keepAppLog(s) { try { appendFileSync(join(s.dir, "app-log.txt"), readFileSync(join(s.caches, "CaptureF9Log"))); } catch { /* none yet */ } }
 
+let installed = null;
 async function install(s) {
-  keepAppLog(s);
+  if (installed) keepAppLog(installed); // the other side's app may be the one that goes now
+  for (const side of sides) side.paired = false;
+  installed = s;
   await simctl(["terminate", s.udid, bundle]); await simctl(["uninstall", s.udid, bundle]); await simctl(["keychain", s.udid, "reset"]);
   await must(simctl(["install", s.udid, s.app], 600_000), "install");
   s.caches = join(await must(simctl(["get_app_container", s.udid, bundle, "data"]), "container"), "Library/Caches");
@@ -91,7 +96,7 @@ async function install(s) {
 
 async function pairingUrls(s) {
   const name = join(s.work, `pair-${(s.pairs += 1)}`); writeFileSync(name, "");
-  for (let i = 0; !existsSync(`${name}.json`); i += 1) { if (i > 480) throw new Error(`${s.side}: no pairing addresses`); await wait(250); }
+  for (let i = 0; !existsSync(`${name}.json`); i += 1) { if (i > 1_200) throw new Error(`${s.side}: no pairing addresses`); await wait(250); }
   return readFileSync(`${name}.json`, "utf8");
 }
 
@@ -186,29 +191,36 @@ try {
   const [runtime, like] = Object.entries(devices).filter(([key]) => key.includes("iOS")).flatMap(([key, list]) => list.map((d) => [key, d])).filter(([, d]) => d.name === "iPad Pro 13-inch (M5)").at(-1);
   say(`simulators like ${like.name}, ${runtime}`);
   for (const s of sides) await startSide(s); // one after the other: six at once are too much for four processors
-  for (const s of sides) await startSimulator(s, { type: like.deviceTypeIdentifier, runtime });
-  for (const s of sides) for (let i = 0; !s.paired && i < 3; i += 1) await oneStart(s, "first", false);
-  if (sides.some((s) => !s.paired)) throw new Error("a side could not be paired");
-  // The changed copy must keep its login over a restart, on both sides, or the count of paired starts means nothing.
-  for (const s of sides) {
-    const kept = await oneStart(s, "stored", false);
-    say(`CHECK ${s.side}: the changed copy starts and ${kept ? "keeps its login over a restart" : "DOES NOT keep its login over a restart"}`);
-    if (!kept) throw new Error(`${s.side}: no login after a restart`);
-  }
-  for (let round = 1; Date.now() < endAt; round += 1) {
-    const order = round % 2 ? sides : [...sides].reverse();
-    // Every eighth round is a first pairing on a freshly installed app; the paired state is then new as well.
-    const first = round % 8 === 0;
-    for (const s of order) { if (first) await install(s); await oneStart(s, first || !s.paired ? "first" : "stored", !first && round % 3 === 0); }
-    if (round % 10 === 0) summary();
+  await startSimulator({ type: like.deviceTypeIdentifier, runtime });
+  // A block: install one side, pair it, then paired starts, every third with a loaded Mac. A round is one block of each side,
+  // the order turns round. A new round starts only if the last one's time is still left, so both sides get as many starts.
+  let longest = 0;
+  for (let round = 1; Date.now() + longest < endAt; round += 1) {
+    const began = Date.now();
+    for (const s of round % 2 ? sides : [...sides].reverse()) {
+      await install(s);
+      for (let i = 0; i < 18 && loadavg()[0] > 8; i += 1) await wait(10_000);
+      for (let i = 0; !s.paired && i < 3; i += 1) await oneStart(s, "first", false);
+      if (!s.paired) { say(`${s.side}: could not be paired in this block`); continue; }
+      for (let n = 1; n <= 8; n += 1) {
+        const kept = await oneStart(s, "stored", n > 1 && n % 3 === 0);
+        if (n > 1 || s.checked) continue;
+        // The changed copy must keep its login over a restart, on both sides, or the count of paired starts means nothing.
+        say(`CHECK ${s.side}: the changed copy starts and ${kept ? "keeps its login over a restart" : "DOES NOT keep its login over a restart"}`);
+        if (!kept) throw new Error(`${s.side}: no login after a restart`);
+        s.checked = true;
+      }
+    }
+    longest = Math.max(longest, Date.now() - began);
+    say(`ROUND ${round} took ${((Date.now() - began) / 60_000).toFixed(1)} min`); summary();
   }
 } catch (error) { say(`FAILED ${error.stack}`); process.exitCode = 1; }
 load(false); summary();
+if (installed) keepAppLog(installed);
 for (const s of sides) {
-  keepAppLog(s);
   if (s.work) writeFileSync(join(s.work, "stop"), "");
 }
 await wait(15_000);
 for (const child of children) child.kill();
-for (const s of sides) if (s.udid) { await simctl(["shutdown", s.udid]); await simctl(["delete", s.udid]); }
+if (sides[0].udid) { await simctl(["shutdown", sides[0].udid]); await simctl(["delete", sides[0].udid]); }
 process.exit();
