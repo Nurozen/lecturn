@@ -9,7 +9,11 @@ import type * as NodeWorkerThreads from "node:worker_threads";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { SERVER_DATA_UPDATE_FINISHED, SERVER_DATA_UPDATE_STARTED } from "@lecturn/contracts";
+import {
+  SERVER_DATA_UPDATE_FINISHED,
+  SERVER_DATA_UPDATE_STARTED,
+  SERVER_EXIT_CODE_NEWER_DATABASE,
+} from "@lecturn/contracts";
 import * as HostProcess from "@lecturn/shared/HostProcess";
 import * as NodeSqliteClient from "@lecturn/shared/nodeSqliteClient";
 import * as Cause from "effect/Cause";
@@ -20,6 +24,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
+import * as Runtime from "effect/Runtime";
 import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
@@ -568,6 +573,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("newer data", (it
 
         assert.equal(error._tag, "NewerDatabaseError");
         assert.include(error.message, `${newerId}_FromNewer`);
+        assert.propertyVal(error, Runtime.errorExitCode, SERVER_EXIT_CODE_NEWER_DATABASE);
         assert.isTrue(NodeFS.readFileSync(dbPath).equals(bytes));
       }).pipe(Effect.scoped, Effect.provide(layerLecturnHome)),
   );
