@@ -556,7 +556,7 @@ export async function stopProcess(child: NodeChildProcess.ChildProcess): Promise
 export async function waitForPort(
   port: number,
   label = "Process",
-  timeoutMs = 60_000,
+  timeoutMs = 240_000,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
