@@ -3156,6 +3156,28 @@ it.each([false, true])(
   },
 );
 
+it.each([
+  { server: "a current server", reason: "Publishing needs the registry." },
+  { server: "an older server", reason: undefined },
+])("previews an answered approval by its reason from $server", ({ reason }) => {
+  const approval: OrchestrationV2TurnItem = {
+    ...base("answered-approval", "2026-06-20T00:00:02.000Z", 1),
+    type: "approval_request",
+    requestId: RuntimeRequestId.make("answered-approval"),
+    requestKind: "command",
+    prompt: "npm publish",
+    ...(reason === undefined ? {} : { reason }),
+  };
+  const activity = buildThreadFeed([projected(approval, 0)]).flatMap((row) =>
+    row.type === "activity-group" ? row.activities : [],
+  )[0]!;
+  const shown = reason ?? "npm publish";
+  expect(activity.detail).toBe(shown);
+  expect(activity.workEntry.detail).toBe(shown);
+  // The opened row still has the command.
+  expect(JSON.parse(activity.getFullDetail()!).item).toMatchObject({ prompt: "npm publish" });
+});
+
 it("caps live thought previews while preserving reasoning detail", () => {
   const at = "2026-06-20T00:00:02.000Z";
   const text = "Considering the pending approval\n".repeat(100);

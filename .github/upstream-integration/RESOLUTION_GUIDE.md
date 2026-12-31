@@ -2475,6 +2475,10 @@ preview tunnel, erasing deleted threads. D154, D155, D177 and D179 are upstream'
 - **Sidebar row (D169).** The row shows the environment and the hover card the branch, as upstream.
   In a Stave space our label stands in the environment's place (`SidebarThreadRow.tsx`); saga, Squire,
   app and account marks stay on the row.
+- **Answered approval row (#41769).** Upstream split the agent's reason from the prompt. The closed
+  row shows the reason, else the prompt, only in the person's own view (`showsApprovalReason`, set in
+  `ChatView.tsx`); embeds, guest pages and read-only views show the prompt. Same rule as
+  `V2ItemInspector.tsx`. The phone uses the reason in `threadActivity.ts`.
 - **Changed files (D170).** The card left the timeline, as upstream. An embed has no right panel, so
   `embed/EmbedChangedFiles.tsx` keeps a small list there.
 - **Apple Speech helper (D171).** `stageAppleSpeech` skips it with a warning when the macOS SDK is

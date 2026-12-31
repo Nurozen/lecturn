@@ -10,6 +10,7 @@ import {
   MessageId,
   ProviderDriverKind,
   RunId,
+  RuntimeRequestId,
   TurnItemId,
   type GuestShareView,
   type OrchestrationV2Run,
@@ -251,6 +252,43 @@ describe("GuestPage", () => {
     expect(socket).not.toHaveBeenCalled();
     // The composer names the thread's model, as the owner's does, with nothing to pick.
     await expect.element(screen.getByLabelText("Model: GPT-5.4")).toBeVisible();
+  });
+
+  it("shows an answered approval's operation alone", async () => {
+    using _page = visit(`/guest?share=${SHARE_ID}`);
+    using _session = vi
+      .spyOn(window, "fetch")
+      .mockImplementation(async () => new Response(null, { status: 204 }));
+    const approval = {
+      // Its own run: the page remembers which turns an earlier test opened.
+      ...itemBase("approval", 1, "run-approval"),
+      type: "approval_request",
+      requestId: RuntimeRequestId.make("request-1"),
+      requestKind: "command",
+      prompt: "npm publish",
+      reason: "Publishing needs the registry.",
+    } satisfies OrchestrationV2TurnItem;
+    using _stream = vi
+      .spyOn(window, "EventSource")
+      .mockImplementation(
+        fakeEventSource(
+          opening(
+            [run("run-approval", 1, "completed")],
+            [
+              { ...items[0]!, runId: RunId.make("run-approval") },
+              approval,
+              reply("published", 3, "Published.", "run-approval"),
+            ],
+          ),
+        ) as never,
+      );
+    const container = document.createElement("div");
+    container.style.cssText = "height: 900px; width: 900px; display: flex; flex-direction: column;";
+    await using screen = await render(<GuestPage />, { container });
+
+    await userEvent.click(screen.getByRole("button", { name: /Worked for/ }));
+    await expect.element(screen.getByText("npm publish")).toBeVisible();
+    expect(screen.container.textContent).not.toContain("Publishing needs the registry.");
   });
 
   it("shows that the thread waits for a secret, without a form for it", async () => {

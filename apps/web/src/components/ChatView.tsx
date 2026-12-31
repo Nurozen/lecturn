@@ -1815,6 +1815,7 @@ export default function ChatView(props: ChatViewProps) {
     optimisticMessages: optimisticUserMessages,
     anchoredMessages: anchoredTimelineMessages,
     attachmentUrlById: timelineAttachmentUrlById,
+    showsApprovalReason: embedPresentation === null,
     ...(serverProjection === null
       ? {}
       : {

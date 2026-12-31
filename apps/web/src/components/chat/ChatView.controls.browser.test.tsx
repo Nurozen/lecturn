@@ -30,7 +30,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
@@ -695,6 +695,42 @@ describe("ChatView controls", () => {
   });
 
   const EMBED = { projectRef: { environmentId: ENVIRONMENT_ID, projectId: PROJECT_ID } };
+
+  it.each([
+    { view: "the person's own view", embed: null, shown: "Publishing needs the registry." },
+    { view: "an embed", embed: EMBED, shown: "npm publish" },
+  ])("shows $shown on an answered approval's row in $view", async ({ embed, shown }) => {
+    seedHomeThread();
+    const approval = turnItem("approval-item", 6, RUN_2_ID, {
+      type: "approval_request",
+      requestId: RuntimeRequestId.make("answered-approval"),
+      requestKind: "command",
+      prompt: "npm publish",
+      reason: "Publishing needs the registry.",
+    });
+    const reply = fixture.items.at(-1);
+    fixture.items = [
+      ...fixture.items.slice(0, -1),
+      {
+        position: 6,
+        visibility: "local",
+        sourceThreadId: THREAD_ID,
+        sourceItemId: approval.id,
+        item: approval,
+      },
+      reply,
+    ];
+    resetHeldThreadTimeline();
+    await using screen = await mount(undefined, undefined, embed);
+    await userEvent.click(screen.getByRole("button", { name: /Worked for/ }).last());
+    const row = () => document.querySelector('[data-v2-item-type="approval_request"]');
+    await vi.waitFor(() => expect(row()?.textContent).toContain(shown));
+    expect(
+      ["npm publish", "Publishing needs the registry."].filter((text) =>
+        row()!.textContent.includes(text),
+      ),
+    ).toEqual([shown]);
+  });
 
   it("offers no fork and no edit in an embed, where the server refuses both", async () => {
     seedHomeThread();

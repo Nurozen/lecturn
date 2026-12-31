@@ -378,6 +378,7 @@ export function providerErrorPresentation(
 function projectedWorkEntry(
   row: OrchestrationV2ProjectedTurnItem,
   resolve: MessageResolver,
+  showsApprovalReason: boolean,
 ): WorkLogEntry {
   const { item } = row;
   const title = item.title?.trim() || null;
@@ -524,7 +525,7 @@ function projectedWorkEntry(
       return {
         ...common,
         label: title ?? resolve(msg("Approval requested")),
-        detail: item.prompt ?? item.requestKind,
+        detail: (showsApprovalReason && item.reason?.trim()) || (item.prompt ?? item.requestKind),
         toolData: item,
       };
     case "user_input_request":
@@ -557,6 +558,8 @@ export interface TimelineEntriesInput {
   readonly nodes?: ReadonlyArray<OrchestrationV2ExecutionNode>;
   readonly plans?: ReadonlyArray<OrchestrationV2PlanArtifact>;
   readonly resolve?: MessageResolver;
+  /** Only the person's own view: embeds, guest pages and read-only views show the prompt alone. */
+  readonly showsApprovalReason?: boolean;
 }
 
 export interface TimelineEntriesProjection {
@@ -744,7 +747,11 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
       continue;
     }
 
-    const workEntry = projectedWorkEntry(row, input.resolve ?? m);
+    const workEntry = projectedWorkEntry(
+      row,
+      input.resolve ?? m,
+      input.showsApprovalReason === true,
+    );
     const mcpApp = item.type === "dynamic_tool" ? mcpAppFromToolItem(item) : undefined;
     entries.push({
       id: item.id,
@@ -989,7 +996,8 @@ function reuseTimelineEntries(
     !shallow(input.attempts, before.attempts) ||
     !shallow(input.nodes, before.nodes) ||
     !samePlanStatuses(input.plans, before.plans) ||
-    input.resolve !== before.resolve
+    input.resolve !== before.resolve ||
+    input.showsApprovalReason !== before.showsApprovalReason
   ) {
     return null;
   }
