@@ -50,6 +50,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { LecturnHookRejectedError } from "../orchestration-v2/fork/LecturnOrchestrationHooks.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Metrics from "../observability/Metrics.ts";
@@ -88,6 +89,8 @@ export const scheduledTaskIdForCommand = (commandId: CommandId) =>
   ScheduledTaskId.make(`scheduled-task:${commandId}`);
 const isScheduledTaskError = Schema.is(ScheduledTaskError);
 const isOrchestratorDispatchError = Schema.is(OrchestratorDispatchError);
+const isThreadLaunchError = Schema.is(ThreadLaunchService.ThreadLaunchError);
+const isHookRejected = Schema.is(LecturnHookRejectedError);
 const PROMPT_TOO_LONG = "The filled-in prompt is too long.";
 const WEBHOOK_DELIVERY_RETENTION = 50;
 const WEBHOOK_DEDUPE_DELIVERY_RETENTION = 20;
@@ -405,6 +408,10 @@ function errorMessage(error: unknown): string {
 
 function dispatchErrorMessage(cause: Cause.Cause<unknown>): string {
   const failure = Cause.squash(cause);
+  // Lecturn: why a hook refused the launch, such as a worktree in a Stave space, is for the user.
+  if (isThreadLaunchError(failure) && isHookRejected(failure.cause)) {
+    return failure.cause.reason;
+  }
   // Direct orchestration refusals are user-facing; nested defects can contain private data.
   return isOrchestratorDispatchError(failure) && typeof failure.cause === "string"
     ? (userFacingDispatchErrorMessage(failure.cause) ?? errorMessage(failure))
@@ -1628,11 +1635,13 @@ export const layer = Layer.effect(
               keepsSecret: false,
               replacesSecret: false,
             };
-      // A folder that is not a Git repository, Scratch included, cannot hold a worktree.
+      // A folder that is not a Git repository, Scratch included, cannot hold a worktree. Lecturn: in
+      // a Stave space the task keeps it, so its run is refused there and does not move to the folder.
       const workspaceStrategy: ScheduledTask["workspaceStrategy"] =
         input.workspaceStrategy.type === "worktree" &&
         ((yield* managedFolders.isScratchProject(input.projectId)) ||
-          (yield* threadLaunch.isNonGitProject(input.projectId)))
+          ((yield* threadLaunch.isNonGitProject(input.projectId)) &&
+            !(yield* threadLaunch.isInStaveSpace(input.projectId))))
           ? { type: "root" }
           : input.workspaceStrategy;
       const scheduleUnchanged =

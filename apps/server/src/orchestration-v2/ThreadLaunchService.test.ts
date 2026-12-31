@@ -57,6 +57,8 @@ import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.t
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { STAVE_WORKTREE_FORBIDDEN_MESSAGE } from "../stave/StaveAdmission.ts";
+import { STAVE_MANIFEST_FILE_NAME } from "../stave/staveManifest.ts";
 import * as ScheduledTasks from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
@@ -165,6 +167,7 @@ interface HarnessOptions {
     dispatch: ThreadManagement.ThreadManagementService["Service"]["dispatch"],
   ) => ReturnType<ThreadManagement.ThreadManagementService["Service"]["dispatch"]>;
   readonly isGitRepository?: CheckpointStore.CheckpointStore["Service"]["isGitRepository"];
+  readonly workspaceRoot?: string;
 }
 
 function makeHarness(options: HarnessOptions = {}) {
@@ -228,7 +231,10 @@ function makeHarness(options: HarnessOptions = {}) {
       getById: (id) =>
         Effect.succeed(
           id === projectId
-            ? Option.some(project)
+            ? Option.some({
+                ...project,
+                workspaceRoot: options.workspaceRoot ?? project.workspaceRoot,
+              })
             : id === otherProjectId
               ? Option.some(otherProject)
               : Option.none(),
@@ -2804,6 +2810,7 @@ it.effect("shared intake preserves durable attachment bytes after a lost launch 
           ),
         checkWorktreeBase: launches.checkWorktreeBase,
         isNonGitProject: launches.isNonGitProject,
+        isInStaveSpace: launches.isInStaveSpace,
         retryPreparation: launches.retryPreparation,
         prepareRun: launches.prepareRun,
       }),
@@ -4175,6 +4182,69 @@ it.effect(
         ),
       );
     }),
+);
+
+it.effect.each([
+  { createdBy: "user", creationSource: "web", folder: "root" },
+  { createdBy: "user", creationSource: "web", folder: "inside" },
+  // What `schedule_task` saves for an agent without a thread to bind to.
+  { createdBy: "agent", creationSource: "mcp", folder: "root" },
+] as const)(
+  "keeps the worktree of a task by $createdBy in a Stave space ($folder) and refuses its run (Lecturn)",
+  ({ createdBy, creationSource, folder }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const space = yield* fs.makeTempDirectoryScoped({ prefix: "launch-stave-space-" });
+      yield* fs.writeFileString(path.join(space, STAVE_MANIFEST_FILE_NAME), "version: 1\n");
+      const workspaceRoot = folder === "root" ? space : path.join(space, "member", "docs");
+      yield* fs.makeDirectory(workspaceRoot, { recursive: true });
+      const harness = makeHarness({ workspaceRoot, isGitRepository: () => Effect.succeed(false) });
+      const layerLaunch = harness.layer.pipe(
+        Layer.provide(
+          withLecturnHooks({
+            name: "test-stave",
+            beforeWorktreeProvision: () =>
+              Effect.fail(
+                new LecturnOrchestrationHooks.LecturnHookRejectedError({
+                  hook: "beforeWorktreeProvision",
+                  contribution: "test-stave",
+                  reason: STAVE_WORKTREE_FORBIDDEN_MESSAGE,
+                }),
+              ),
+          }),
+        ),
+      );
+      const layerScheduledTasks = ScheduledTasks.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            layerLaunch,
+            NodeCrypto.layer,
+            Scheduler.layer,
+            Layer.mock(SecretRequests.SecretRequests)({}),
+            ManagedPolicy.layerTest(),
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const tasks = yield* ScheduledTasks.ScheduledTaskService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const { task } = yield* tasks.upsert({
+          ...scheduledTaskInput("scheduled-task:stave", projectId),
+          createdBy,
+          creationSource,
+        });
+        assert.deepEqual(task.workspaceStrategy, worktreeStrategy);
+
+        const ran = yield* tasks.runNow({ id: task.id });
+        assert.equal(ran.task.lastRunStatus, "failed");
+        assert.equal(ran.task.lastRunError, STAVE_WORKTREE_FORBIDDEN_MESSAGE);
+        assert.isNull(ran.threadId);
+        assert.deepEqual(ran.task.workspaceStrategy, worktreeStrategy);
+        assert.isEmpty(yield* threads.listProjectThreads({ projectId, includeSubagents: true }));
+        assert.equal(harness.createWorktree.mock.calls.length, 0);
+      }).pipe(Effect.provide(Layer.mergeAll(layerLaunch, layerScheduledTasks)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it.effect("asks again where the worktree is made, after the launch was admitted (Lecturn)", () =>
