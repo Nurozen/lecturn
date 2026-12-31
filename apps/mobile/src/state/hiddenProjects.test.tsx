@@ -1,4 +1,6 @@
+import * as ProjectGrouping from "@lecturn/client-runtime/state/project-grouping";
 import { buildProjectGroups } from "@lecturn/client-runtime/state/project-grouping";
+import { planProjectRemoval } from "@lecturn/client-runtime/state/projects";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -133,6 +135,85 @@ describe("projects and threads the lists hide", () => {
     }
     expect(handed).toBe(true);
     expect(managed).toEqual([app]);
+  });
+
+  it.each([
+    { kind: "an app project", removed: app, left: ["space", "plain"] },
+    { kind: "an archived Stave space", removed: space, left: ["rocket", "plain"] },
+    { kind: "an ordinary project", removed: plain, left: ["rocket", "space"] },
+  ])("$kind can be removed on the Projects page and leaves its list", async ({ removed, left }) => {
+    let remaining = projects;
+    const groups = () =>
+      buildProjectGroups({
+        projects: remaining,
+        settings: { sidebarProjectGroupingMode: "separate", sidebarProjectGroupingOverrides: {} },
+      });
+    const targets = [stubbed({ environmentId, label: "Mac" })];
+    const requests: unknown[] = [];
+    const confirm = vi.fn((dialog: { readonly onConfirm: () => void }) => dialog.onConfirm());
+    let selectedKey = groups().find((group) => group.representative.id === removed.id)?.key ?? null;
+    let pressRemove: (() => void) | undefined;
+    const { SettingsProjectOverviewRouteScreen } = loadStubbedModule({
+      file: "src/features/settings/SettingsProjectOverviewRouteScreen.tsx",
+      modules: {
+        "@lecturn/client-runtime/state/project-grouping": ProjectGrouping,
+        "@lecturn/client-runtime/state/projects": { planProjectRemoval },
+        "./settings-environment-filter": {
+          useSettingsEnvironmentFilter: () => ({
+            availableTargets: targets,
+            selectedTargets: targets,
+            projectGroups: groups(),
+            selectedProjectKey: selectedKey,
+            getSelectedProjectKey: () => selectedKey,
+            selectProject: (key: string | null) => {
+              selectedKey = key;
+            },
+          }),
+        },
+        "../../state/entities": { useThreadShells: () => threads },
+        "../../state/olderSettledShelf": { readUnloadedThreadCount: () => 0 },
+        "../../state/projectRepositories": { offersProjectRepositories: () => false },
+        "../../state/projects": { projectEnvironment: { delete: "delete", update: "update" } },
+        "../../state/session": {
+          readEnvironmentScope: () => true,
+          useEnvironmentsWithScope: () => new Set([environmentId]),
+        },
+        "../../state/use-atom-command": {
+          useAtomCommand:
+            (command: string) =>
+            async (request: { readonly input: { readonly projectId: ProjectId } }) => {
+              requests.push([command, request]);
+              remaining = remaining.filter((entry) => entry.id !== request.input.projectId);
+              return { _tag: "Success" };
+            },
+        },
+        "../../state/use-composer-drafts": stubbed({
+          findNewTaskDraftKeys: () => [],
+          waitForComposerDraftsLoaded: async () => {},
+        }),
+        "../../components/ui/Dialog": { confirm },
+        "../../components/ui/ListActionRow": {
+          ListActionRow: (row: {
+            readonly label: string;
+            readonly disabled: boolean;
+            readonly onPress: () => void;
+          }) => {
+            if (row.label === "Remove project" && !row.disabled) pressRemove = row.onPress;
+            return null;
+          },
+        },
+      },
+    });
+    renderStubbed(SettingsProjectOverviewRouteScreen);
+    pressRemove?.();
+
+    await vi.waitFor(() => expect(selectedKey).toBeNull());
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(requests).toEqual([
+      ["delete", { environmentId, input: { projectId: removed.id, force: true } }],
+    ]);
+    const listed = settingsScopeProjectGroups(groups(), [{ environmentId }], selectedKey, true);
+    expect(listed.map((group) => group.representative.id).toSorted()).toEqual(left.toSorted());
   });
 
   it("are never the thread a pull request link opens", () => {
