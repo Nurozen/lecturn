@@ -70,19 +70,21 @@ export async function noteMemory(udid, shot) {
 }
 
 /** What the memory is made of. These tools may hold the app, so this comes last, when nothing is measured any more. */
-export async function noteKinds() {
+export async function noteKinds(when = "end") {
   if (!out()) return;
-  const { pid } = await app();
+  const { pid, rss } = await app();
+  note(`KINDS ${when} rss ${rss}`);
   if (!pid) return note("KINDS no app");
   for (const [name, args] of [["footprint", ["/usr/bin/footprint", "-p", pid]], ["vmmap", ["/usr/bin/vmmap", "--summary", pid]]]) {
     const at = Date.now();
-    writeFileSync(join(out(), `memory-${name}.txt`), await run("sudo", ["-n", ...args], 180_000));
-    note(`KINDS ${name} of ${pid} took ${Date.now() - at} ms`);
+    const said = await run("sudo", ["-n", ...args], 180_000);
+    writeFileSync(join(out(), `memory-${when}-${name}.txt`), said);
+    note(`KINDS ${when} ${name} of ${pid} took ${Date.now() - at} ms ${/(?:Physical footprint|Footprint|phys_footprint):\s*[\d.]+ ?\w+/.exec(said)?.[0] ?? ""}`);
   }
 }
 
-/** The page's own part of a picture, 688 points wide: no thread list (its ages change) and no status bar. */
-export function pane(file) {
+/** The page's own part of a picture, 688 points wide: no status bar, and beside a pull request no thread list. */
+export function pane(file, whole = false) {
   const small = `${file}.bmp`;
   const size = execFileSync("sips", ["-g", "pixelWidth", "-g", "pixelHeight", file], { encoding: "utf8" });
   const [width, height] = [/pixelWidth: (\d+)/, /pixelHeight: (\d+)/].map((pattern) => Number(pattern.exec(size)?.[1]));
@@ -97,7 +99,7 @@ export function pane(file) {
   const points = [];
   for (let y = Math.round(h * 0.04); y < h; y += 1) {
     const row = start + (signed < 0 ? y : h - 1 - y) * line;
-    for (let x = Math.round(w * 0.285); x < w; x += 1) points.push(data[row + x * step], data[row + x * step + 1], data[row + x * step + 2]);
+    for (let x = whole ? 0 : Math.round(w * 0.285); x < w; x += 1) points.push(data[row + x * step], data[row + x * step + 1], data[row + x * step + 2]);
   }
   return points;
 }
@@ -119,8 +121,9 @@ function analyse(folder) {
       if (file && existsSync(file)) frames.push({ file, k: Number(m[1]), at: Number(m[2]), took: Number(m[3]), cpu: Number(m[4]), rss: Number(m[5]) });
     }
     if (frames.length < 2) { result.push(`RESULT ${shot} too few pictures (${frames.length})`); continue; }
-    const last = pane(frames.at(-1).file);
-    for (const frame of frames) frame.off = difference(pane(frame.file), last);
+    const whole = !shot.startsWith("pr-diff");
+    const last = pane(frames.at(-1).file, whole);
+    for (const frame of frames) frame.off = difference(pane(frame.file, whole), last);
     let first = frames.length - 1;
     while (first > 0 && frames[first - 1].off < SAME) first -= 1;
     const done = frames[first];
