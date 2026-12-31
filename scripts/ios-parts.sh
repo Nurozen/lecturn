@@ -53,9 +53,15 @@ starts() { # F9 start job. Words: starts:<minutes>, main:<commit>:<run with main
   if [ ! -e "$tree/ready" ]; then # main's sources for main's servers, and main's finished app
     rm -rf "$t"; mkdir -p "$t"; gh run download "$from" -R "$GITHUB_REPOSITORY" -n ios-showcase-app -D "$t"
     (cd "$t" && shasum -a 256 -c app.sha256 && tar -xzf app.tgz); cat "$t/APP"; grep -qx "release $(uname -m)" "$t/APP"
-    git fetch --depth 1 origin "$sha"
-    git worktree add --detach --no-checkout "$tree" "$sha"
-    (cd "$tree" && git checkout "$sha" -- . ':(exclude).repos' && vp install --filter=@lecturn/scripts... --filter=lecturn...)
+    # A plain worktree gets all files in one download and leaves .repos out like this checkout ("checkout <sha> -- ." fetched
+    # them one by one, 45 minutes in run 52894431469). The left-over of a failed try is removed first.
+    for i in 1 2 3; do
+      rm -rf "$tree"; git worktree prune
+      git fetch --depth 1 origin "$sha" && git worktree add --detach "$tree" "$sha" 2>&1 | tail -1 && break
+      [ "$i" -lt 3 ] || exit 1; sleep 20
+    done
+    date -u; ls "$tree"; [ ! -e "$tree/.repos" ]
+    (cd "$tree" && vp install --filter=@lecturn/scripts... --filter=lecturn...); date -u
     cp scripts/capture-servers.ts "$tree/scripts/"; cmp scripts/capture-tick.mjs "$tree/scripts/capture-tick.mjs"
     touch "$tree/ready"
   fi
