@@ -1308,10 +1308,16 @@ async function buildIos(): Promise<string> {
   const derivedData = NodePath.join(MOBILE_ROOT, ".showcase/ios-derived-data");
   const started = Date.now();
   await runCommand("bash", ["scripts/capture-intel.sh"], { cwd: REPO_ROOT });
-  await runCommand("pnpm", ["exec", "expo", "prebuild", "--clean", "--platform", "ios"], {
-    cwd: MOBILE_ROOT,
-    env: MOBILE_BUILD_ENV,
-  });
+  // Capture-only: a runner can lose its network for a moment; prebuild then ends without the workspace.
+  for (let round = 1; round <= 4; round += 1) {
+    await runCommand("pnpm", ["exec", "expo", "prebuild", "--clean", "--platform", "ios"], {
+      cwd: MOBILE_ROOT,
+      env: MOBILE_BUILD_ENV,
+    }).catch((error: unknown) => NodeProcess.stdout.write(`G1 prebuild ${round}: ${String(error).slice(0, 200)}\n`));
+    if (await NodeFSP.access(NodePath.join(MOBILE_ROOT, "ios/Lecturn.xcworkspace")).then(() => true, () => false)) break;
+    NodeProcess.stdout.write(`G1 prebuild ${round} left no workspace, again in 60 s\n`);
+    await delay(60_000);
+  }
   // Capture-only: which Expo packages still link a prebuilt framework, and how long each part takes.
   const pods = await NodeFSP.readFile(NodePath.join(MOBILE_ROOT, "ios/Pods/Pods.xcodeproj/project.pbxproj"), "utf8").catch(() => "");
   const switches = [...new Set(pods.match(/\[Expo\] Switch \w+ XCFramework/g) ?? [])].sort();
@@ -2039,6 +2045,8 @@ async function captureIos(
     }
     // Capture-only (F9): "pr-diff~2NN", "thread~2NN" and "threads~2NN" are timed steps; each is left 30 s after the app
     // calls it ready. The first scene is timed from the launch of the app.
+    // The first opening waits until the load of the simulator's start is gone, at most 15 minutes; the same on both sides.
+    if (sceneIndex === 1 && /^pr-diff~2\d\d$/.test(iosShot)) await quiet(900_000);
     const opening = sceneIndex === 0 ? iosStart : /^(?:pr-diff|threads?)~2\d\d$/.test(iosShot) ? await watchOpening(simulator.udid, iosShot) : null;
     if (sceneIndex > 0) opening?.request();
     await NodeFSP.writeFile(scenePath, scene);
@@ -2571,7 +2579,11 @@ async function captureIos(
           const pane = (scene as string) === "files-scroll" && screen.width > 700;
           const [x1, x2] = pane ? [0.85, 0.85] : [px1, px2];
           await runAxe(simulator.udid, ["swipe", "--start-x", String(Math.round(screen.width * x1)), "--start-y", String(Math.round(screen.height * y1)), "--end-x", String(Math.round(screen.width * x2)), "--end-y", String(Math.round(screen.height * y2)), "--duration", "0.5"]).catch(() => undefined);
-        } else if (step.tapAt) await runAxe(simulator.udid, ["tap", "-x", String(Math.round(screen.width * step.tapAt[0])), "-y", String(Math.round(screen.height * step.tapAt[1]))]).catch(() => undefined);
+        } else if (step.back) {
+          // The iPad's list stays beside the thread, there is no way back to take.
+          if (screen.width <= 700) await iosSwipeBack();
+        }
+        else if (step.tapAt) await runAxe(simulator.udid, ["tap", "-x", String(Math.round(screen.width * step.tapAt[0])), "-y", String(Math.round(screen.height * step.tapAt[1]))]).catch(() => undefined);
         else if (step.pressAt) await iosTouch(screen.width * step.pressAt[0], screen.height * step.pressAt[1]);
         else if (step.field) {
           let field = await iosField(step.field);
@@ -2586,16 +2598,52 @@ async function captureIos(
           await runAxe(simulator.udid, ["swipe", "--start-x", x, "--start-y", String(y), "--end-x", x, "--end-y", String(pinnedY), "--duration", "2"]).catch(() => undefined);
         } else if (hit && step.drag) {
           // Far enough to open both buttons (116 points), too short for the full swipe.
-          const f = hit.frame as IosFrame;
-          const y = String(Math.round(f.y + f.height / 2));
-          const from = Math.round(f.x + f.width - 24);
-          // A slow simulator can miss a swipe of few moves: look whether the row moved, then try finer and slower ones.
-          for (const [length, duration, delta] of [[135, "1.2", ""], [150, "1.6", "6"], [150, "3", "4"]] as const) {
-            await runAxe(simulator.udid, ["swipe", "--start-x", String(from), "--start-y", y, "--end-x", String(from - length), "--end-y", y, "--duration", duration, ...(delta ? ["--delta", delta] : [])]).catch((error: unknown) => NodeProcess.stdout.write(`ios ${iosShot} drag failed: ${String(error)}\n`));
+          let f = hit.frame as IosFrame;
+          const swipe = async (startX: number, endX: number, atY: number, duration: string, delta: string) =>
+            runAxe(simulator.udid, ["swipe", "--start-x", String(Math.round(startX)), "--start-y", String(Math.round(atY)), "--end-x", String(Math.round(endX)), "--end-y", String(Math.round(atY)), "--duration", duration, ...(delta ? ["--delta", delta] : [])]).catch((error: unknown) => NodeProcess.stdout.write(`ios ${iosShot} drag failed: ${String(error)}\n`));
+          const find = (all: Array<Record<string, unknown>>) => iosPick(all.filter((n) => step.drag!.test(String(n.AXLabel ?? "")) && ((n.frame as IosFrame | undefined)?.height ?? 999) < 260))?.frame as IosFrame | undefined;
+          const names = (all: Array<Record<string, unknown>>) => all.map((n) => String(n.AXLabel ?? ""));
+          // A row left open by the picture before this one is closed first, so every try meets closed rows.
+          const open = nodes.find((n) => {
+            const title = /^(?:Settle|Un-?settle) (.+)$/i.exec(String(n.AXLabel ?? ""))?.[1];
+            const button = n.frame as IosFrame | undefined;
+            // The buttons may be listed while they lie under the closed row, so the row must end left of them.
+            return title !== undefined && button !== undefined && nodes.some((m) => String(m.AXLabel ?? "").startsWith(title) && ((m.frame as IosFrame | undefined)?.height ?? 999) < 260 && (m.frame as IosFrame).x + (m.frame as IosFrame).width < button.x + 12);
+          })?.frame as IosFrame | undefined;
+          if (open) {
+            await swipe(open.x - 30, open.x + 110, open.y + open.height / 2, "0.4", "8");
+            await delay(2_000);
+            f = find(await iosNodes()) ?? f;
+            NodeProcess.stdout.write(`DRAG-CLOSE ios ${iosShot} button=${JSON.stringify(open)} row now=${JSON.stringify(f)}\n`);
+          }
+          // First quick, as a finger does it; then slower ones. After a miss the menu is closed and the list asked for anew.
+          for (const [index, [length, duration, delta]] of ([[150, "0.3", "8"], [135, "1.2", ""], [150, "1.6", "6"], [150, "3", "4"]] as const).entries()) {
+            const from = f.x + f.width - 24;
+            const began = Date.now();
+            await swipe(from, from - length, f.y + f.height / 2, duration, delta);
+            const ended = Date.now();
             await delay(2_500);
-            const now = iosPick((await iosNodes()).filter((n) => step.drag!.test(String(n.AXLabel ?? "")) && ((n.frame as IosFrame | undefined)?.height ?? 999) < 260))?.frame as IosFrame | undefined;
-            NodeProcess.stdout.write(`DRAG ios ${iosShot} length=${length} s=${duration} delta=${delta || "50"} x before=${f.x} after=${now?.x ?? "gone"}\n`);
-            if (!now || now.x < f.x - 40) break;
+            const after = await iosNodes();
+            const now = find(after);
+            const labels = names(after);
+            const menu = labels.some((label) => label === "Copy thread ID");
+            const result = now && now.x < f.x - 40 ? "OPENED" : menu ? "MENU" : now ? "MISS" : "GONE";
+            NodeProcess.stdout.write(`DRAG ios ${capture.device.id} ${iosShot} try=${index + 1} length=${length} s=${duration} delta=${delta || "50"} x before=${f.x} after=${now?.x ?? "gone"} ${result} axe from=${began} to=${ended} select-a-thread=${labels.includes("Select a thread")}\n`);
+            if (result === "OPENED") break;
+            await runCommand("xcrun", ["simctl", "io", simulator.udid, "screenshot", "--type=jpeg", NodePath.join(showcaseCaptureDirectory(outputDirectory, capture), `miss-text${NodeProcess.env.CAPTURE_TEXT ?? "16"}-${iosShot.replace("~", "-r")}-${index + 1}.jpg`)]).catch(() => undefined);
+            if (menu) await runAxe(simulator.udid, ["tap", "-x", String(Math.round(screen.width * (screen.width > 700 ? 0.9 : 0.03))), "-y", String(Math.round(screen.height * 0.25))]).catch(() => undefined);
+            await delay(1_500);
+            for (const next of ["environments", scene as string] as const) {
+              await NodeFSP.rm(readyPath, { force: true });
+              await NodeFSP.writeFile(scenePath, next);
+              await waitForIosShowcaseScene(simulator.udid, next as typeof scene, 60_000).catch((error: unknown) => NodeProcess.stdout.write(`ios ${iosShot} reset to ${next}: ${String(error)}\n`));
+            }
+            await delay(2_000);
+            const again = await iosNodes();
+            const row = find(again);
+            NodeProcess.stdout.write(`DRAG-RESET ios ${iosShot} row=${JSON.stringify(row ?? null)} menu=${names(again).includes("Copy thread ID")} select-a-thread=${names(again).includes("Select a thread")}\n`);
+            if (!row) break;
+            f = row;
           }
         } else if (hit && step.press) {
           const f = hit.frame as IosFrame;
@@ -3686,9 +3734,9 @@ Object.assign(CAPTURE_STEPS, {
   "threads~32": { steps: [{ drag: /^Put the command center/ }] },
   "threads~33": { steps: [{ tap: /^Settled\b|^\d+ settled threads?$/, optional: true }, { drag: /^Tune the handoff haptics/ }] },
   "swipe-large~31": { steps: [{ drag: CAPTURE_THREAD_ROW }] },
-  "threads~34": { steps: [{ film: "start" }, { tab: /^(?:PRs?|Issues?)$/ }, { tab: /^Apps$/ }, { tab: /^Usage$/ }, { tab: /^Settings$/ }, { tab: /^Chats$/ }, { tab: /^(?:PRs?|Issues?)$/ }, { film: "stop" }] },
-  // Issues shares the tab with pull requests; the app remembers the choice, so after a new start (~502) the first visit builds it.
-  "threads~35": { steps: [{ film: "start" }, { tab: /^(?:PRs?|Issues?)$/ }, { tap: /(?:switch list|Liste wechseln|リストを切り替え)$/, optional: true }, { tap: /^Issues?$/, optional: true }, { wait: 8_000 }, { keep: "issues" }, { field: /^Search/ }, { wait: 3_000 }, { keep: "search" }, { film: "stop" }] },
+  // The same row after scrolling the list; after a thread was opened and left again.
+  "threads~34": { steps: [{ swipe: [0.5, 0.7, 0.5, 0.3] }, { swipe: [0.5, 0.3, 0.5, 0.75] }, { drag: CAPTURE_THREAD_ROW }] },
+  "threads~35": { steps: [{ tap: /^Put the command center/ }, { wait: 4_000, optional: true }, { back: true }, { drag: CAPTURE_THREAD_ROW }] },
   "threads~36": { steps: [{ film: "start" }, { tab: /^(?:PRs?|Issues?)$/ }, { tab: /^Settings$/ }, { tab: /^Chats$/ }, { field: /^Search/ }, { wait: 3_000 }, { keep: "search" }, { film: "stop" }] },
   "swipe-large": { steps: [{ swipe: [0.5, 0.6, 0.5, 0.42], only: "android" }, { drag: CAPTURE_THREAD_ROW, only: "android" }] },
   "command-palette-end": { steps: [{ swipe: [0.5, 0.42, 0.5, 0.26] }, { swipe: [0.5, 0.42, 0.5, 0.26] }, { swipe: [0.5, 0.42, 0.5, 0.26] }] },

@@ -106,6 +106,7 @@ capture() { # one group of scenes; groups after the first start from the thread 
     N) export F9_SWITCHES="tabs=new rows=new$text" ;;
     O) export F9_SWITCHES="tabs=old rows=old$text" ;;
     T) export F9_SWITCHES="tabs=new rows=old$text" ;;
+    F) ;; # the final head's own app, it has no switches
     *) echo "unknown variant $variant"; exit 1 ;;
   esac
   [[ "${list[0]}" =~ ^(threads|device-approval)$ ]] || list=("threads~9$1" "${list[@]}")

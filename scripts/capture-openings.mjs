@@ -87,10 +87,10 @@ async function stream(udid, folder, shot, fps) {
 }
 
 /** The start of the simulator loads the Mac for minutes. Waits, on both sides alike, for a quieter machine, at most 5 minutes. */
-export async function quiet() {
+export async function quiet(atMost = 300_000) {
   if (!out()) return;
   const from = Date.now(); let load = 0;
-  do { load = Number((await run("sysctl", ["-n", "vm.loadavg"])).split(/\s+/)[1]); if (load < 40) break; await sleep(5_000); } while (Date.now() - from < 300_000);
+  do { load = Number((await run("sysctl", ["-n", "vm.loadavg"])).split(/\s+/)[1]); if (load < 40) break; await sleep(5_000); } while (Date.now() - from < atMost);
   note(`QUIET load ${load} after ${Date.now() - from} ms`);
 }
 
