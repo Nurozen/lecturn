@@ -112,6 +112,24 @@ if (mode === "use") {
       api.close();
       return JSON.stringify(answer);
     });
+    // Here the server itself starts the commands, not this script.
+    await check("the server runs git", async () => {
+      const api = await connect(app, name);
+      const answer = await api.must("vcs.listRefs", { cwd: repo });
+      api.close();
+      const current = answer.refs.find((ref) => ref.current)?.name;
+      if (!answer.isRepo || !current) throw new Error(JSON.stringify(answer));
+      return `on branch ${current}, ${answer.refs.length} refs`;
+    });
+    await check("the server runs Stave and knows its commands", async () => {
+      const api = await connect(app, name);
+      const { runnable, runnableError, features } = await api.must("stave.getStatus");
+      api.close();
+      const known = features?.commands.filter((command) => command.available).length ?? 0;
+      const facts = JSON.stringify({ runnable, runnableError, source: features?.source, known, of: features?.commands.length, unsupported: features?.unsupportedOperations });
+      if (!runnable?.version || known === 0 || features.unsupportedOperations.length > 0) throw new Error(facts);
+      return facts;
+    });
     await check("the window shows the thread and its message", () => showsThread(page, TITLE, FIRST));
     await picture(page, "2-thread");
     await page.evaluate(([key]) => localStorage.setItem(key, "kept"), [PROBE]).catch((error) => say("no localStorage probe", error.message));
