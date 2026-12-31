@@ -1,5 +1,8 @@
 import { EnvironmentId, ThreadId } from "@lecturn/contracts";
-import type { RelayAgentActivityState } from "@lecturn/contracts/relay";
+import {
+  HASHED_RECIPIENT_MIN_APP_VERSION,
+  type RelayAgentActivityState,
+} from "@lecturn/contracts/relay";
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
 import * as Effect from "effect/Effect";
@@ -22,11 +25,7 @@ import * as LiveActivities from "./LiveActivities.ts";
 import * as FcmDeliveryQueueSender from "./FcmDeliveryQueueSender.ts";
 import * as FcmClient from "./FcmClient.ts";
 import * as FcmDeliveries from "./FcmDeliveries.ts";
-import {
-  androidActivityData,
-  fitFcmData,
-  HASHED_RECIPIENT_MIN_APP_VERSION,
-} from "./fcmPayloads.ts";
+import { androidActivityData, fitFcmData } from "./fcmPayloads.ts";
 import { makeAggregateState } from "./agentActivityAggregate.ts";
 
 const aggregateFor = (states: ReadonlyArray<RelayAgentActivityState>) =>
