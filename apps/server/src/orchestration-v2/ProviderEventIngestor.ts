@@ -398,6 +398,9 @@ export const layer: Layer.Layer<
       },
     );
 
+    /** Requests that a completed turn kept and that are not stored yet: either can come first. */
+    const keptUnstored = new Set<RuntimeRequestId>();
+
     /** The turn's end is already stored, so a failure here must not fail the run with it. */
     const releaseApprovals = Effect.fn("ProviderEventIngestor.releaseApprovals")(
       function* (
@@ -412,13 +415,14 @@ export const layer: Layer.Layer<
         const open = projections
           .getThreadRecords(threadId, ["runtimeRequests"], { runtimeRequestStatuses: ["pending"] })
           .pipe(
-            Effect.map(({ runtimeRequests }) =>
-              runtimeRequests.filter(
+            Effect.map(({ runtimeRequests }) => {
+              for (const { id } of runtimeRequests) keptUnstored.delete(id);
+              return runtimeRequests.filter(
                 (request) =>
                   request.providerTurnId === providerTurnId &&
                   (takesFeedback(request) || (outlives(request) && isUnmarkedApproval(request))),
-              ),
-            ),
+              );
+            }),
           );
         if ((yield* open).length === 0) return [];
         // Read again and stored in one transaction, so an answer cannot land between and be undone.
@@ -719,6 +723,8 @@ export const layer: Layer.Layer<
                   ];
             }
             case "provider_turn.updated":
+              if (input.event.providerTurn.status === "completed")
+                input.event.retainedRuntimeRequestIds?.forEach((id) => keptUnstored.add(id));
               return [
                 ...(hasEnded(input.event.providerTurn)
                   ? yield* dismissNativeUserInputs(
@@ -793,9 +799,12 @@ export const layer: Layer.Layer<
                 yield* makeDomainEvent(input, {
                   type: "runtime-request.updated",
                   threadId,
-                  payload: providerTurns.some(hasEnded)
-                    ? withoutFeedback(runtimeRequest)
-                    : runtimeRequest,
+                  payload:
+                    keptUnstored.has(runtimeRequest.id) && isUnmarkedApproval(runtimeRequest)
+                      ? { ...withoutFeedback(runtimeRequest), background: {} }
+                      : providerTurns.some(hasEnded)
+                        ? withoutFeedback(runtimeRequest)
+                        : runtimeRequest,
                   nodeId: runtimeRequest.nodeId,
                 }),
               ];
