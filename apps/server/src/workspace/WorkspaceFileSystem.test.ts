@@ -1537,15 +1537,17 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           expect(yield* cut.read(yield* startServer)).toBe(OLD);
 
           // Times are coarse on some disks, so the text must fit as well.
-          const other = yield* setup();
-          yield* other.failForGood();
-          yield* other.changeOnDisk("other text\n");
-          const [copy] = yield* other.copies;
-          const { ctimeNs } = yield* Effect.promise(() =>
-            NodeFSP.stat(other.target, { bigint: true }),
-          );
-          yield* fileSystem.rename(copy!, copy!.replace(/\.\d+$/, `.${ctimeNs}`));
-          expect(yield* other.read(yield* startServer)).toBe("other text\n");
+          for (const theirs of ["other text\n", "", `${NEW}and more\n`]) {
+            const other = yield* setup();
+            yield* other.failForGood();
+            yield* other.changeOnDisk(theirs);
+            const [copy] = yield* other.copies;
+            const { ctimeNs } = yield* Effect.promise(() =>
+              NodeFSP.stat(other.target, { bigint: true }),
+            );
+            yield* fileSystem.rename(copy!, copy!.replace(/\.\d+$/, `.${ctimeNs}`));
+            expect(yield* other.read(yield* startServer)).toBe(theirs);
+          }
         }),
       );
 
