@@ -936,11 +936,16 @@ export const make = Effect.gen(function* () {
       }
       const recoveredNonterminalRunIds = new Set(runs.map((run) => run.id));
       const cancelledStaleNodeIds = new Set<string>();
+      // A background agent's question outlives the run that asked it.
+      const closedRequestIds = new Set<string>(requests.map((request) => request.id));
       for (const item of projection.turnItems ?? []) {
         if (item.runId !== null && recoveredNonterminalRunIds.has(item.runId)) {
           continue;
         }
-        if (!isBackgroundCapableTurnItemType(item.type)) {
+        const asksClosedRequest =
+          (item.type === "approval_request" || item.type === "user_input_request") &&
+          closedRequestIds.has(item.requestId);
+        if (!asksClosedRequest && !isBackgroundCapableTurnItemType(item.type)) {
           continue;
         }
         if (!isNonterminalTurnItemStatus(item.status) || isAppOwnedDelegationItem(item)) {

@@ -394,6 +394,132 @@ it.effect.each(["attached", "detached", "replaced"] as const)(
     }).pipe(Effect.provide(layerRecoveryTest)),
 );
 
+it.effect.each(
+  (["startup", "shutdown"] as const).flatMap((trigger) =>
+    (["completed", "running", null] as const).map((run) => [trigger, run] as const),
+  ),
+)(
+  "%s closes an open approval's card, its run %s, and keeps an answerable question",
+  ([trigger, runStatus]) =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+      const eventStore = yield* EventStore.EventStoreV2;
+      const now = yield* DateTime.now;
+      const threadId = yield* createThread(`open-questions:${trigger}:${runStatus}`);
+      const runId = runStatus === null ? null : yield* createRun(threadId, runStatus);
+      const ask = Effect.fn(function* (key: string, kind: "command" | "user_input") {
+        const nodeId = NodeId.make(`node:${threadId}:${key}`);
+        const requestId = RuntimeRequestId.make(`request:${threadId}:${key}`);
+        const event = { threadId, driver, providerInstanceId, occurredAt: now };
+        yield* projections.apply({
+          ...event,
+          id: EventId.make(`event:${nodeId}`),
+          type: "node.updated",
+          nodeId,
+          payload: {
+            id: nodeId,
+            threadId,
+            runId,
+            parentNodeId: null,
+            rootNodeId: nodeId,
+            kind: kind === "command" ? "approval_request" : "user_input_request",
+            status: "waiting",
+            countsForRun: false,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            runtimeRequestId: requestId,
+            checkpointScopeId: null,
+            startedAt: now,
+            completedAt: null,
+          },
+        });
+        yield* projections.apply({
+          ...event,
+          id: EventId.make(`event:${requestId}`),
+          type: "runtime-request.updated",
+          nodeId,
+          payload: {
+            id: requestId,
+            nodeId,
+            providerTurnId: null,
+            nativeRequestRef: null,
+            kind,
+            status: "pending",
+            responseCapability: {
+              type: "live",
+              providerSessionId: ProviderSessionId.make(`session:${threadId}`),
+            },
+            createdAt: now,
+            resolvedAt: null,
+          },
+        });
+        yield* projections.apply({
+          ...event,
+          id: EventId.make(`event:item:${requestId}`),
+          type: "turn-item.updated",
+          nodeId,
+          payload: {
+            id: TurnItemId.make(`item:${threadId}:${key}`),
+            threadId,
+            runId,
+            nodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: kind === "command" ? 1 : 2,
+            status: "waiting",
+            title: "Go on?",
+            startedAt: now,
+            completedAt: null,
+            updatedAt: now,
+            ...(kind === "command"
+              ? { type: "approval_request", requestId, requestKind: "command" }
+              : {
+                  type: "user_input_request",
+                  requestId,
+                  questions: [{ id: "go", header: "Go", question: "Go on?", options: [] }],
+                }),
+          },
+        });
+        return projections.getThreadProjection(threadId).pipe(
+          Effect.map((projection) => {
+            const request = projection.runtimeRequests.find((entry) => entry.id === requestId);
+            const item = projection.turnItems.find((entry) => entry.nodeId === nodeId);
+            return {
+              request: request?.status,
+              answer: request?.responseCapability.type,
+              node: projection.nodes.find((entry) => entry.id === nodeId)?.status,
+              item: item?.status,
+            };
+          }),
+        );
+      });
+      const approval = yield* ask("approval", "command");
+      const question = yield* ask("question", "user_input");
+
+      yield* recovery.reconcile(trigger);
+
+      assert.deepEqual(yield* approval, {
+        request: trigger === "startup" ? "expired" : "cancelled",
+        answer: "not_resumable",
+        node: "cancelled",
+        item: "cancelled",
+      });
+      assert.deepEqual(yield* question, {
+        request: "pending",
+        answer: "message",
+        node: "waiting",
+        item: "waiting",
+      });
+      const sequence = yield* eventStore.latestSequence();
+      yield* recovery.reconcile(trigger);
+      assert.equal(yield* eventStore.latestSequence(), sequence, "a second pass has nothing to do");
+    }).pipe(Effect.provide(layerRecoveryTest)),
+);
+
 it.effect("selects unfinished recovery work without reading settled thread histories", () =>
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;
