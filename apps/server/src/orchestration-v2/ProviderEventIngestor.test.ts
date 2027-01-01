@@ -5,6 +5,7 @@ import {
   CheckpointId,
   CheckpointRef,
   CheckpointScopeId,
+  EventId,
   MessageId,
   GitCommandError,
   type ModelSelection,
@@ -1730,6 +1731,62 @@ layer("ProviderEventIngestorV2", (it) => {
         const again = question("order-0", DateTime.add(now, { seconds: 1 }));
         yield* Effect.forEach(again.opening, (event) => ingest(ingestor, event));
         assert.deepEqual(yield* again.stored, {
+          request: "pending",
+          node: "waiting",
+          item: "waiting",
+        });
+      }),
+  );
+
+  // Muse asks an approval's next stage under the id and start of the stage just answered.
+  it.effect.each([
+    ["accept", "first"],
+    ["accept", "last"],
+    ["decline", "first"],
+    ["decline", "last"],
+  ] as const)(
+    "after the answer %s shows a question asked again under the same id, its request stored %s",
+    ([decision, place]) =>
+      Effect.gen(function* () {
+        const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+        const { eventSink, projections, threadId, now, question, ingest } =
+          yield* lateOpening("command");
+        const asked = question("stages");
+        yield* Effect.forEach(asked.opening, (event) => ingest(ingestor, event));
+        // The server's own record of an answer: the request is resolved, a declined card cancelled.
+        const status = decision === "accept" ? ("completed" as const) : ("cancelled" as const);
+        const { nodes, runtimeRequests, turnItems } =
+          yield* projections.getThreadProjection(threadId);
+        const stamp = { threadId, occurredAt: now } as const;
+        yield* eventSink.write({
+          events: [
+            {
+              ...stamp,
+              id: EventId.make(`${threadId}:answered-request`),
+              type: "runtime-request.updated",
+              payload: { ...runtimeRequests[0]!, status: "resolved", resolvedAt: now, decision },
+            },
+            {
+              ...stamp,
+              id: EventId.make(`${threadId}:answered-node`),
+              type: "node.updated",
+              payload: { ...nodes[0]!, status, completedAt: now },
+            },
+            {
+              ...stamp,
+              id: EventId.make(`${threadId}:answered-item`),
+              type: "turn-item.updated",
+              payload: { ...turnItems[0]!, status, completedAt: now },
+            },
+          ],
+        });
+        assert.deepEqual(yield* asked.stored, { request: "resolved", node: status, item: status });
+
+        const request = asked.opening.filter((event) => event.type === "runtime_request.updated");
+        const card = asked.opening.filter((event) => event.type !== "runtime_request.updated");
+        const again = place === "first" ? [...request, ...card] : [...card, ...request];
+        yield* Effect.forEach(again, (event) => ingest(ingestor, event));
+        assert.deepEqual(yield* asked.stored, {
           request: "pending",
           node: "waiting",
           item: "waiting",

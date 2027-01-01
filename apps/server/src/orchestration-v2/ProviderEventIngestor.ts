@@ -242,14 +242,26 @@ const decodeDomainEvent = Schema.decodeUnknownEffect(OrchestrationV2DomainEvent)
 const sameTime = (left: DateTime.Utc | null, right: DateTime.Utc | null) =>
   left !== null && right !== null && DateTime.toEpochMillis(left) === DateTime.toEpochMillis(right);
 
-/** One of the events that show a question to the user. */
-const opensQuestion = (event: ProviderAdapter.ProviderAdapterV2Event) =>
-  event.type === "node.updated"
-    ? event.node.status === "waiting" && event.node.runtimeRequestId !== null
-    : event.type === "turn_item.updated"
-      ? event.turnItem.status === "waiting" &&
+/** The question an event shows to the user, or null for every other event. */
+const openedQuestion = ({ event, threadId }: ProviderEventIngestInput) => {
+  switch (event.type) {
+    case "node.updated":
+      return event.node.status === "waiting" && event.node.runtimeRequestId !== null
+        ? { threadId: event.node.threadId, requestId: event.node.runtimeRequestId }
+        : null;
+    case "turn_item.updated":
+      return event.turnItem.status === "waiting" &&
         (event.turnItem.type === "approval_request" || event.turnItem.type === "user_input_request")
-      : event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending";
+        ? { threadId: event.turnItem.threadId, requestId: event.turnItem.requestId }
+        : null;
+    case "runtime_request.updated":
+      return event.runtimeRequest.status === "pending"
+        ? { threadId: event.threadId ?? threadId, requestId: event.runtimeRequest.id }
+        : null;
+    default:
+      return null;
+  }
+};
 
 export const layer: Layer.Layer<
   ProviderEventIngestorV2,
@@ -480,11 +492,15 @@ export const layer: Layer.Layer<
 
     /**
      * A turn's events and a session's are stored by different writers, so a question's end can be
-     * stored before its opening. The same id asked anew has another start and opens normally.
+     * stored before its opening. The same id asked anew has another start and opens normally, and so
+     * does an answered one: Muse asks an approval's next stage under the same id and start.
      */
-    const opensEndedQuestion = Effect.fnUntraced(function* (input: ProviderEventIngestInput) {
+    const opensWithdrawnQuestion = Effect.fnUntraced(function* (input: ProviderEventIngestInput) {
       const { event } = input;
-      if (!opensQuestion(event)) return false;
+      const question = openedQuestion(input);
+      if (question === null) return false;
+      const request = yield* projections.getRuntimeRequest(question.threadId, question.requestId);
+      if (request?.status === "resolved" || request?.status === "pending") return false;
       switch (event.type) {
         case "node.updated": {
           const { nodes } = yield* projections.getThreadRecords(event.node.threadId, ["nodes"], {
@@ -499,18 +515,10 @@ export const layer: Layer.Layer<
           const item = yield* projections.getTurnItem({ threadId, itemId });
           return item !== null && item.completedAt !== null && sameTime(item.startedAt, startedAt);
         }
-        case "runtime_request.updated": {
-          const { id, createdAt } = event.runtimeRequest;
-          const request = yield* projections.getRuntimeRequest(
-            event.threadId ?? input.threadId,
-            id,
-          );
+        case "runtime_request.updated":
           return (
-            request !== undefined &&
-            request.status !== "pending" &&
-            sameTime(request.createdAt, createdAt)
+            request !== undefined && sameTime(request.createdAt, event.runtimeRequest.createdAt)
           );
-        }
         default:
           return false;
       }
@@ -532,7 +540,7 @@ export const layer: Layer.Layer<
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(
         function* (input) {
-          if (yield* opensEndedQuestion(input)) return [];
+          if (yield* opensWithdrawnQuestion(input)) return [];
           switch (input.event.type) {
             case "app_thread.created": {
               const existing = yield* projections.findThread(input.event.appThread.id);
@@ -1027,7 +1035,7 @@ export const layer: Layer.Layer<
                   ? threadCommands.withLock(input.event.appThread.id, effect)
                   : input.event.type === "thread_model_selection.updated"
                     ? threadCommands.withLock(input.event.threadId, effect)
-                    : opensQuestion(input.event)
+                    : openedQuestion(input) !== null
                       ? // Checked and stored in one transaction, so its end cannot land between.
                         eventSink.withProviderBatch(effect).pipe(
                           Effect.mapError((cause) =>
