@@ -68,8 +68,13 @@ export function restartContinuationBlocked(
   )
     return true;
   // No turn waited for an approval asked after its end. Recovery ends a turn later than its last question.
+  // Claude names that turn only on the open card, so that its late end cannot close the request.
   const askedAfterTurn = (request: (typeof projection.runtimeRequests)[number]) => {
-    const asking = projection.providerTurns.find((entry) => entry.id === request.providerTurnId);
+    const card = projection.turnItems.find(
+      (item) => item.type === "approval_request" && item.requestId === request.id,
+    );
+    const turnId = request.providerTurnId ?? card?.providerTurnId;
+    const asking = projection.providerTurns.find((entry) => entry.id === turnId);
     const end = request.kind === "user_input" ? null : asking?.completedAt;
     return end != null && DateTime.isGreaterThan(request.createdAt, end);
   };

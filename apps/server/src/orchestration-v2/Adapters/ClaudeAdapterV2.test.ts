@@ -36,6 +36,7 @@ import {
   CheckpointId,
   ClaudeSettings,
   EnvironmentId,
+  EventId,
   MessageId,
   type ModelSelection,
   NodeId,
@@ -129,7 +130,20 @@ import * as ClaudeAdapterV2 from "./ClaudeAdapterV2.ts";
 import * as IdAllocator from "@lecturn/provider-core/server/IdAllocator";
 import * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
 import { ClaudeOrchestratorReplayHarness } from "./ClaudeAdapterV2.testkit.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
+import * as ServerSettings from "../../serverSettings.ts";
+import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import { withInlineContext } from "../ContextHandoffDelivery.ts";
+import * as EffectOutbox from "../EffectOutbox.ts";
+import * as EventSink from "../EventSink.ts";
+import * as EventStore from "../EventStore.ts";
+import * as ProjectionStore from "../ProjectionStore.ts";
+import * as ProviderEventIngestor from "../ProviderEventIngestor.ts";
+import * as ProviderRuntimeRecovery from "../ProviderRuntimeRecoveryService.ts";
+import { continueRestartedRun } from "../RestartContinuation.ts";
+import * as ThreadCommandExecutor from "../ThreadCommandExecutor.ts";
+import * as ThreadManagementService from "../ThreadManagementService.ts";
 import { provideDeterministicTestRuntime } from "../testkit/DeterministicRuntime.ts";
 import { runOrchestratorV2Scenario } from "../testkit/OrchestratorScenario.ts";
 import { layerProviderReplay } from "../testkit/ProviderReplayHarness.ts";
@@ -9378,6 +9392,218 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         assert.include(String(late.cause), "No pending Claude runtime request");
         assert.lengthOf(requestEvents(), 3);
       }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    const restartLayer = Layer.mergeAll(
+      ProviderEventIngestor.layer,
+      ProviderRuntimeRecovery.layer,
+    ).pipe(
+      Layer.provideMerge(EventSink.layer),
+      Layer.provideMerge(
+        Layer.mergeAll(
+          EventStore.layer,
+          ProjectionStore.layer,
+          EffectOutbox.layer,
+          ThreadCommandExecutor.layer,
+          ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
+          Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+          Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+            getInstance: () => Effect.undefined,
+          }),
+        ),
+      ),
+      Layer.provideMerge(SqlitePersistence.layerMemory),
+      Layer.provideMerge(testLayer),
+    );
+    /** Stores the adapter's own events, restarts the server, and returns what the run was told. */
+    const restartAfter = Effect.fnUntraced(function* (
+      { harness }: Pick<Effect.Success<ReturnType<typeof openHarness>>, "harness">,
+      turns: ReadonlyArray<{
+        readonly turnInput: ProviderAdapter.ProviderAdapterV2TurnInput;
+        readonly providerTurnId: ProviderTurnId;
+      }>,
+      trigger: "startup" | "shutdown",
+    ) {
+      const { threadId, runtime } = harness;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const providerInstanceId = CLAUDE_TEST_MODEL_SELECTION.instanceId;
+      const event = { threadId, providerInstanceId, occurredAt: yield* DateTime.now };
+      yield* eventSink.write({
+        events: [
+          {
+            ...event,
+            id: EventId.make("event-thread"),
+            type: "thread.created",
+            payload: turns[0]!.turnInput.appThread,
+          },
+          {
+            ...event,
+            id: EventId.make("event-session"),
+            type: "provider-session.attached",
+            payload: runtime.providerSession,
+          },
+          ...turns.flatMap(({ turnInput, providerTurnId }) => {
+            const turn = harness.events.findLast(
+              (entry) =>
+                entry.type === "provider_turn.updated" && entry.providerTurn.id === providerTurnId,
+            );
+            if (turn?.type !== "provider_turn.updated") throw new Error("The turn never started.");
+            const { startedAt, completedAt } = turn.providerTurn;
+            const status = completedAt === null ? ("running" as const) : ("completed" as const);
+            const { runId, attemptId, rootNodeId } = turnInput;
+            const providerThreadId = harness.providerThread.id;
+            return [
+              {
+                ...event,
+                id: EventId.make(`event-${runId}`),
+                type: "run.created" as const,
+                runId,
+                payload: {
+                  id: runId,
+                  threadId,
+                  ordinal: turnInput.providerTurnOrdinal,
+                  providerInstanceId,
+                  modelSelection: turnInput.modelSelection,
+                  providerThreadId,
+                  userMessageId: turnInput.message.messageId,
+                  rootNodeId,
+                  activeAttemptId: attemptId,
+                  status,
+                  requestedAt: startedAt ?? event.occurredAt,
+                  startedAt,
+                  completedAt,
+                  checkpointId: null,
+                  contextHandoffId: null,
+                },
+              },
+              {
+                ...event,
+                id: EventId.make(`event-${attemptId}`),
+                type: "run-attempt.created" as const,
+                runId,
+                payload: {
+                  id: attemptId,
+                  runId,
+                  attemptOrdinal: 1,
+                  rootNodeId,
+                  providerInstanceId,
+                  providerThreadId,
+                  providerTurnId,
+                  reason: "initial" as const,
+                  status,
+                  startedAt,
+                  completedAt,
+                },
+              },
+            ];
+          }),
+        ],
+      });
+      for (const sent of harness.events) {
+        yield* ingestor.ingestNormalized({
+          providerSessionId: runtime.providerSessionId,
+          providerInstanceId,
+          threadId,
+          event: sent,
+        });
+      }
+      const { runtimeRequests } = yield* projections.getThreadProjection(threadId);
+
+      if (trigger === "shutdown") {
+        yield* recovery.prepareForShutdown;
+        yield* recovery.reconcile("shutdown");
+      }
+      yield* recovery.reconcile("startup");
+
+      const sourceRunId = turns.at(-1)!.turnInput.runId;
+      const texts: string[] = [];
+      const wake = yield* outbox.get(`effect:restart-continuation:${sourceRunId}`);
+      if (Option.isNone(wake)) return { asked: runtimeRequests, texts };
+      yield* continueRestartedRun({ threadId, sourceRunId }).pipe(
+        Effect.provide(
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadRecords: projections.getThreadRecords as never,
+            recoverDelegatedTask: () => Effect.void,
+            dispatch: (command) =>
+              Effect.sync(() => {
+                if (command.type === "message.dispatch") texts.push(command.text);
+                return {} as never;
+              }),
+          }),
+        ),
+      );
+      return { asked: runtimeRequests, texts };
+    });
+    /** Shows a background agent's question and waits until its card is out too. */
+    const showCard = Effect.fnUntraced(function* (
+      { harness, ask, takeRequest, card }: Effect.Success<ReturnType<typeof openHarness>>,
+      command: string,
+    ) {
+      const request = yield* takeRequest(yield* ask(command));
+      yield* harness.until(() => card(request.runtimeRequest.id) !== undefined);
+    });
+    const lostAgentNote = `Note: the Lecturn server restarted, and this background work was cancelled before it finished. It will not report back on its own, so resume or restart what you still need and wait for its result:\n- subagent: Touch one file (id ${AGENT_ID}; resume it with SendMessage to '${AGENT_ID}')`;
+
+    it.effect.each(
+      (["startup", "shutdown"] as const).flatMap((trigger) =>
+        (["a minute after", "the moment", "before"] as const).map(
+          (when) => [trigger, when] as const,
+        ),
+      ),
+    )("on %s, handles a thread whose agent asked %s its turn ended", ([trigger, when]) =>
+      Effect.gen(function* () {
+        const opened = yield* openHarness();
+        const turn = yield* opened.startTurn();
+        yield* opened.harness.offerAndWait(agentStarted());
+        if (when === "before") yield* showCard(opened, "touch one.txt");
+        yield* TestClock.adjust("1 minute");
+        yield* turn.finish;
+        if (when === "a minute after") yield* TestClock.adjust("1 minute");
+        if (when !== "before") yield* showCard(opened, "touch one.txt");
+
+        const { asked, texts } = yield* restartAfter(opened, [turn], trigger);
+
+        assert.deepEqual(
+          asked.map((request) => [request.status, request.providerTurnId]),
+          [["pending", when === "before" ? turn.providerTurnId : null]],
+        );
+        assert.deepEqual(texts, when === "a minute after" ? [lostAgentNote] : []);
+      }).pipe(Effect.scoped, Effect.provide(restartLayer)),
+    );
+
+    it.effect.each(["startup", "shutdown"] as const)(
+      "on %s, continues a running turn beside an older turn's open question",
+      (trigger) =>
+        Effect.gen(function* () {
+          const continued = Effect.fnUntraced(function* (asks: boolean) {
+            const opened = yield* openHarness();
+            const first = yield* opened.startTurn();
+            yield* opened.harness.offerAndWait(agentStarted());
+            yield* first.finish;
+            yield* TestClock.adjust("1 minute");
+            if (asks) yield* showCard(opened, "touch one.txt");
+            const second = yield* opened.startTurn();
+            yield* opened.harness.until(() =>
+              opened.harness.events.some(
+                (event) =>
+                  event.type === "provider_turn.updated" &&
+                  event.providerTurn.id === second.providerTurnId,
+              ),
+            );
+            return yield* restartAfter(opened, [first, second], trigger);
+          }, Effect.scoped);
+
+          const without = yield* continued(false).pipe(Effect.provide(restartLayer));
+          const beside = yield* continued(true).pipe(Effect.provide(restartLayer));
+
+          assert.lengthOf(beside.asked, 1);
+          assert.lengthOf(without.texts, 1);
+          assert.deepEqual(beside.texts, without.texts);
+        }),
     );
 
     it.effect.each(["auto", "full-access"] as const)(

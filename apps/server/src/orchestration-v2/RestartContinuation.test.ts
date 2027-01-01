@@ -1371,13 +1371,27 @@ it.effect.each([
     }),
 );
 
-/** A settled run, the agent it left working, and the approval that agent asked for. */
+/**
+ * A settled run, the agent it left working, and the approval that agent asked for after the turn.
+ * Claude leaves the turn out of such a request and names it on the card, read only while open.
+ */
 const agentAsked = (
   request: Record<string, unknown> = {},
   turn: Record<string, unknown> = {},
   run: Record<string, unknown> = {},
+  card: Record<string, unknown> | null = {},
 ) => {
   const base = makeProjection();
+  const asked = {
+    id: RuntimeRequestId.make("request:agent"),
+    nodeId: NodeId.make("node:agent-question"),
+    providerTurnId: null,
+    kind: "command",
+    status: "pending",
+    responseCapability: { type: "live", providerSessionId: sessionId },
+    createdAt: DateTime.add(now, { minutes: 1 }),
+    ...request,
+  };
   return {
     ...base,
     runs: [
@@ -1390,21 +1404,26 @@ const agentAsked = (
       },
     ],
     providerTurns: [{ ...base.providerTurns[0]!, status: "completed", completedAt: now, ...turn }],
-    turnItems: [backgroundSubagent.turnItem],
-    runtimeRequests: [
-      {
-        id: RuntimeRequestId.make("request:agent"),
-        nodeId: NodeId.make("node:agent-question"),
-        providerTurnId: base.providerTurns[0]!.id,
-        kind: "command",
-        status: "pending",
-        responseCapability: { type: "live", providerSessionId: sessionId },
-        createdAt: DateTime.add(now, { minutes: 1 }),
-        ...request,
-      },
+    turnItems: [
+      backgroundSubagent.turnItem,
+      ...(card === null || asked.status !== "pending"
+        ? []
+        : [
+            {
+              type: asked.kind === "user_input" ? "user_input_request" : "approval_request",
+              runId,
+              nodeId: asked.nodeId,
+              requestId: asked.id,
+              providerTurnId: base.providerTurns[0]!.id,
+              status: "waiting",
+              ...card,
+            },
+          ]),
     ],
+    runtimeRequests: [asked],
   } as unknown as OrchestrationV2ThreadProjection;
 };
+const askingTurnId = makeProjection().providerTurns[0]!.id;
 const closedByRestart = {
   status: "expired",
   responseCapability: { type: "not_resumable", reason: "The server restarted." },
@@ -1422,6 +1441,11 @@ it.effect("wakes a thread whose agent asked after the turn, with the note alone"
         status,
       );
     assert.deepEqual(yield* continuationTexts(agentAsked()), [], "can still be answered");
+
+    // Asked between the turn's end and its settling, the request still names the turn.
+    const named = { providerTurnId: askingTurnId };
+    assert.equal(restartContinuationRun(agentAsked(named), now)?.id, runId);
+    assert.lengthOf(yield* continuationTexts(agentAsked({ ...closedByRestart, ...named })), 1);
   }),
 );
 
@@ -1430,8 +1454,9 @@ it.effect.each([
   ["asked as the turn ended", { createdAt: now }, {}],
   ["a question to the user", { kind: "user_input" }, {}],
   ["asked in a turn with no end yet", {}, { completedAt: null }],
-] as const)("keeps holding a thread back for %s", ([, request, turn]) =>
+] as const)("keeps holding a thread back for %s", ([, asked, turn]) =>
   Effect.gen(function* () {
+    const request = { providerTurnId: askingTurnId, ...asked };
     assert.isUndefined(restartContinuationRun(agentAsked(request, turn), now));
     assert.deepEqual(
       yield* continuationTexts(agentAsked({ ...closedByRestart, ...request }, turn)),
@@ -1440,8 +1465,15 @@ it.effect.each([
   }),
 );
 
-it("keeps holding a thread back for an open question that names no turn", () => {
-  assert.isUndefined(restartContinuationRun(agentAsked({ providerTurnId: null }), now));
+it.each([
+  ["asked as the turn ended", { createdAt: now }, {}, {}],
+  ["to the user", { kind: "user_input" }, {}, {}],
+  ["whose turn has no end yet", {}, { completedAt: null }, {}],
+  ["whose card names no turn, as Pi writes it", {}, {}, { providerTurnId: null }],
+  ["whose turn is unknown", {}, {}, { providerTurnId: "turn:unknown" }],
+  ["without a card", {}, {}, null],
+] as const)("keeps holding a thread back for an open question %s", (_name, request, turn, card) => {
+  assert.isUndefined(restartContinuationRun(agentAsked(request, turn, {}, card), now));
 });
 
 it.effect("keeps silent threads and restart loops silent when an agent asked after the turn", () =>

@@ -528,11 +528,11 @@ it.effect.each(
 
 it.effect.each(
   (["startup", "shutdown"] as const).flatMap((trigger) =>
-    (["after its turn", "during its turn", "in the running turn"] as const).map(
+    (["after its turn", "during its turn", "in the running turn", "outside any turn"] as const).map(
       (asked) => [trigger, asked] as const,
     ),
   ),
-)("on %s, wakes a thread with an open approval only if it was asked %s", ([trigger, asked]) =>
+)("on %s, decides on a thread with an open approval asked %s", ([trigger, asked]) =>
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
@@ -540,7 +540,8 @@ it.effect.each(
     const startedAt = yield* DateTime.now;
     const endedAt =
       asked === "in the running turn" ? null : DateTime.add(startedAt, { minutes: 5 });
-    const askedAt = DateTime.add(startedAt, { minutes: asked === "after its turn" ? 6 : 4 });
+    const settled = asked === "after its turn" || asked === "outside any turn";
+    const askedAt = DateTime.add(startedAt, { minutes: settled ? 6 : 4 });
     const status = endedAt === null ? ("running" as const) : ("completed" as const);
     const attemptId = RunAttemptId.make("attempt:late-approval");
     const nodeId = NodeId.make("node:late-approval");
@@ -631,21 +632,68 @@ it.effect.each(
         completedAt: endedAt,
       },
     });
+    // Claude leaves the turn out of a request asked after it, Pi out of its node and card too.
+    const requestId = RuntimeRequestId.make("request:late-approval");
+    const questionNodeId = NodeId.make("node:late-approval:question");
+    const question = {
+      threadId,
+      runId: asked === "outside any turn" ? null : runId,
+      providerThreadId,
+      providerTurnId: asked === "outside any turn" ? null : providerTurnId,
+      nativeItemRef: null,
+      status: "waiting" as const,
+      startedAt: askedAt,
+      completedAt: null,
+    };
+    yield* projections.apply({
+      ...event,
+      id: EventId.make("event:late-approval:node"),
+      type: "node.updated",
+      nodeId: questionNodeId,
+      payload: {
+        ...question,
+        id: questionNodeId,
+        parentNodeId: question.runId === null ? null : nodeId,
+        rootNodeId: question.runId === null ? questionNodeId : nodeId,
+        kind: "approval_request",
+        countsForRun: false,
+        runtimeRequestId: requestId,
+        checkpointScopeId: null,
+      },
+    });
     yield* projections.apply({
       ...event,
       id: EventId.make("event:late-approval:request"),
       type: "runtime-request.updated",
-      nodeId,
+      nodeId: questionNodeId,
       payload: {
-        id: RuntimeRequestId.make("request:late-approval"),
-        nodeId,
-        providerTurnId,
+        id: requestId,
+        nodeId: questionNodeId,
+        providerTurnId: settled ? null : providerTurnId,
         nativeRequestRef: null,
         kind: "command",
         status: "pending",
         responseCapability: { type: "live", providerSessionId },
         createdAt: askedAt,
         resolvedAt: null,
+      },
+    });
+    yield* projections.apply({
+      ...event,
+      id: EventId.make("event:late-approval:card"),
+      type: "turn-item.updated",
+      nodeId: questionNodeId,
+      payload: {
+        ...question,
+        id: TurnItemId.make("item:late-approval"),
+        nodeId: questionNodeId,
+        parentItemId: null,
+        ordinal: 1,
+        title: null,
+        updatedAt: askedAt,
+        type: "approval_request",
+        requestId,
+        requestKind: "command",
       },
     });
     yield* TestClock.adjust("10 minutes");
@@ -656,9 +704,9 @@ it.effect.each(
     }
     yield* recovery.reconcile("startup");
 
-    const wakes = asked === "after its turn";
     const effect = yield* outbox.get(`effect:restart-continuation:${runId}`);
-    assert.equal(Option.isSome(effect), wakes, "before recovery has written");
+    assert.equal(Option.isSome(effect), asked === "after its turn");
+    if (Option.isNone(effect)) return;
 
     const texts: string[] = [];
     yield* continueRestartedRun({ threadId, sourceRunId: runId }).pipe(
@@ -674,15 +722,9 @@ it.effect.each(
         }),
       ),
     );
-    assert.deepEqual(
-      texts,
-      wakes
-        ? [
-            "Note: the Lecturn server restarted, and this background work was cancelled before it finished. It will not report back on its own, so resume or restart what you still need and wait for its result:\n- subagent: Touch one file (id agent-1)",
-          ]
-        : [],
-      "after recovery has written",
-    );
+    assert.deepEqual(texts, [
+      "Note: the Lecturn server restarted, and this background work was cancelled before it finished. It will not report back on its own, so resume or restart what you still need and wait for its result:\n- subagent: Touch one file (id agent-1)",
+    ]);
   }).pipe(Effect.provide(layerContinuingRecoveryTest)),
 );
 
