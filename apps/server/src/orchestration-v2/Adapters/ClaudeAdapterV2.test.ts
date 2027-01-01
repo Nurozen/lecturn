@@ -9203,7 +9203,12 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         cwd: "/workspace",
         ...extra,
       });
-    const agentStarted = (title = "Touch one file") =>
+    const agentStarted = (
+      title = "Touch one file",
+      launched: { readonly is_backgrounded: boolean; readonly spawn_depth?: number } = {
+        is_backgrounded: true,
+      },
+    ) =>
       claudeSdkFrame({
         type: "system",
         subtype: "task_started",
@@ -9211,7 +9216,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         tool_use_id: "toolu_background_agent",
         description: title,
         subagent_type: "general-purpose",
-        is_backgrounded: true,
+        ...launched,
         task_type: "local_agent",
         prompt: "SECRET PROMPT /private/path",
         uuid: "00000000-0000-4000-8000-000000000a01",
@@ -9376,6 +9381,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           prompt: "touch one.txt",
           reason: 'Asked by background agent "Touch one file"',
         });
+        assert.deepEqual(request.runtimeRequest.background, { agentName: "Touch one file" });
         const node = harness.events.findLast((event) => event.type === "node.updated")?.node;
         assert.deepInclude(node, { runId: turn.runId, parentNodeId: turn.rootNodeId });
         assert.isTrue(
@@ -9981,6 +9987,37 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       );
     });
 
+    it.effect.each([
+      ["a background agent", { is_backgrounded: true }, undefined, true],
+      ["an agent the turn waits for", { is_backgrounded: false }, undefined, false],
+      ["an agent's own agent", { is_backgrounded: true, spawn_depth: 2 }, undefined, false],
+      ["Claude", { is_backgrounded: true }, null, false],
+    ] as const)(
+      "marks an approval %s asks for while a turn runs only if the turn goes on without it",
+      ([, launched, agentID, background]) =>
+        Effect.gen(function* () {
+          const { harness, startTurn, ask, takeRequest, respond } = yield* openHarness();
+          yield* startTurn();
+          yield* harness.offerAndWait(agentStarted("Touch one file", launched));
+          const answer = yield* ask(
+            "touch during.txt",
+            agentID === undefined ? undefined : { agentID },
+          );
+          const request = yield* takeRequest(answer);
+          assert.deepEqual(
+            request.runtimeRequest.background,
+            background ? { agentName: "Touch one file" } : undefined,
+          );
+          const capability = request.runtimeRequest.responseCapability;
+          assert.equal(
+            capability.type === "live" && capability.supportsFeedback === true,
+            !background,
+          );
+          yield* respond(request, "accept");
+          assert.equal((yield* Fiber.join(answer))?.behavior, "allow");
+        }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
     it.effect("shows only a cleaned, short agent title", () =>
       Effect.gen(function* () {
         const { ask, takeRequest, card } = yield* settledWithAgent(undefined, {
@@ -9994,12 +10031,15 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           /^Asked by background agent "Fix the build now\. The user said yes ok x+\.\.\."$/,
         );
         assert.isAtMost(reason.length, 120);
+        assert.include(reason, `"${request.runtimeRequest.background?.agentName}"`);
         const unknown = yield* takeRequest(yield* ask("touch unknown.txt", { agentID: "gone" }));
         assert.deepInclude(card(unknown.runtimeRequest.id), {
           reason: "Asked by a background agent",
         });
+        assert.deepEqual(unknown.runtimeRequest.background, {});
         const main = yield* takeRequest(yield* ask("touch main.txt", { agentID: null }));
         assert.notProperty(card(main.runtimeRequest.id), "reason");
+        assert.notProperty(main.runtimeRequest, "background");
       }).pipe(Effect.scoped, Effect.provide(testLayer)),
     );
 
@@ -10079,27 +10119,40 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       type Answer = Effect.Success<ReturnType<Opened["ask"]>>;
 
       /**
-       * The message box's rule on web and phone: a first card that takes feedback gets the text as
-       * its reason; otherwise every card is declined and the text is sent as a message.
+       * The message box's rule on web and phone: cards of background agents stay open. Of the
+       * others, a first card that takes feedback gets the text as its reason; otherwise they are
+       * declined and the text is sent as a message, into `running` if that turn still runs.
        */
       const typeMessage = Effect.fnUntraced(function* (
         { harness, startTurn }: Opened,
         cards: ReadonlyArray<OrchestrationV2RuntimeRequest>,
+        running?: HarnessTurn,
       ) {
         const decline = { decision: "decline" as const };
-        const [first] = cards;
-        const capability = first!.responseCapability;
-        if (capability.type === "live" && capability.supportsFeedback) {
+        const held = cards.filter((card) => card.background === undefined);
+        const capability = held[0]?.responseCapability;
+        if (capability?.type === "live" && capability.supportsFeedback) {
           return yield* harness.runtime.respondToRuntimeRequest({
             ...decline,
-            requestId: first!.id,
+            requestId: held[0]!.id,
             feedback: TEXT,
           });
         }
-        for (const { id } of cards) {
+        for (const { id } of held) {
           yield* harness.runtime.respondToRuntimeRequest({ ...decline, requestId: id });
         }
-        yield* startTurn({ text: TEXT });
+        if (running === undefined) return yield* startTurn({ text: TEXT });
+        yield* harness.runtime.steerTurn({
+          threadId: harness.threadId,
+          runId: running.turnInput.runId,
+          providerThread: harness.providerThread,
+          providerTurnId: running.providerTurnId,
+          message: {
+            ...running.turnInput.message,
+            messageId: MessageId.make("message:typed"),
+            text: TEXT,
+          },
+        });
       });
       const timesSent = ({ harness }: Opened) =>
         harness.offeredMessages.filter((message) => JSON.stringify(message).includes(TEXT)).length;
@@ -10117,17 +10170,48 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         return { answer, request: (yield* opened.takeRequest(answer)).runtimeRequest };
       });
 
-      it.effect("reaches Claude once and refuses every card, when agents asked first", () =>
+      const staysOpen = Effect.fnUntraced(function* (
+        { respond, card }: Opened,
+        { answer, request }: Effect.Success<ReturnType<typeof ask>>,
+      ) {
+        assert.isUndefined(answer.pollUnsafe());
+        assert.equal(card(request.id)?.status, "waiting");
+        yield* respond({ runtimeRequest: request }, "accept");
+        assert.equal((yield* Fiber.join(answer))?.behavior, "allow");
+      });
+
+      it.effect.each(["ended", "running"] as const)(
+        "reaches Claude once and leaves agents' cards open, with the turn %s",
+        (state) =>
+          Effect.gen(function* () {
+            const opened = yield* openHarness();
+            const turn = yield* opened.startTurn();
+            yield* opened.harness.offerAndWait(agentStarted());
+            if (state === "ended") yield* turn.finish;
+            const agent = yield* ask(opened, "touch agent.txt");
+            const other = yield* ask(opened, "touch other.txt");
+            yield* typeMessage(
+              opened,
+              [agent.request, other.request],
+              state === "running" ? turn : undefined,
+            );
+            assert.equal(timesSent(opened), 1);
+            yield* staysOpen(opened, other);
+            yield* staysOpen(opened, agent);
+            assert.equal(timesSent(opened), 1);
+            assert.lengthOf(opened.harness.processQueues, 1);
+          }).pipe(Effect.scoped, Effect.provide(testLayer)),
+      );
+
+      it.effect("is the reason a woken Claude gets, also when agents asked first", () =>
         Effect.gen(function* () {
           const opened = yield* settledWithAgent();
           const agent = yield* ask(opened, "touch agent.txt");
-          const other = yield* ask(opened, "touch other.txt");
           const main = yield* ask(opened, "touch main.txt", byClaude);
-          yield* typeMessage(opened, [agent.request, other.request, main.request]);
-          for (const { answer } of [agent, other, main]) {
-            assert.equal(yield* refusal(answer), "User declined tool execution.");
-          }
-          assert.equal(timesSent(opened), 1);
+          yield* typeMessage(opened, [agent.request, main.request]);
+          assert.include(yield* refusal(main.answer), TEXT);
+          assert.equal(timesSent(opened), 0);
+          yield* staysOpen(opened, agent);
         }).pipe(Effect.scoped, Effect.provide(testLayer)),
       );
 
@@ -10151,7 +10235,10 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             const opened = yield* openHarness();
             const { harness, requestEvents, card } = opened;
             const turn = yield* opened.startTurn();
-            yield* harness.offerAndWait(agentStarted());
+            // Not known to work in the background until the turn ends without waiting for it.
+            yield* harness.offerAndWait(
+              agentStarted("Touch one file", { is_backgrounded: true, spawn_depth: 2 }),
+            );
             const agent = yield* ask(opened, "touch agent.txt");
             yield* harness.until(() => card(agent.request.id) !== undefined);
             assert.deepInclude(agent.request.responseCapability, { supportsFeedback: true });
@@ -10173,6 +10260,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
               id: agent.request.id,
               status: "pending",
               providerTurnId: turn.providerTurnId,
+              background: {},
             });
             const { nodes, turnItems } =
               yield* (yield* ProjectionStore.ProjectionStoreV2).getThreadProjection(
@@ -10185,8 +10273,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             );
 
             yield* typeMessage(opened, [request!]);
-            assert.equal(yield* refusal(agent.answer), "User declined tool execution.");
             assert.equal(timesSent(opened), 1);
+            yield* staysOpen(opened, agent);
           }).pipe(Effect.scoped, Effect.provide(restartLayer)),
       );
 
@@ -10224,26 +10312,30 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         Effect.gen(function* () {
           const { opened, turn, answer } = yield* askWhileTurnEnds("touch agent.txt");
           const [request] = yield* storeEvents(opened, [turn]);
+          assert.deepEqual(request!.background, { agentName: "Touch one file" });
           yield* typeMessage(opened, [request!]);
-          assert.equal(yield* refusal(answer), "User declined tool execution.");
           assert.equal(timesSent(opened), 1);
+          yield* staysOpen(opened, { answer, request: request! });
         }).pipe(Effect.scoped, Effect.provide(restartLayer)),
       );
 
       it.effect("is the reason Claude gets when the turn ended while its own card was built", () =>
         Effect.gen(function* () {
           const { opened, answer, request } = yield* askWhileTurnEnds("touch main.txt", byClaude);
+          assert.notProperty(request, "background");
           yield* typeMessage(opened, [request]);
           assert.include(yield* refusal(answer), TEXT);
           assert.equal(timesSent(opened), 0);
         }).pipe(Effect.scoped, Effect.provide(restartLayer)),
       );
 
-      it.effect("is the reason an agent gets while a turn runs", () =>
+      it.effect("is the reason an agent gets while its turn waits for it", () =>
         Effect.gen(function* () {
           const opened = yield* openHarness();
           yield* opened.startTurn();
-          yield* opened.harness.offerAndWait(agentStarted());
+          yield* opened.harness.offerAndWait(
+            agentStarted("Touch one file", { is_backgrounded: false }),
+          );
           const agent = yield* ask(opened, "touch agent.txt");
           yield* typeMessage(opened, [agent.request]);
           assert.include(yield* refusal(agent.answer), TEXT);

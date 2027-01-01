@@ -1582,8 +1582,9 @@ layer("ProviderEventIngestorV2", (it) => {
   );
 
   const lateOpening = Effect.fnUntraced(function* (
-    kind: "user_input" | "command",
+    kind: "user_input" | "command" | "mcp-elicitation",
     supportsFeedback?: true,
+    marked?: OrchestrationV2RuntimeRequest["background"],
   ) {
     const now = yield* DateTime.now;
     const eventSink = yield* EventSink.EventSinkV2;
@@ -1622,7 +1623,7 @@ layer("ProviderEventIngestorV2", (it) => {
               runId: null,
               parentNodeId: null,
               rootNodeId: nodeId,
-              kind: kind === "command" ? "approval_request" : "user_input_request",
+              kind: kind === "user_input" ? "user_input_request" : "approval_request",
               status,
               countsForRun: false,
               providerThreadId,
@@ -1652,6 +1653,7 @@ layer("ProviderEventIngestorV2", (it) => {
               },
               createdAt,
               resolvedAt: completedAt,
+              ...(marked === undefined ? {} : { background: marked }),
             },
           },
           {
@@ -1672,9 +1674,9 @@ layer("ProviderEventIngestorV2", (it) => {
               startedAt: createdAt,
               completedAt,
               updatedAt: createdAt,
-              ...(kind === "command"
-                ? { type: "approval_request", requestId, requestKind: "command" }
-                : { type: "user_input_request", requestId, questions: [] }),
+              ...(kind === "user_input"
+                ? { type: "user_input_request", requestId, questions: [] }
+                : { type: "approval_request", requestId, requestKind: kind }),
             },
           },
         ];
@@ -1695,15 +1697,27 @@ layer("ProviderEventIngestorV2", (it) => {
               request.responseCapability.supportsFeedback === true,
           ),
         );
-      return { opening: events(false), closing: events(true), stored, requestId, takesFeedback };
+      const background = projections
+        .getRuntimeRequest(threadId, requestId)
+        .pipe(Effect.map((request) => request?.background));
+      return {
+        opening: events(false),
+        closing: events(true),
+        stored,
+        requestId,
+        takesFeedback,
+        background,
+      };
     };
     const turnEnded = (
       status: "completed" | "interrupted" | "failed" | "cancelled" = "completed",
       turnId = providerTurnId,
+      retainedRuntimeRequestIds?: ReadonlyArray<RuntimeRequestId>,
     ): ProviderAdapter.ProviderAdapterV2Event => ({
       type: "provider_turn.updated",
       driver: CODEX_DRIVER,
       threadId,
+      ...(retainedRuntimeRequestIds === undefined ? {} : { retainedRuntimeRequestIds }),
       providerTurn: {
         id: turnId,
         providerThreadId,
@@ -1919,6 +1933,75 @@ layer("ProviderEventIngestorV2", (it) => {
       }),
   );
 
+  const turnEnds = ["completed", "interrupted", "failed", "cancelled"] as const;
+
+  it.effect.each(
+    (["command", "mcp-elicitation", "user_input"] as const).flatMap((kind) =>
+      turnEnds.map((status) => [kind, status] as const),
+    ),
+  )(
+    "marks a retained %s question as a background agent's only when its turn %s",
+    ([kind, status]) =>
+      Effect.gen(function* () {
+        const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+        const { projections, threadId, providerTurnId, question, ingest, turnEnded } =
+          yield* lateOpening(kind, kind === "command" ? true : undefined);
+        const kept = question("kept");
+        const dropped = question("dropped");
+        yield* Effect.forEach([...kept.opening, ...dropped.opening], (event) =>
+          ingest(ingestor, event),
+        );
+        assert.isUndefined(yield* kept.background);
+
+        yield* ingest(ingestor, turnEnded(status, providerTurnId, [kept.requestId]));
+        const marked = status === "completed" && kind !== "user_input";
+        assert.deepEqual(yield* kept.background, marked ? {} : undefined);
+        assert.isUndefined(yield* dropped.background, "the turn's end did not name it");
+        assert.deepEqual(yield* kept.stored, stillAsked);
+        assert.isFalse(yield* kept.takesFeedback);
+        assert.isNotNull((yield* projections.getThreadShell(threadId))?.pendingRuntimeRequest);
+      }),
+  );
+
+  it.effect.each(
+    (["command", "mcp-elicitation", "user_input"] as const).flatMap((kind) =>
+      turnEnds.map((status) => [kind, status] as const),
+    ),
+  )("marks a %s question stored after its turn only when that turn %s", ([kind, status]) =>
+    Effect.gen(function* () {
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      const { question, ingest, turnEnded } = yield* lateOpening(kind);
+      const asked = question("late");
+      yield* ingest(ingestor, turnEnded(status));
+      yield* Effect.forEach(asked.opening, (event) => ingest(ingestor, event));
+      assert.deepEqual(
+        yield* asked.background,
+        status === "completed" && kind !== "user_input" ? {} : undefined,
+      );
+    }),
+  );
+
+  it.effect.each(["before", "after"] as const)(
+    "keeps the agent's name on a question stored %s the end of its turn",
+    (stored) =>
+      Effect.gen(function* () {
+        const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+        const marked = { agentName: "Build the docs" };
+        const { providerTurnId, question, ingest, turnEnded } = yield* lateOpening(
+          "command",
+          undefined,
+          marked,
+        );
+        const asked = question("named");
+        const ended = turnEnded("completed", providerTurnId, [asked.requestId]);
+        yield* Effect.forEach(
+          stored === "before" ? [...asked.opening, ended] : [ended, ...asked.opening],
+          (event) => ingest(ingestor, event),
+        );
+        assert.deepEqual(yield* asked.background, marked);
+      }),
+  );
+
   // The user answers a card that is shown, so after its opening; the turn can end at any point.
   it.effect.each(
     (["a yes", "feedback", "a withdrawal"] as const).flatMap((reply) =>
@@ -2041,14 +2124,17 @@ layer("ProviderEventIngestorV2", (it) => {
       }),
   );
 
-  it.effect.each(["accept", "decline"] as const)(
-    "keeps the answer %s that arrives after the open cards were read",
-    (decision) =>
+  it.effect.each([
+    ["accept", "command"],
+    ["decline", "command"],
+    ["accept", "mcp-elicitation"],
+    ["decline", "mcp-elicitation"],
+  ] as const)(
+    "keeps the answer %s to a %s question that arrives after the open cards were read",
+    ([decision, kind]) =>
       Effect.gen(function* () {
-        const { eventSink, question, ingest, turnEnded, answer } = yield* lateOpening(
-          "command",
-          true,
-        );
+        const { eventSink, providerTurnId, question, ingest, turnEnded, answer } =
+          yield* lateOpening(kind, kind === "command" ? true : undefined);
         const asked = question("asked");
         yield* Effect.forEach(asked.opening, (event) =>
           Effect.flatMap(ingestorWith(eventSink), (ingestor) => ingest(ingestor, event)),
@@ -2067,7 +2153,10 @@ layer("ProviderEventIngestorV2", (it) => {
               Effect.andThen(eventSink.withProviderBatch(effect)),
             ),
         });
-        const stored = yield* ingest(ingestor, turnEnded());
+        const stored = yield* ingest(
+          ingestor,
+          turnEnded("completed", providerTurnId, [asked.requestId]),
+        );
         assert.isDefined(answered);
         assert.deepEqual(yield* asked.stored, answered);
         assert.deepEqual(

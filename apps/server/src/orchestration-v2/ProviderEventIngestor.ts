@@ -260,6 +260,21 @@ const takesFeedback = (request: OrchestrationV2RuntimeRequest) =>
   request.responseCapability.type === "live" &&
   request.responseCapability.supportsFeedback === true;
 
+/** Whether an open approval must be marked once its turn completed: only an agent can still wait. */
+const isUnmarkedApproval = ({ kind, status, background }: OrchestrationV2RuntimeRequest) =>
+  status === "pending" &&
+  background === undefined &&
+  kind !== "user_input" &&
+  kind !== "dynamic_tool_call" &&
+  kind !== "auth_refresh";
+const afterTurn = (
+  request: OrchestrationV2RuntimeRequest,
+  mark: boolean,
+): OrchestrationV2RuntimeRequest => ({
+  ...withoutFeedback(request),
+  ...(mark && isUnmarkedApproval(request) ? { background: {} } : {}),
+});
+
 /** The question an event shows to the user, or null for every other event. */
 const openedQuestion = ({ event, threadId }: ProviderEventIngestInput) => {
   switch (event.type) {
@@ -391,18 +406,24 @@ export const layer: Layer.Layer<
     );
 
     /** The turn's end is already stored, so a failure here must not fail the run with it. */
-    const stopFeedback = Effect.fn("ProviderEventIngestor.stopFeedback")(
+    const releaseApprovals = Effect.fn("ProviderEventIngestor.releaseApprovals")(
       function* (
         input: ProviderEventIngestInput,
-        providerTurnId: ProviderTurnId,
+        { id: providerTurnId, status }: OrchestrationV2ProviderTurn,
         threadId: ThreadId,
+        retained: ReadonlyArray<RuntimeRequestId> | undefined,
       ) {
+        // A failed or stopped turn can leave the provider itself waiting for the answer.
+        const outlives = ({ id }: OrchestrationV2RuntimeRequest) =>
+          status === "completed" && retained?.includes(id) === true;
         const open = projections
           .getThreadRecords(threadId, ["runtimeRequests"], { runtimeRequestStatuses: ["pending"] })
           .pipe(
             Effect.map(({ runtimeRequests }) =>
               runtimeRequests.filter(
-                (request) => request.providerTurnId === providerTurnId && takesFeedback(request),
+                (request) =>
+                  request.providerTurnId === providerTurnId &&
+                  (takesFeedback(request) || (outlives(request) && isUnmarkedApproval(request))),
               ),
             ),
           );
@@ -415,19 +436,19 @@ export const layer: Layer.Layer<
                 type: "runtime-request.updated",
                 threadId,
                 nodeId: request.nodeId,
-                payload: withoutFeedback(request),
+                payload: afterTurn(request, outlives(request)),
               }),
             );
             return events.length === 0 ? [] : yield* eventSink.write({ events });
           }),
         );
       },
-      (effect, _input, providerTurnId, threadId) =>
+      (effect, _input, { id: providerTurnId }, threadId) =>
         effect.pipe(
           Effect.catchCause((cause) =>
             Cause.hasInterrupts(cause)
               ? Effect.interrupt
-              : Effect.logWarning("Switching off feedback after a turn's end failed", {
+              : Effect.logWarning("Updating open approvals after a turn's end failed", {
                   threadId,
                   providerTurnId,
                   error: causeErrorTag(cause),
@@ -767,18 +788,21 @@ export const layer: Layer.Layer<
               const { runtimeRequest } = input.event;
               const threadId = input.event.threadId ?? input.threadId;
               const { providerTurns } =
-                takesFeedback(runtimeRequest) && runtimeRequest.providerTurnId !== null
+                (takesFeedback(runtimeRequest) || isUnmarkedApproval(runtimeRequest)) &&
+                runtimeRequest.providerTurnId !== null
                   ? yield* projections.getThreadRecords(threadId, ["providerTurns"], {
                       providerTurnIds: [runtimeRequest.providerTurnId],
                     })
                   : { providerTurns: [] };
+              const ended = providerTurns.find(hasEnded);
               return [
                 yield* makeDomainEvent(input, {
                   type: "runtime-request.updated",
                   threadId,
-                  payload: providerTurns.some(hasEnded)
-                    ? withoutFeedback(runtimeRequest)
-                    : runtimeRequest,
+                  payload:
+                    ended === undefined
+                      ? runtimeRequest
+                      : afterTurn(runtimeRequest, ended.status === "completed"),
                   nodeId: runtimeRequest.nodeId,
                 }),
               ];
@@ -1081,10 +1105,11 @@ export const layer: Layer.Layer<
                 input.event.type !== "provider_turn.updated" ||
                 !hasEnded(input.event.providerTurn)
                   ? Effect.succeed(storedEvents)
-                  : stopFeedback(
+                  : releaseApprovals(
                       input,
-                      input.event.providerTurn.id,
+                      input.event.providerTurn,
                       input.event.threadId ?? input.threadId,
+                      input.event.retainedRuntimeRequestIds,
                     ).pipe(Effect.map((changed) => [...storedEvents, ...changed])),
               ),
               Effect.tap((storedEvents) =>

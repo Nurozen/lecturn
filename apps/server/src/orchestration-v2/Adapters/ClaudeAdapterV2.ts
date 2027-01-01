@@ -5892,11 +5892,13 @@ type PendingClaudeRuntimeRequest = ClaudeRequestAnswer & {
 };
 
 /**
- * One short line. The agent chose this title, so it keeps no character that could reorder or
+ * Short, on one line. The agent chose this title, so it keeps no character that could reorder or
  * hide the text around it, or end the quotes that set it apart from Lecturn's own words.
  */
-function claudeAskingAgentLine(title: string | null | undefined): string {
-  const name = truncate(
+function claudeAskingAgent(
+  title: string | null | undefined,
+): NonNullable<OrchestrationV2RuntimeRequest["background"]> {
+  const agentName = truncate(
     NodeUtil.stripVTControlCharacters(title ?? "")
       .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Quotation_Mark}]/gu, "")
       // Backtick, accents, primes and ornaments that read as quotes without being classed as such.
@@ -5907,7 +5909,7 @@ function claudeAskingAgentLine(title: string | null | undefined): string {
       .replace(/[\s\p{Cc}]+/gu, " "),
     80,
   );
-  return name === "" ? "Asked by a background agent" : `Asked by background agent "${name}"`;
+  return agentName === "" ? {} : { agentName };
 }
 
 export function claudeUserInputQuestions(
@@ -9653,6 +9655,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           readonly options?: ReadonlyArray<ProviderApprovalOption>;
           readonly presentation?: ReturnType<typeof claudeApprovalPresentation>;
           readonly supportsFeedback?: boolean;
+          readonly background?: OrchestrationV2RuntimeRequest["background"];
 
           readonly questions?: ReadonlyArray<OrchestrationV2UserInputQuestion>;
         }) {
@@ -9719,6 +9722,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             },
             createdAt,
             resolvedAt: null,
+            ...(input.background === undefined ? {} : { background: input.background }),
           };
           const turnItem: OrchestrationV2TurnItem = {
             id: idAllocator.derive.approvalTurnItem({ requestId }),
@@ -9806,6 +9810,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const askUser = Effect.fnUntraced(function* <Answer>(input: {
           readonly process: ClaudeLiveQueryContext;
           readonly agentId?: string | undefined;
+          /** The mark of an approval an agent asks for, should its turn end before it is shown. */
+          readonly background?: OrchestrationV2RuntimeRequest["background"];
           readonly signal: AbortSignal;
           readonly artifacts: Effect.Success<ReturnType<typeof buildApprovalRequestArtifacts>>;
           readonly answer: Deferred.Deferred<Answer>;
@@ -9818,15 +9824,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           const signal = AbortSignal.any([input.signal, agentEnded.signal]);
           // One step with registering: the turn's end either names this request or left it no turn,
           // so storing that end late cannot dismiss it. An agent outside a turn takes no feedback.
-          const responseCapability =
-            input.agentId !== undefined && request.responseCapability.type === "live"
-              ? { ...request.responseCapability, supportsFeedback: false }
-              : request.responseCapability;
+          const outsideTurn =
+            input.background === undefined || request.responseCapability.type !== "live"
+              ? {}
+              : {
+                  background: input.background,
+                  responseCapability: { ...request.responseCapability, supportsFeedback: false },
+                };
           const artifacts = yield* Ref.modify(pendingRuntimeRequests, (current) => [
             context.settled
               ? {
                   ...input.artifacts,
-                  request: { ...request, providerTurnId: null, responseCapability },
+                  request: { ...request, providerTurnId: null, ...outsideTurn },
                 }
               : input.artifacts,
             new Map(current).set(requestId, {
@@ -13332,12 +13341,23 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             callbackOptions,
           });
           const { agentID } = callbackOptions;
-          const askedBy =
-            turnRuns || agentID === undefined
+          const agent =
+            agentID === undefined
               ? undefined
-              : claudeAskingAgentLine(
+              : claudeAskingAgent(
                   (yield* Ref.get(sessionSubagentsByTaskId)).get(agentID)?.task.title,
                 );
+          const background =
+            agentID !== undefined &&
+            (!turnRuns || (yield* Ref.get(backgroundedSubagentTaskIds)).has(agentID))
+              ? agent
+              : undefined;
+          const askedBy =
+            turnRuns || agent === undefined
+              ? undefined
+              : agent.agentName === undefined
+                ? "Asked by a background agent"
+                : `Asked by background agent "${agent.agentName}"`;
           const artifacts = yield* buildApprovalRequestArtifacts({
             context,
             nativeItemId: nativeRequestId,
@@ -13346,7 +13366,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             requestKind,
             prompt,
             // A background agent would keep the user's text to itself; without it the message goes to Claude.
-            supportsFeedback: turnRuns || agentID === undefined,
+            supportsFeedback: background === undefined,
+            ...(background === undefined ? {} : { background }),
             presentation:
               askedBy === undefined
                 ? presentation
@@ -13362,6 +13383,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           const answered = yield* askUser({
             process,
             agentId: agentID,
+            ...(agent === undefined ? {} : { background: agent }),
             signal: callbackOptions.signal,
             artifacts,
             answer: decision,
