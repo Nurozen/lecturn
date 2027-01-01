@@ -1281,6 +1281,7 @@ describe("a worktree with the server's own files", () => {
           const fs = yield* FileSystem.FileSystem;
           const config = yield* ServerConfig.ServerConfig;
           yield* fs.makeDirectory(config.worktreesDir, { recursive: true });
+          yield* fs.makeDirectory(config.stateDir, { recursive: true });
           const real = `${yield* fs.realPath(config.worktreesDir)}/feature`;
           const alias = `${config.baseDir}/alias`;
           const stateDir = `${real}/.lecturn/dev`;

@@ -9476,12 +9476,14 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       it.effect.each([
         "a server starts in it",
         "a server that had stopped starts again",
-        ...(symlinksSupported ? (["this server's home moves into it"] as const) : []),
+        "this server's home moves into it",
+        ...(symlinksSupported ? (["this server's home moves into it behind a link"] as const) : []),
       ] as const)("keeps the rest when %s during the delete", (what) =>
         Effect.gen(function* () {
           const { cwd, worktreePath, home, driver, during, runDevServer, gitEntry, readme } =
             yield* makeChangingRemoval();
-          const moves = what === "this server's home moves into it";
+          const moves = what.startsWith("this server's home");
+          const leavesLink = what.endsWith("behind a link");
           const moved = NodePath.join(worktreePath, "zz-home");
           if (what === "a server that had stopped starts again") yield* Effect.scoped(runDevServer);
           const server = yield* Scope.make();
@@ -9492,7 +9494,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             moves
               ? Effect.sync(() => {
                   NodeFS.renameSync(home, moved);
-                  NodeFS.symlinkSync(moved, home);
+                  if (leavesLink) NodeFS.symlinkSync(moved, home);
                 })
               : Effect.provideService(runDevServer, Scope.Scope, server)
           ).pipe(
@@ -9521,7 +9523,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           // Once the server is gone, the forced removal finishes.
           yield* Scope.close(server, Exit.void);
           if (moves) {
-            NodeFS.unlinkSync(home);
+            if (leavesLink) NodeFS.unlinkSync(home);
             NodeFS.renameSync(moved, home);
           }
           yield* remove;

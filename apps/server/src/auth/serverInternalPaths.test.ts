@@ -92,6 +92,18 @@ describe("holdsServerFiles for this server", () => {
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
+  it.effect("keeps everything that is there while the state folder is not at its place", () =>
+    Effect.gen(function* () {
+      const { top, home, holds, makeDirectory, fileSystem, path } = yield* makeHome;
+      const other = yield* makeDirectory("other");
+      yield* fileSystem.rename(path.join(home, "userdata"), path.join(other, "moved"));
+      for (const force of FORCES) {
+        expect(yield* holds(other, { force })).toBe(true);
+        expect(yield* holds(path.join(top, "missing"), { force })).toBe(false);
+      }
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
   it.effect("knows the folder in another letter case", () =>
     Effect.gen(function* () {
       const { top, holds, fileSystem, path } = yield* makeHome;

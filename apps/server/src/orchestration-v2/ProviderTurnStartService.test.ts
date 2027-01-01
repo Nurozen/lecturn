@@ -1696,7 +1696,10 @@ function makeLocalCommandHarness(input: {
               };
             }),
         }),
-        layerWorktreeLocation(input.worktreesDir),
+        layerWorktreeLocation(
+          input.worktreesDir,
+          input.worktreesDir && `${input.worktreesDir}/userdata`,
+        ),
         layerNoTaskFolders,
         input.fileSystem === undefined
           ? FileSystem.layerNoop({ exists: () => Effect.succeed(true) })
@@ -2281,6 +2284,7 @@ effectIt.effect(
       const worktreesDir = path.join(root, "worktrees");
       const worktreePath = path.join(worktreesDir, "project", "restore");
       yield* fileSystem.makeDirectory(workspaceRoot);
+      yield* fileSystem.makeDirectory(path.join(worktreesDir, "userdata"), { recursive: true });
       const git = (cwd: string, args: ReadonlyArray<string>) =>
         driver
           .execute({ operation: "test.worktreeRecovery", cwd, args })

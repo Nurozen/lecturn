@@ -193,9 +193,11 @@ export const makeFindServerFolder = Effect.gen(function* () {
     // Already gone, so there is nothing to keep.
     if (walked.entry === null) return false;
     if (
+      // A running server has its state folder, so one that is not found was moved, perhaps in here.
+      state.target === null ||
       state.passed.has(walked.entry) ||
       (walked.target !== null && state.passed.has(walked.target.key)) ||
-      (state.target !== null && walked.passed.has(state.target.key))
+      walked.passed.has(state.target.key)
     )
       return true;
     return walked.target !== null && holdsOtherServer(walked.target.path, force);
