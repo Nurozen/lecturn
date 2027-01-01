@@ -1230,6 +1230,8 @@ describe("the server's own files", () => {
         const { secretsDir, stateDir } = yield* ServerConfig.ServerConfig;
         yield* writeTextFile(secretsDir, "example-key.bin", `${WORD} key\n`);
         yield* writeTextFile(secretsDir, "example-key.png", `${WORD} key\n`);
+        yield* writeTextFile(stateDir, "unfinished-saves/example-key.bin", `${WORD} key\n`);
+        yield* writeTextFile(stateDir, "unfinished-saves/example-key.png", `${WORD} key\n`);
         yield* writeTextFile(stateDir, "example-key.sqlite", `${WORD} key\n`);
         yield* writeTextFile(stateDir, "example-note.txt", `${WORD} note\n`);
         yield* writeTextFile(base, "src/example-note.txt", `${WORD} note\n`);
@@ -1287,7 +1289,8 @@ describe("the server's own files", () => {
       browsed: (yield* entries.browse({ partialPath: `${cwd}/` })).entries.map(({ name }) => name),
     };
   });
-  const isInternalName = (name: string) => /example-key|secrets$|\.sqlite/.test(name);
+  const isInternalName = (name: string) =>
+    /example-key|secrets$|unfinished-saves$|\.sqlite/.test(name);
 
   it.live.each([
     { name: "a plain folder", home: "home" },
@@ -1315,8 +1318,15 @@ describe("the server's own files", () => {
         if (ignore) yield* writeTextFile(cwd, ".ignore", ignore);
         const found = yield* collect(
           cwd,
-          ["", home, `${home}/userdata`, `${home}/userdata/secrets`, "src"],
-          ["example", "secrets", "key", "secrets/example-key.bin"],
+          [
+            "",
+            home,
+            `${home}/userdata`,
+            `${home}/userdata/secrets`,
+            `${home}/userdata/unfinished-saves`,
+            "src",
+          ],
+          ["example", "secrets", "key", "secrets/example-key.bin", "unfinished-saves/example-key"],
         );
         for (const [kind, result] of Object.entries(found)) {
           expect([kind, result.filter(isInternalName)]).toEqual([kind, []]);
@@ -1341,7 +1351,7 @@ describe("the server's own files", () => {
       Effect.gen(function* () {
         const { secretsDir, stateDir } = yield* ServerConfig.ServerConfig;
         yield* writeTextFile(secretsDir, "inner/example-key.txt", WORD);
-        for (const cwd of [secretsDir, `${secretsDir}/inner`]) {
+        for (const cwd of [secretsDir, `${secretsDir}/inner`, `${stateDir}/unfinished-saves`]) {
           const found = yield* collect(cwd, [""]);
           expect(Object.values(found).flat()).toEqual([]);
         }

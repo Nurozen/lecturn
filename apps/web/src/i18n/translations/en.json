@@ -879,6 +879,7 @@
   "824399675009e523": "The source environment is not connected.",
   "0be82b1ce2054608": "That environment runs an older version of Lecturn. Update it, then link it again.",
   "c67f4c995f7463d0": "The folder for threads without a project has not reached this device yet. Try again.",
+  "b2ccbf3d965a2331": "The file was not saved, because the disk where the server keeps its own data is full or read-only.",
   "e55530f4783b9162": "Restore it from New project → Stave to start a thread.",
   "29d8f46d9cf75b32": "No project",
   "0c4f94983b71ebde": "{count, plural, one {Remove checkout \"{label}\" and delete its {count} thread?} other {Remove checkout \"{label}\" and delete its {count} threads?}}",

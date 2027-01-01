@@ -1,4 +1,5 @@
 import { AuthFilesystemWriteScope, type EnvironmentId } from "@lecturn/contracts";
+import { errorDisplayMessage } from "@lecturn/client-runtime/errors";
 import { type AtomCommandResult, runAtomCommand } from "@lecturn/client-runtime/state/runtime";
 import { msg } from "gt-react";
 import { useEffect } from "react";
@@ -19,6 +20,7 @@ import {
   getUnsavedProjectFileQueryData,
   hasProjectFileConflict,
   overwriteConflictedProjectFile,
+  serverDiskError,
   settleProjectFileWrite,
 } from "./projectFilesQueryState";
 
@@ -211,6 +213,17 @@ const fileSaveSessions = createFileSaveSessions({
     settleProjectFileWrite(environmentId, cwd, relativePath, contents, result);
     // An error that left this function would end all later saves of the file.
     try {
+      const diskError = serverDiskError(result);
+      if (diskError) {
+        toastManager.add({
+          // Each pause in typing tries again, and that must not stack up notices.
+          id: "server-disk-unwritable",
+          type: "error",
+          title: m(msg("Could not save file")),
+          description: errorDisplayMessage(diskError, m),
+        });
+        return result;
+      }
       const conflict = hasProjectFileConflict(environmentId, cwd, relativePath);
       if (conflict && isFileBannerOnScreen({ environmentId, cwd, relativePath })) return result;
       if (overwriting && result._tag === "Failure") {

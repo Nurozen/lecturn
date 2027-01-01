@@ -7,6 +7,9 @@ import * as Path from "effect/Path";
 import * as ServerConfig from "../config.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 
+/** In the state folder. Holds whole files of the user, and so maybe secrets. */
+export const UNFINISHED_SAVES_FOLDER = "unfinished-saves";
+
 /** The server's own state files, which clients neither list, read nor write. */
 export const makeServerInternalPaths = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
@@ -23,18 +26,23 @@ export const makeServerInternalPaths = Effect.gen(function* () {
     Effect.promise(() => NodeFSP.realpath(value).catch(() => nearestRealPath(path.resolve(value))));
   /** Resolves the state folders, which can move, once for many checks of real paths. */
   const resolve = Effect.fn("ServerInternalPaths.resolve")(function* () {
-    const [stateDir, secretsDir] = yield* Effect.all(
-      [realPath(config.stateDir), realPath(config.secretsDir)],
+    const [stateDir, secretsDir, copies] = yield* Effect.all(
+      [
+        realPath(config.stateDir),
+        realPath(config.secretsDir),
+        realPath(path.join(config.stateDir, UNFINISHED_SAVES_FOLDER)),
+      ],
       { concurrency: "unbounded" },
     );
     const isInternal = (file: string) =>
       isWithinRoot(path, file, secretsDir) ||
+      isWithinRoot(path, file, copies) ||
       (path.dirname(file) === stateDir && path.basename(file).toLowerCase().includes(".sqlite")) ||
       // macOS does not resolve `/dev/fd/N` to the open file's path.
       isWithinRoot(path, file, "/dev/fd");
     /** Whether internal files can lie below a real folder. */
     const holdsInternal = (folder: string) =>
-      [stateDir, secretsDir, "/dev/fd"].some((entry) => isWithinRoot(path, entry, folder));
+      [stateDir, secretsDir, copies, "/dev/fd"].some((entry) => isWithinRoot(path, entry, folder));
     return { isInternal, holdsInternal };
   });
   return { realPath, resolve };

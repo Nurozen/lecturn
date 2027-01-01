@@ -161,6 +161,29 @@ describe("file versions between releases", () => {
     const decoded = decodeWriteError(encodeWriteError(error));
     expect(decoded).toMatchObject({ failure: "file_changed", currentVersion: "v2" });
   });
+
+  it("names the server's own disk in a form that older clients can decode", () => {
+    const where = { cwd: "/workspace", relativePath: "a.md", failure: "operation_failed" } as const;
+    const wire = encodeWriteError(
+      new ProjectWriteFileError({ ...where, serverDiskUnwritable: true }),
+    );
+    expect(decodeWriteError(wire).serverDiskUnwritable).toBe(true);
+    // All that the last release without the field reads of it.
+    const decodeBefore = Schema.decodeUnknownSync(
+      Schema.Struct({
+        failure: Schema.Literals(["operation_failed", "file_changed"]),
+        message: Schema.NonEmptyString,
+      }),
+    );
+    expect(decodeBefore(wire)).toEqual({
+      failure: "operation_failed",
+      message:
+        "The file was not saved, because the disk where the server keeps its own data is full or read-only.",
+    });
+    expect(new ProjectWriteFileError(where).message).toBe(
+      "Failed to write workspace file 'a.md' in '/workspace'.",
+    );
+  });
 });
 
 describe("shared project payloads", () => {

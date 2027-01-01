@@ -1921,8 +1921,13 @@ it.effect("shows a guest no image that is one of the server's own files", () =>
     const fileSystem = yield* FileSystem.FileSystem;
     const { secretsDir, stateDir } = yield* ServerConfig.ServerConfig;
     const shown = [`${stateDir}/shot.png`];
-    const hidden = [`${secretsDir}/shot.png`, `${stateDir}/shot.sqlite.png`];
+    const hidden = [
+      `${secretsDir}/shot.png`,
+      `${stateDir}/unfinished-saves/shot.png`,
+      `${stateDir}/shot.sqlite.png`,
+    ];
     yield* fileSystem.makeDirectory(secretsDir, { recursive: true });
+    yield* fileSystem.makeDirectory(`${stateDir}/unfinished-saves`, { recursive: true });
     for (const image of [...shown, ...hidden]) yield* fileSystem.writeFile(image, PNG);
     if (yield* fileSystem.exists(secretsDir.toUpperCase())) {
       hidden.push(`${stateDir}/SECRETS/shot.png`, `${stateDir}/shot.SQLITE.png`);

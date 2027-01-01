@@ -232,8 +232,14 @@ describe("HtmlRender", () => {
       const htmlRender = yield* HtmlRender.HtmlRender;
       const ordinary = `${stateDir}/shot.png`;
       const large = `${secretsDir}/large.png`;
-      const internal = [`${secretsDir}/shot.png`, `${stateDir}/shot.sqlite.png`, large];
+      const internal = [
+        `${secretsDir}/shot.png`,
+        `${stateDir}/unfinished-saves/shot.png`,
+        `${stateDir}/shot.sqlite.png`,
+        large,
+      ];
       yield* fileSystem.makeDirectory(secretsDir, { recursive: true });
+      yield* fileSystem.makeDirectory(`${stateDir}/unfinished-saves`, { recursive: true });
       for (const image of [ordinary, ...internal]) yield* fileSystem.writeFile(image, PNG_BYTES);
       yield* fileSystem.truncate(large, 11 * 1024 * 1024);
       if (yield* fileSystem.exists(secretsDir.toUpperCase())) {

@@ -879,6 +879,7 @@
   "824399675009e523": "Källmiljön är inte ansluten.",
   "0be82b1ce2054608": "Miljön kör en äldre version av Lecturn. Uppdatera den och länka den sedan igen.",
   "c67f4c995f7463d0": "Mappen för trådar utan projekt har inte nått den här enheten än. Försök igen.",
+  "b2ccbf3d965a2331": "Filen sparades inte eftersom disken där servern har sina egna data är full eller skrivskyddad.",
   "e55530f4783b9162": "Återställ det från Nytt projekt → Stave för att starta en tråd.",
   "29d8f46d9cf75b32": "Inget projekt",
   "0c4f94983b71ebde": "{count, plural, one {Ta bort utcheckningen ”{label}” och radera dess {count} tråd?} other {Ta bort utcheckningen ”{label}” och radera dess {count} trådar?}}",

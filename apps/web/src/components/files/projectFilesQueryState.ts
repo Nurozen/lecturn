@@ -185,6 +185,13 @@ function fileChangedError(
   return isProjectWriteFileError(error) && error.failure === "file_changed" ? error : null;
 }
 
+export function serverDiskError(
+  result: AtomCommandResult<ProjectWriteFileResult, unknown>,
+): ProjectWriteFileError | null {
+  const error = failureCause(result);
+  return isProjectWriteFileError(error) && error.serverDiskUnwritable ? error : null;
+}
+
 /** What the next write of the draft may replace. Only a server without versions leaves it open. */
 export function getProjectFileWriteBase(
   environmentId: EnvironmentId,

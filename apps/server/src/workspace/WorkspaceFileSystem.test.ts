@@ -12,7 +12,9 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
 import { makeFakeWslHost } from "../testUtils/fakeWsl.ts";
@@ -31,6 +33,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return {
     ...actual,
     realpath: vi.fn(actual.realpath),
+    lstat: vi.fn(actual.lstat),
+    chmod: vi.fn(actual.chmod),
     open: vi.fn(actual.open),
     writeFile: vi.fn(actual.writeFile),
   };
@@ -41,10 +45,92 @@ const beforeNextWrite = Effect.fn("beforeNextWrite")(function* (
   before: (native: typeof NodeFSP) => Promise<void>,
 ) {
   const native = yield* Effect.promise(() => vi.importActual<typeof NodeFSP>("node:fs/promises"));
-  vi.mocked(NodeFSP.writeFile).mockImplementationOnce(async (...write) => {
-    await before(native);
-    return native.writeFile(...write);
+  let waiting = true;
+  const open = vi.mocked(NodeFSP.open).mockImplementation(async (path, flags, mode) => {
+    if (waiting && opensForWriting(flags)) {
+      waiting = false;
+      await before(native);
+    }
+    return native.open(path, flags, mode);
   });
+  yield* Effect.addFinalizer(() => Effect.sync(() => open.mockImplementation(native.open)));
+});
+
+const opensForWriting = (flags: unknown) =>
+  typeof flags === "number" &&
+  (flags & (NodeFSP.constants.O_WRONLY | NodeFSP.constants.O_RDWR)) !== 0;
+
+const withCode = (code: string) => Object.assign(new Error(`${code}: made by the test`), { code });
+
+/** The next write to `target` gets `bytes` through, waits for `until`, and fails as on a full disk. */
+const stopNextWrite = Effect.fn("stopNextWrite")(function* (
+  target: string,
+  bytes: number,
+  options: {
+    /** So much of the old text can be written again, and no more. */
+    readonly undoneBytes?: number;
+    readonly until?: Promise<void>;
+  } = {},
+) {
+  const native = yield* Effect.promise(() => vi.importActual<typeof NodeFSP>("node:fs/promises"));
+  const stopped = yield* Deferred.make<void>();
+  const stop = async () => {
+    Deferred.doneUnsafe(stopped, Effect.void);
+    await options.until;
+    return withCode("ENOSPC");
+  };
+  const open = vi.mocked(NodeFSP.open).mockImplementation(async (path, flags, mode) => {
+    const handle = await native.open(path, flags, mode);
+    if (path !== target || !opensForWriting(flags)) return handle;
+    const write = handle.write.bind(handle) as (
+      ...args: ReadonlyArray<unknown>
+    ) => Promise<{ bytesWritten: number }>;
+    const { undoneBytes } = options;
+    const rooms = undoneBytes === undefined ? [bytes, 0] : [bytes, 0, undoneBytes, 0];
+    Object.defineProperty(handle, "write", {
+      value: async (buffer: Uint8Array, offset: number, length: number, position: number) => {
+        const room = rooms.shift() ?? length;
+        if (room === 0) throw await stop();
+        return write(buffer, offset, Math.min(length, room), position);
+      },
+    });
+    return handle;
+  });
+  // A save that hands the whole file to `writeFile` is stopped the same way.
+  const writeFile = vi
+    .mocked(NodeFSP.writeFile)
+    .mockImplementation(async (path, data, writeOptions) => {
+      if (path !== target) return native.writeFile(path, data, writeOptions);
+      const { flag } = writeOptions as { readonly flag: number };
+      const handle = await native.open(target, flag);
+      await handle.write(data as Buffer, 0, bytes, 0);
+      await handle.close();
+      throw await stop();
+    });
+  const end = Effect.sync(() => {
+    open.mockImplementation(native.open);
+    writeFile.mockImplementation(native.writeFile);
+  });
+  yield* Effect.addFinalizer(() => end);
+  return { end, stopped: Deferred.await(stopped) };
+});
+
+/** Files whose path passes `isHooked` are changed by `hook` after each open for writing. */
+const hookHandles = Effect.fn("hookHandles")(function* (
+  isHooked: (path: string) => boolean,
+  hook: (handle: NodeFSP.FileHandle, native: typeof NodeFSP, path: string) => void,
+) {
+  const native = yield* Effect.promise(() => vi.importActual<typeof NodeFSP>("node:fs/promises"));
+  const open = vi.mocked(NodeFSP.open).mockImplementation(async (path, flags, mode) => {
+    const handle = await native.open(path, flags, mode);
+    if (isHooked(String(path)) && (flags === "wx" || opensForWriting(flags))) {
+      hook(handle, native, String(path));
+    }
+    return handle;
+  });
+  const end = Effect.sync(() => open.mockImplementation(native.open));
+  yield* Effect.addFinalizer(() => end);
+  return { end };
 });
 
 const makeFifo = (fifoPath: string) =>
@@ -672,6 +758,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         const cwd = path.dirname(config.stateDir);
         yield* writeTextFile(config.secretsDir, "example.bin", "example\n");
         yield* writeTextFile(config.stateDir, "statev2.sqlite", "example\n");
+        yield* writeTextFile(config.stateDir, "unfinished-saves/example.bin", "example\n");
         return { config, cwd, secrets: path.relative(cwd, config.secretsDir) };
       });
       const expectRefused = (error: unknown) => {
@@ -706,6 +793,8 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
               `${secrets}/example.bin`,
               `${secrets}/new.bin`,
               `${secrets}/new/deep.bin`,
+              `${state}/unfinished-saves/example.bin`,
+              `${state}/unfinished-saves/new/deep.bin`,
               `${state}/statev2.sqlite`,
               `${state}/statev2.sqlite-new`,
               `${state}/statev2.SQLITE-new`,
@@ -724,10 +813,82 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
             for (const file of [
               `${config.secretsDir}/example.bin`,
               `${config.stateDir}/statev2.sqlite`,
+              `${config.stateDir}/unfinished-saves/example.bin`,
             ]) {
               expect(yield* fs.readFileString(file)).toBe("example\n");
             }
           }),
+      );
+
+      it.effect.each([
+        ["before the save", 0],
+        ...(symlinksSupported
+          ? ([
+              ["when the file is read", 1],
+              ["when the copy is written", 2],
+              ["when the file is opened for the write", 3],
+            ] as const)
+          : []),
+      ] as const)("are never copied, and stay as they are: a link made %s", ([, moment]) =>
+        Effect.gen(function* () {
+          const service = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+          const fs = yield* FileSystem.FileSystem;
+          const { config, cwd: around, secrets } = yield* makeStateWorkspace;
+          const copiesFolder = `${config.stateDir}/unfinished-saves`;
+          const native = yield* Effect.promise(() =>
+            vi.importActual<typeof NodeFSP>("node:fs/promises"),
+          );
+          const copies = fs
+            .readDirectory(copiesFolder)
+            .pipe(Effect.map((names) => names.filter((name) => name !== ".gitignore").toSorted()));
+          for (const isChecked of [false, true]) {
+            const own = yield* makeTempDir;
+            const relativePath = "folder/example.bin";
+            yield* writeTextFile(own, relativePath, "mine\n");
+            const { version } = yield* service.readFile({ cwd: own, relativePath });
+            const expectedVersion = isChecked ? version : undefined;
+            const before = yield* copies;
+            const copied: Array<string> = [];
+            let opens = 0;
+            const open = vi.mocked(NodeFSP.open).mockImplementation(async (path, flags, mode) => {
+              opens += 1;
+              if (opens === moment) {
+                await native.rename(`${own}/folder`, `${own}/moved`);
+                await native.symlink(config.secretsDir, `${own}/folder`);
+              }
+              const handle = await native.open(path, flags, mode);
+              if (!String(path).startsWith(copiesFolder)) return handle;
+              const write = handle.write.bind(handle) as (...args: Array<unknown>) => unknown;
+              return Object.defineProperty(handle, "write", {
+                value: (bytes: Buffer, ...rest: Array<unknown>) => {
+                  copied.push(bytes.toString());
+                  return write(bytes, ...rest);
+                },
+              });
+            });
+            yield* Effect.addFinalizer(() =>
+              Effect.sync(() => open.mockImplementation(native.open)),
+            );
+            const input =
+              moment === 0
+                ? { cwd: around, relativePath: `${secrets}/example.bin` }
+                : { cwd: own, relativePath };
+            expectRefused(
+              yield* service
+                .writeFile({ ...input, contents: "changed", expectedVersion })
+                .pipe(Effect.flip),
+            );
+            open.mockImplementation(native.open);
+
+            expect(opens).toBeGreaterThanOrEqual(moment);
+            expect(copied.join("")).not.toContain("example\n");
+            expect(yield* copies).toEqual(before);
+            expect(yield* fs.readFileString(`${config.secretsDir}/example.bin`)).toBe("example\n");
+            if (moment > 0) {
+              expect(yield* fs.readFileString(`${own}/moved/example.bin`)).toBe("mine\n");
+            }
+          }
+        }),
       );
 
       it.effect.skipIf(!symlinksSupported)(
@@ -1082,20 +1243,14 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
       );
 
       it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
-        "fails on a pipe that nobody reads instead of waiting for a reader",
+        "refuses a pipe at once, with and without a reader",
         () =>
           Effect.gen(function* () {
             const file = yield* setup("old\n");
             const fifoPath = `${file.absolutePath}.pipe`;
             yield* makeFifo(fifoPath);
-            const started = yield* Deferred.make<void>();
-            yield* beforeNextWrite(async () => {
-              Deferred.doneUnsafe(started, Effect.void);
-            });
-            const save = yield* Effect.forkChild(
-              Effect.exit(file.save("mine\n", undefined, "docs/note.md.pipe")),
-            );
-            yield* Deferred.await(started);
+            const save = Effect.exit(file.save("mine\n", undefined, "docs/note.md.pipe"));
+            const unread = yield* Effect.forkChild(save, { startImmediately: true });
             yield* file.save("other\n", undefined, "docs/other.md");
             // Lets a save that does wait finish, so that this test fails and does not hang.
             yield* Effect.acquireRelease(
@@ -1104,7 +1259,8 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
               ),
               (reader) => Effect.promise(() => reader.close()),
             );
-            expect((yield* Fiber.join(save))._tag).toBe("Failure");
+            expect((yield* Fiber.join(unread))._tag).toBe("Failure");
+            expect((yield* save)._tag).toBe("Failure");
           }),
       );
 
@@ -1146,6 +1302,908 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           expect(yield* file.onDisk).toBe("theirs\n");
           yield* file.save("mine\n", (yield* file.read).version, "alias.md");
           expect(yield* file.onDisk).toBe("mine\n");
+        }),
+      );
+    });
+
+    describe("that stops half way", () => {
+      const OLD = "line 1\nline 2\nline 3\n";
+      const NEW = "LINE 1\nline 2\nLINE 3\n";
+      /** A new server on the same state folder. */
+      const startServer = WorkspaceFileSystem.make.pipe(Effect.provide(layerKnownWorkspacesTest));
+
+      const setup = Effect.fn("setupStoppedSave")(function* (contents = OLD) {
+        const files = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const { stateDir } = yield* ServerConfig.ServerConfig;
+        const cwd = yield* Effect.flatMap(makeTempDir, fileSystem.realPath);
+        const relativePath = "docs/note.md";
+        const target = path.join(cwd, relativePath);
+        yield* writeTextFile(cwd, relativePath, contents);
+        const { version } = yield* files.readFile({ cwd, relativePath });
+        const copiesFolder = path.join(stateDir, "unfinished-saves");
+        const readRaw = (file: string) =>
+          Effect.map(fileSystem.readFile(file), (bytes) => Buffer.from(bytes).toString());
+        const others = new Set(
+          yield* fileSystem.readDirectory(copiesFolder).pipe(Effect.orElseSucceed(() => [])),
+        );
+        const copies = fileSystem.readDirectory(copiesFolder).pipe(
+          Effect.orElseSucceed(() => []),
+          Effect.map((names) =>
+            names
+              .filter((name) => name !== ".gitignore" && !others.has(name))
+              .map((name) => path.join(copiesFolder, name)),
+          ),
+        );
+        const save = (next: string, expectedVersion = version, server = files) =>
+          server.writeFile({ cwd, relativePath, contents: next, expectedVersion });
+        return {
+          cwd,
+          relativePath,
+          target,
+          version,
+          copiesFolder,
+          copies,
+          save,
+          onDisk: readRaw(target),
+          readRaw,
+          changeOnDisk: (next: string) => writeTextFile(cwd, relativePath, next),
+          read: (server: typeof files) =>
+            Effect.map(server.readFile({ cwd, relativePath }), (result) => result.contents),
+          /** The old text cannot be put back, so the copy outlives the save. */
+          failForGood: Effect.fn("failForGood")(function* (next = NEW, bytes = 7, undoneBytes = 0) {
+            const write = yield* stopNextWrite(target, bytes, { undoneBytes });
+            yield* save(next).pipe(Effect.flip);
+            yield* write.end;
+          }),
+          /** The save never ends for this test, as when its server was killed. */
+          kill: Effect.fn("killDuringSave")(function* (next = NEW) {
+            const { promise, resolve } = Promise.withResolvers<void>();
+            const write = yield* stopNextWrite(target, 7, { undoneBytes: 0, until: promise });
+            yield* Effect.forkScoped(Effect.exit(save(next)));
+            yield* Effect.addFinalizer(() => Effect.sync(resolve));
+            yield* write.stopped;
+            yield* write.end;
+          }),
+        };
+      });
+      const HALF = "LINE 1\nline 2\nline 3\n";
+
+      /** Waits until the next server went through all copies. It looks at their age last. */
+      const watchSettling = Effect.fn("watchSettling")(function* (copiesFolder: string) {
+        const native = yield* Effect.promise(() =>
+          vi.importActual<typeof NodeFSP>("node:fs/promises"),
+        );
+        const settled = yield* Deferred.make<void>();
+        const lstat = vi.mocked(NodeFSP.lstat).mockImplementation(((path: string) => {
+          if (path.startsWith(copiesFolder)) Deferred.doneUnsafe(settled, Effect.void);
+          return native.lstat(path);
+        }) as never);
+        yield* Effect.addFinalizer(() => Effect.sync(() => lstat.mockImplementation(native.lstat)));
+        return Deferred.await(settled);
+      });
+
+      /** The next put-back of `target` hangs in its first look, until `release`. */
+      const holdPutBack = Effect.fn("holdPutBack")(function* (target: string) {
+        const native = yield* Effect.promise(() =>
+          vi.importActual<typeof NodeFSP>("node:fs/promises"),
+        );
+        const { promise, resolve } = Promise.withResolvers<void>();
+        const hanging = yield* Deferred.make<void>();
+        let held = true;
+        const realpath = vi.mocked(NodeFSP.realpath).mockImplementation((async (path: string) => {
+          if (held && path === target) {
+            held = false;
+            Deferred.doneUnsafe(hanging, Effect.void);
+            await promise;
+          }
+          return native.realpath(path);
+        }) as never);
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => realpath.mockImplementation(native.realpath)),
+        );
+        return { hanging: Deferred.await(hanging), release: Effect.sync(resolve) };
+      });
+
+      it.effect.each([
+        ["longer text", OLD, `${NEW}and more\n`],
+        ["shorter text", OLD, "only this\n"],
+        ["a BOM", `\uFEFF${OLD}`, NEW],
+      ] as const)("keeps the old text: %s", ([, old, next]) =>
+        Effect.gen(function* () {
+          const file = yield* setup(old);
+          const fileSystem = yield* FileSystem.FileSystem;
+          yield* fileSystem.link(file.target, `${file.target}.hard`);
+          yield* stopNextWrite(file.target, 8);
+          const error = yield* file.save(next).pipe(Effect.flip);
+          expect(error).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFileSystemOperationError);
+          expect(yield* file.onDisk).toBe(old);
+          expect(yield* file.readRaw(`${file.target}.hard`)).toBe(old);
+          expect(yield* file.copies).toEqual([]);
+        }),
+      );
+
+      it.effect("leaves no part of a new file, so the next try works", () =>
+        Effect.gen(function* () {
+          const file = yield* setup();
+          const fileSystem = yield* FileSystem.FileSystem;
+          yield* fileSystem.remove(file.target);
+          const write = yield* stopNextWrite(file.target, 7);
+          yield* file.save(NEW, PROJECT_FILE_ABSENT_VERSION).pipe(Effect.flip);
+          expect(yield* fileSystem.exists(file.target)).toBe(false);
+          yield* write.end;
+          yield* file.save(NEW, PROJECT_FILE_ABSENT_VERSION);
+          expect(yield* file.onDisk).toBe(NEW);
+        }),
+      );
+
+      it.effect("puts the old text back when its request was given up in the middle", () =>
+        Effect.gen(function* () {
+          const file = yield* setup();
+          const { promise, resolve } = Promise.withResolvers<void>();
+          const write = yield* stopNextWrite(file.target, 7, { until: promise });
+          const save = yield* Effect.forkChild(file.save(NEW));
+          yield* write.stopped;
+          const stop = yield* Effect.forkChild(Fiber.interrupt(save), { startImmediately: true });
+          resolve();
+          yield* Fiber.join(stop);
+          expect(yield* file.onDisk).toBe(OLD);
+          expect(yield* file.copies).toEqual([]);
+        }),
+      );
+
+      it.effect.each(["kill", "failForGood"] as const)(
+        "puts the old text back at the next start, once, and keeps both texts: %s",
+        (end) =>
+          Effect.gen(function* () {
+            const file = yield* setup();
+            const fileSystem = yield* FileSystem.FileSystem;
+            yield* file[end]();
+            expect(yield* file.onDisk).toBe(HALF);
+
+            const server = yield* startServer;
+            expect(yield* file.read(server)).toBe(OLD);
+            const [copy, ...more] = yield* file.copies;
+            expect(more).toEqual([]);
+            const kept = yield* file.readRaw(copy!);
+            expect(kept).toContain(OLD);
+            expect(kept).toContain(NEW);
+
+            yield* file.changeOnDisk(HALF);
+            expect(yield* file.read(yield* startServer)).toBe(HALF);
+            expect(yield* fileSystem.exists(copy!)).toBe(true);
+          }),
+      );
+
+      it.effect("keeps a later save with the same text as a stopped one, and drops the copy", () =>
+        Effect.gen(function* () {
+          const file = yield* setup();
+          const server = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+          yield* file.failForGood();
+          const { version } = yield* server.readFile(file);
+          const saved = yield* file.save("something else\n", version);
+          yield* file.save(HALF, saved.version);
+          expect(yield* file.copies).toEqual([]);
+          expect(yield* file.read(yield* startServer)).toBe(HALF);
+        }),
+      );
+
+      it.effect("touches nothing that another program wrote later, and keeps the copy", () =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const replace = Effect.fn("replace")(function* (target: string, text: string) {
+            yield* fileSystem.writeFileString(`${target}.new`, text);
+            yield* fileSystem.rename(`${target}.new`, target);
+          });
+
+          const failed = yield* setup();
+          yield* failed.failForGood();
+          yield* failed.changeOnDisk(NEW);
+          yield* failed.changeOnDisk(HALF);
+          expect(yield* failed.read(yield* startServer)).toBe(HALF);
+          expect(yield* failed.copies).toHaveLength(1);
+
+          const replaced = yield* setup();
+          yield* replaced.kill();
+          yield* replace(replaced.target, HALF);
+          expect(yield* replaced.read(yield* startServer)).toBe(HALF);
+          expect(yield* replaced.copies).toHaveLength(1);
+
+          const other = yield* setup();
+          yield* other.kill();
+          yield* other.changeOnDisk("other text\n");
+          expect(yield* other.read(yield* startServer)).toBe("other text\n");
+          expect(yield* other.copies).toHaveLength(1);
+        }),
+      );
+
+      // HFS+ and FAT round times down, to one and two seconds.
+      it.effect.each([
+        ["rounded down", -1.5, OLD],
+        ["5 seconds before its copy", -5, HALF],
+        ["5 seconds after its copy", 5, HALF],
+      ] as const)("goes by the time of the stopped write: %s", ([, seconds, expected]) =>
+        Effect.gen(function* () {
+          const file = yield* setup();
+          yield* file.kill();
+          const [copy] = yield* file.copies;
+          const { ctimeMs } = yield* Effect.promise(() => NodeFSP.stat(file.target));
+          const copyTime = ctimeMs / 1_000 - seconds;
+          yield* Effect.promise(() => NodeFSP.utimes(copy!, copyTime, copyTime));
+          expect(yield* file.read(yield* startServer)).toBe(expected);
+        }),
+      );
+
+      it.effect("does not undo a save that was complete when the server stopped", () =>
+        Effect.gen(function* () {
+          const file = yield* setup();
+          const complete = yield* Deferred.make<void>();
+          const { promise, resolve } = Promise.withResolvers<void>();
+          const hooked = yield* hookHandles(
+            (path) => path === file.target,
+            (handle) =>
+              Object.defineProperty(handle, "sync", {
+                value: () => {
+                  Deferred.doneUnsafe(complete, Effect.void);
+                  return promise;
+                },
+              }),
+          );
+          yield* Effect.forkScoped(Effect.exit(file.save(NEW)));
+          yield* Effect.addFinalizer(() => Effect.sync(resolve));
+          yield* Deferred.await(complete);
+          yield* hooked.end;
+          expect(yield* file.copies).toHaveLength(1);
+          expect(yield* file.read(yield* startServer)).toBe(NEW);
+          expect(yield* file.copies).toEqual([]);
+        }),
+      );
+
+      it.effect.skipIf(!symlinksSupported)("leaves a file alone that was moved", () =>
+        Effect.gen(function* () {
+          const file = yield* setup();
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          yield* file.kill();
+          const folder = path.dirname(file.target);
+          yield* fileSystem.rename(folder, `${folder}-moved`);
+          yield* fileSystem.symlink(`${folder}-moved`, folder);
+          const [copy] = yield* file.copies;
+          const settled = yield* watchSettling(file.copiesFolder);
+          yield* startServer;
+          yield* settled;
+          expect(yield* file.onDisk).toBe(HALF);
+          expect(yield* file.copies).toEqual([copy]);
+        }),
+      );
+
+      it.effect("leaves a file alone that is among the server's own files today", () =>
+        Effect.gen(function* () {
+          const file = yield* setup();
+          const path = yield* Path.Path;
+          const config = yield* ServerConfig.ServerConfig;
+          yield* file.kill();
+          const [copy] = yield* file.copies;
+          const settled = yield* watchSettling(file.copiesFolder);
+          yield* startServer.pipe(
+            Effect.provideService(ServerConfig.ServerConfig, {
+              ...config,
+              secretsDir: path.dirname(file.target),
+            }),
+          );
+          yield* settled;
+          expect(yield* file.onDisk).toBe(HALF);
+          expect(yield* file.copies).toEqual([copy]);
+        }),
+      );
+
+      it.effect("puts back a text of more than 64 MB", () =>
+        Effect.gen(function* () {
+          const old = Buffer.alloc(65 * 1024 * 1024, "old text\n").toString();
+          const file = yield* setup(old);
+          yield* file.kill();
+          expect((yield* file.onDisk) === old).toBe(false);
+          yield* file.read(yield* startServer);
+          expect((yield* file.onDisk) === old).toBe(true);
+          const fileSystem = yield* FileSystem.FileSystem;
+          for (const copy of yield* file.copies) yield* fileSystem.remove(copy);
+        }),
+      );
+
+      it.effect("syncs the copy before the first write, and the file before it is done", () =>
+        Effect.gen(function* () {
+          const file = yield* setup();
+          const steps: Array<string> = [];
+          const logSteps = (code?: string) =>
+            hookHandles(
+              (path) => path === file.target || path.startsWith(file.copiesFolder),
+              (handle, _, path) => {
+                const name = path === file.target ? "file" : "copy";
+                const write = handle.write.bind(handle) as (...args: Array<unknown>) => unknown;
+                const sync = handle.sync.bind(handle);
+                Object.defineProperties(handle, {
+                  write: {
+                    value: (...args: Array<unknown>) => {
+                      steps.push(`write ${name}`);
+                      return write(...args);
+                    },
+                  },
+                  sync: {
+                    value: async () => {
+                      steps.push(`sync ${name}`);
+                      if (code) throw withCode(code);
+                      await sync();
+                    },
+                  },
+                });
+              },
+            );
+          yield* logSteps();
+          let { version } = yield* file.save(NEW);
+          expect(steps).toEqual(["write copy", "sync copy", "write file", "sync file"]);
+
+          // Some network and FUSE folders cannot sync.
+          for (const code of ["EINVAL", "ENOTSUP", "ENOSYS"]) {
+            yield* logSteps(code);
+            ({ version } = yield* file.save(`${code}\n`, version));
+            expect(yield* file.onDisk).toBe(`${code}\n`);
+          }
+          yield* logSteps("EIO");
+          yield* file.save(NEW, version).pipe(Effect.flip);
+          expect(yield* file.onDisk).toBe("ENOSYS\n");
+          expect(yield* file.copies).toEqual([]);
+        }),
+      );
+
+      it.effect("leaves no tail of a longer text that another program writes just before", () =>
+        Effect.gen(function* () {
+          const file = yield* setup();
+          yield* hookHandles(
+            (path) => path === file.target,
+            (handle, native) => {
+              const write = handle.write.bind(handle) as (...args: Array<unknown>) => unknown;
+              Object.defineProperty(handle, "write", {
+                value: async (...args: Array<unknown>) => {
+                  await native.writeFile(file.target, `${OLD}and a longer text\n`);
+                  return write(...args);
+                },
+              });
+            },
+          );
+          yield* file.save(NEW);
+          expect(yield* file.onDisk).toBe(NEW);
+        }),
+      );
+
+      it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+        "saves without chmod only when others cannot open the copies anyway",
+        () =>
+          Effect.gen(function* () {
+            const file = yield* setup();
+            const fileSystem = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const stateDir = path.dirname(file.copiesFolder);
+            const { mode } = yield* fileSystem.stat(stateDir);
+            const native = yield* Effect.promise(() =>
+              vi.importActual<typeof NodeFSP>("node:fs/promises"),
+            );
+            const chmod = vi
+              .mocked(NodeFSP.chmod)
+              .mockImplementation(() => Promise.reject(withCode("ENOTSUP")));
+            yield* Effect.addFinalizer(() =>
+              Effect.andThen(
+                Effect.sync(() => chmod.mockImplementation(native.chmod)),
+                Effect.orDie(fileSystem.chmod(stateDir, mode & 0o777)),
+              ),
+            );
+            // The server makes the folder itself.
+            yield* fileSystem.remove(file.copiesFolder, { recursive: true, force: true });
+            yield* fileSystem.chmod(stateDir, 0o755);
+            const first = yield* file.save("first\n");
+
+            yield* fileSystem.chmod(file.copiesFolder, 0o755);
+            yield* fileSystem.chmod(stateDir, 0o700);
+            const second = yield* file.save("second\n", first.version);
+
+            yield* fileSystem.chmod(stateDir, 0o755);
+            const error = yield* file.save(NEW, second.version).pipe(Effect.flip);
+            expect(error).toMatchObject({ operation: "write-file" });
+            expect(error).toHaveProperty("serverDiskUnwritable", undefined);
+            expect(yield* file.onDisk).toBe("second\n");
+            expect(yield* file.copies).toEqual([]);
+          }),
+      );
+
+      it.effect("finishes at the next start what an undo left half way", () =>
+        Effect.gen(function* () {
+          const file = yield* setup();
+          const fileSystem = yield* FileSystem.FileSystem;
+          yield* file.failForGood("LINE 1\nLINE 2\nLINE 3\n", 16, 9);
+          expect(yield* file.onDisk).toBe("line 1\nliNE 2\nLIne 3\n");
+          expect(yield* file.read(yield* startServer)).toBe(OLD);
+
+          // The new text is shorter, and the file was already cut to it.
+          const cut = yield* setup();
+          const hooked = yield* hookHandles(
+            (path) => path === cut.target,
+            (handle) => {
+              const write = handle.write.bind(handle) as (...args: Array<unknown>) => unknown;
+              const rooms = [3, 12, 0];
+              Object.defineProperties(handle, {
+                sync: { value: () => Promise.reject(withCode("EIO")) },
+                write: {
+                  value: async (bytes: Buffer, offset: number, _: number, position: number) => {
+                    const room = rooms.shift();
+                    if (!room) throw withCode("EIO");
+                    return write(bytes, offset, room, position);
+                  },
+                },
+              });
+            },
+          );
+          yield* cut.save("XYZ").pipe(Effect.flip);
+          yield* hooked.end;
+          expect(yield* cut.onDisk).toBe(OLD.slice(0, 12));
+          expect(yield* cut.read(yield* startServer)).toBe(OLD);
+
+          // Times are coarse on some disks, so the text must fit as well.
+          for (const theirs of ["other text\n", "", `${NEW}and more\n`]) {
+            const other = yield* setup();
+            yield* other.failForGood();
+            yield* other.changeOnDisk(theirs);
+            const [copy] = yield* other.copies;
+            const { ctimeNs } = yield* Effect.promise(() =>
+              NodeFSP.stat(other.target, { bigint: true }),
+            );
+            yield* fileSystem.rename(copy!, copy!.replace(/\.\d+$/, `.${ctimeNs}`));
+            expect(yield* other.read(yield* startServer)).toBe(theirs);
+          }
+        }),
+      );
+
+      it.effect("puts the old text back after the folder went away during a save", () =>
+        Effect.gen(function* () {
+          const file = yield* setup();
+          const hooked = yield* hookHandles(
+            (path) => path === file.target,
+            (handle) => {
+              const write = handle.write.bind(handle) as (...args: Array<unknown>) => unknown;
+              const gone = { value: () => Promise.reject(withCode("EIO")) };
+              Object.defineProperty(handle, "write", {
+                configurable: true,
+                value: async (bytes: Buffer) => {
+                  const written = await write(bytes, 0, 7, 0);
+                  Object.defineProperties(handle, { write: gone, stat: gone });
+                  return written;
+                },
+              });
+            },
+          );
+          yield* file.save(NEW).pipe(Effect.flip);
+          yield* hooked.end;
+          expect(yield* file.onDisk).toBe(HALF);
+          expect(yield* file.read(yield* startServer)).toBe(OLD);
+        }),
+      );
+
+      it.effect("touches nothing that another program writes after an undo failed", () =>
+        Effect.gen(function* () {
+          const file = yield* setup();
+          const hooked = yield* hookHandles(
+            (path) => path === file.target,
+            (handle, native) => {
+              const write = handle.write.bind(handle) as (...args: Array<unknown>) => unknown;
+              let calls = 0;
+              Object.defineProperty(handle, "write", {
+                value: async (bytes: Buffer) => {
+                  calls += 1;
+                  if (calls === 1) return write(bytes, 0, 7, 0);
+                  if (calls === 3) await native.writeFile(file.target, "written just now\n");
+                  throw withCode("ENOSPC");
+                },
+              });
+            },
+          );
+          yield* file.save(NEW).pipe(Effect.flip);
+          yield* hooked.end;
+          expect(yield* file.copies).toEqual([expect.stringMatching(/\.done$/)]);
+          expect(yield* file.read(yield* startServer)).toBe("written just now\n");
+        }),
+      );
+
+      it.effect.each([
+        ["other text", OLD, NEW, "written just now\n"],
+        ["text that fits", "v1", "line a\nline b\n", "line a\n"],
+      ] as const)("touches nothing that is written during an undo: %s", ([, old, next, theirs]) =>
+        Effect.gen(function* () {
+          const file = yield* setup(old);
+          const native = yield* Effect.promise(() =>
+            vi.importActual<typeof NodeFSP>("node:fs/promises"),
+          );
+          const write = yield* stopNextWrite(file.target, 7);
+          const stopped = vi.mocked(NodeFSP.open).getMockImplementation()!;
+          vi.mocked(NodeFSP.open).mockImplementation(async (path, flags, mode) => {
+            const handle = await stopped(path, flags, mode);
+            if (path !== file.target || !opensForWriting(flags)) return handle;
+            const createReadStream = handle.createReadStream.bind(handle);
+            return Object.defineProperty(handle, "createReadStream", {
+              value: async function* (options: Parameters<typeof createReadStream>[0]) {
+                yield* createReadStream(options);
+                await native.writeFile(file.target, theirs);
+              },
+            });
+          });
+          yield* file.save(next).pipe(Effect.flip);
+          yield* write.end;
+          expect(yield* file.onDisk).toBe(theirs);
+          const copies = yield* file.copies;
+          expect(yield* file.read(yield* startServer)).toBe(theirs);
+          expect(copies).toEqual([expect.stringMatching(/\.done$/)]);
+          // Also days later.
+          const { mtimeMs } = yield* Effect.promise(() => NodeFSP.stat(copies[0]!));
+          const earlier = mtimeMs / 1_000 - 3 * 24 * 60 * 60;
+          yield* Effect.promise(() => NodeFSP.utimes(copies[0]!, earlier, earlier));
+          expect(yield* file.read(yield* startServer)).toBe(theirs);
+        }),
+      );
+
+      it.effect("touches nothing that another program writes while it is being compared", () =>
+        Effect.gen(function* () {
+          const file = yield* setup();
+          yield* file.kill();
+          const native = yield* Effect.promise(() =>
+            vi.importActual<typeof NodeFSP>("node:fs/promises"),
+          );
+          const open = vi.mocked(NodeFSP.open).mockImplementation(async (path, flags, mode) => {
+            const handle = await native.open(path, flags, mode);
+            if (path !== file.target || !opensForWriting(flags)) return handle;
+            const readFile = handle.readFile.bind(handle);
+            return Object.defineProperty(handle, "readFile", {
+              value: async () => {
+                const bytes = await readFile();
+                await native.writeFile(file.target, "written just now\n");
+                return bytes;
+              },
+            });
+          });
+          yield* Effect.addFinalizer(() => Effect.sync(() => open.mockImplementation(native.open)));
+          expect(yield* file.read(yield* startServer)).toBe("written just now\n");
+          expect(yield* file.copies).toHaveLength(1);
+        }),
+      );
+
+      it.effect("starts with cut-off, foreign, broken and oversized entries", () =>
+        Effect.gen(function* () {
+          const file = yield* setup();
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          yield* file.kill();
+          const [copy] = yield* file.copies;
+          const name = path.basename(copy!);
+          const raw = yield* file.readRaw(copy!);
+          const entry = (digit: string) => path.join(file.copiesFolder, name.slice(0, -1) + digit);
+          yield* fileSystem.remove(copy!);
+          yield* fileSystem.writeFileString(entry("a"), raw.slice(0, -1));
+          yield* fileSystem.writeFileString(entry("b"), `not a copy\n${raw}`);
+          yield* fileSystem.writeFileString(entry("c"), raw);
+          yield* fileSystem.truncate(entry("c"), 1024 * 1024 * 1024);
+          yield* fileSystem.writeFileString(path.join(file.copiesFolder, "foreign"), "x");
+          yield* fileSystem.makeDirectory(entry("d"));
+
+          const settled = yield* watchSettling(file.copiesFolder);
+          expect(yield* file.read(yield* startServer)).toBe(HALF);
+          yield* settled;
+          expect(yield* file.onDisk).toBe(HALF);
+          expect((yield* file.copies).toSorted()).toEqual(
+            [
+              entry("b"),
+              entry("c"),
+              entry("d"),
+              path.join(file.copiesFolder, "foreign"),
+            ].toSorted(),
+          );
+          yield* fileSystem.remove(file.copiesFolder, { recursive: true });
+        }),
+      );
+
+      it.effect("removes a kept copy after 30 days", () =>
+        Effect.gen(function* () {
+          const file = yield* setup();
+          yield* file.failForGood();
+          yield* file.changeOnDisk("other text\n");
+          yield* file.read(yield* startServer);
+          const copies = yield* file.copies;
+          expect(copies).toHaveLength(1);
+          const { mtimeMs } = yield* Effect.promise(() => NodeFSP.stat(copies[0]!));
+          yield* TestClock.setTime(mtimeMs + 31 * 24 * 60 * 60 * 1000);
+          yield* file.read(yield* startServer);
+          expect(yield* file.copies).toEqual([]);
+        }).pipe(Effect.provide(TestClock.layer())),
+      );
+
+      it.effect("refuses the save and touches nothing when the copy cannot be written", () =>
+        Effect.gen(function* () {
+          const file = yield* setup();
+          const native = yield* Effect.promise(() =>
+            vi.importActual<typeof NodeFSP>("node:fs/promises"),
+          );
+          for (const [code, serverDiskUnwritable, isCutOff] of [
+            ["ENOSPC", true, false],
+            ["ENOSPC", true, true],
+            ["EROFS", true, false],
+            ["EIO", undefined, true],
+          ] as const) {
+            const open = vi.mocked(NodeFSP.open).mockImplementation(async (path, flags, mode) => {
+              if (!String(path).startsWith(file.copiesFolder)) {
+                return native.open(path, flags, mode);
+              }
+              if (!isCutOff) throw withCode(code);
+              const handle = await native.open(path, flags, mode);
+              const write = handle.write.bind(handle) as (...args: Array<unknown>) => unknown;
+              return Object.defineProperty(handle, "write", {
+                value: async (bytes: Buffer) => {
+                  await write(bytes, 0, 5, 0);
+                  throw withCode(code);
+                },
+              });
+            });
+            const error = yield* file.save(NEW).pipe(Effect.flip);
+            open.mockImplementation(native.open);
+            expect(error).toMatchObject({ operation: "write-file" });
+            expect(error).toHaveProperty("serverDiskUnwritable", serverDiskUnwritable);
+            expect(yield* file.copies).toEqual([]);
+          }
+          expect(yield* file.onDisk).toBe(OLD);
+          yield* stopNextWrite(file.target, 7);
+          expect(yield* file.save(NEW).pipe(Effect.flip)).toHaveProperty(
+            "serverDiskUnwritable",
+            undefined,
+          );
+        }),
+      );
+
+      it.effect("refuses a file that changes or goes away while its copy is written", () =>
+        Effect.gen(function* () {
+          const file = yield* setup();
+          yield* beforeNextWrite((native) => native.writeFile(file.target, "theirs\n"));
+          const changed = yield* file.save(NEW).pipe(Effect.flip);
+          expect(changed).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFileChangedError);
+          expect(yield* file.onDisk).toBe("theirs\n");
+
+          const gone = yield* setup();
+          yield* beforeNextWrite((native) => native.rm(gone.target));
+          expect(yield* gone.save(NEW).pipe(Effect.flip)).toMatchObject({
+            currentVersion: PROJECT_FILE_ABSENT_VERSION,
+          });
+          expect([...(yield* file.copies), ...(yield* gone.copies)]).toEqual([]);
+        }),
+      );
+
+      it.effect("does not put the old text over another program's in the middle of a save", () =>
+        Effect.gen(function* () {
+          const file = yield* setup();
+          const { promise, resolve } = Promise.withResolvers<void>();
+          const write = yield* stopNextWrite(file.target, 7, { until: promise });
+          const save = yield* Effect.forkChild(Effect.exit(file.save(NEW)));
+          yield* write.stopped;
+          yield* file.changeOnDisk("theirs\n");
+          resolve();
+          expect((yield* Fiber.join(save))._tag).toBe("Failure");
+          expect(yield* file.onDisk).toBe("theirs\n");
+          expect(yield* file.copies).toEqual([expect.stringMatching(/\.done$/)]);
+        }),
+      );
+
+      it.effect("changes the file itself, and keeps its copies private", () =>
+        Effect.gen(function* () {
+          const file = yield* setup();
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          yield* fileSystem.chmod(file.target, 0o755);
+          const before = yield* fileSystem.stat(file.target);
+          const folder = path.dirname(file.target);
+          yield* Effect.acquireRelease(fileSystem.chmod(folder, 0o555), () =>
+            Effect.orDie(fileSystem.chmod(folder, 0o755)),
+          );
+          yield* fileSystem.makeDirectory(file.copiesFolder, { recursive: true });
+          yield* fileSystem.chmod(file.copiesFolder, 0o777);
+
+          yield* file.save(NEW);
+          const after = yield* fileSystem.stat(file.target);
+          expect(after).toMatchObject({ ino: before.ino, mode: before.mode });
+          expect(yield* fileSystem.readDirectory(folder)).toEqual(["note.md"]);
+          expect(yield* file.copies).toEqual([]);
+
+          const next = yield* setup();
+          yield* next.failForGood();
+          if (HostProcess.Platform.defaultValue() === "win32") return;
+          expect((yield* fileSystem.stat(next.copiesFolder)).mode & 0o777).toBe(0o700);
+          expect((yield* fileSystem.stat((yield* next.copies)[0]!)).mode & 0o777).toBe(0o600);
+        }),
+      );
+
+      it.effect("logs paths and never text", () =>
+        Effect.gen(function* () {
+          const file = yield* setup();
+          const logged: Array<string> = [];
+          const collect = Effect.provide(
+            Logger.layer([
+              Logger.make((entry) => logged.push(Logger.formatLogFmt.log(entry as never))),
+            ]),
+          );
+          yield* file.failForGood().pipe(collect);
+          yield* file.read(yield* startServer.pipe(collect));
+          // The suite shares one state folder, so other tests' copies are logged as well.
+          expect(logged.filter((line) => line.includes(file.target))).toHaveLength(2);
+          for (const line of logged) {
+            expect(line).toContain("unfinished-saves");
+            expect(line).not.toMatch(/line \d/i);
+          }
+        }),
+      );
+
+      const COPY_PATHS = [
+        "absolute",
+        "parent steps",
+        "workspace is the folder",
+        "above it",
+      ] as const;
+      it.effect.each([
+        ...COPY_PATHS,
+        ...(symlinksSupported ? (["link to the folder", "link to the copy"] as const) : []),
+        ...(HostProcess.Platform.defaultValue() === "linux" ? [] : (["other case"] as const)),
+      ])("does not serve a copy: %s", (way) =>
+        Effect.gen(function* () {
+          const file = yield* setup();
+          const files = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          yield* file.failForGood();
+          const copy = (yield* file.copies)[0]!;
+          const name = path.basename(copy);
+          const stateDir = path.dirname(file.copiesFolder);
+          const above = path.dirname(stateDir);
+          const { cwd } = file;
+          if (way === "link to the folder") {
+            yield* fileSystem.symlink(file.copiesFolder, path.join(cwd, "link"));
+          }
+          if (way === "link to the copy") yield* fileSystem.symlink(copy, path.join(cwd, "link"));
+          const input = {
+            absolute: { cwd, relativePath: copy },
+            "parent steps": {
+              cwd,
+              relativePath: `${stateDir}/logs/../unfinished-saves/${name}`,
+            },
+            "workspace is the folder": { cwd: file.copiesFolder, relativePath: name },
+            "above it": { cwd: above, relativePath: path.relative(above, copy) },
+            "link to the folder": { cwd, relativePath: path.join(cwd, "link", name) },
+            "link to the copy": { cwd, relativePath: path.join(cwd, "link") },
+            "other case": {
+              cwd,
+              relativePath: path.join(stateDir, "UNFINISHED-SAVES", name.toUpperCase()),
+            },
+          }[way];
+          yield* fileSystem.makeDirectory(path.join(stateDir, "logs"), { recursive: true });
+          const error = yield* files.readFile(input).pipe(Effect.flip);
+          expect(error).toBeInstanceOf(WorkspacePaths.WorkspacePathOutsideRootError);
+        }),
+      );
+
+      it.effect("keeps its copies out of search in a workspace around them", () =>
+        Effect.gen(function* () {
+          const file = yield* setup("needle old\n");
+          const entries = yield* WorkspaceEntries.WorkspaceEntries;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const cwd = path.dirname(file.copiesFolder);
+          yield* file.failForGood();
+          yield* fileSystem.writeFileString(path.join(cwd, "seen.txt"), "needle\n");
+          const options = {
+            limit: 50,
+            caseSensitive: false,
+            wholeWord: false,
+            useRegex: false,
+          };
+          const found = yield* entries.searchContents({ cwd, query: "needle", ...options });
+          expect(found.matches.map((match) => match.path)).toEqual(["seen.txt"]);
+          const listings = [
+            yield* entries.list({ cwd }),
+            yield* entries.search({
+              cwd,
+              query: path.basename((yield* file.copies)[0]!),
+              limit: 50,
+            }),
+          ];
+          const names = listings.flatMap((listing) => listing.entries.map((entry) => entry.path));
+          expect(names.filter((name) => name.includes("unfinished-saves"))).toEqual([]);
+          for (const input of [
+            { cwd, directoryPath: "unfinished-saves" },
+            { cwd: file.copiesFolder, directoryPath: "" },
+          ]) {
+            expect((yield* entries.list(input)).entries).toEqual([]);
+          }
+          if (symlinksSupported) {
+            yield* fileSystem.symlink(file.copiesFolder, path.join(file.cwd, "link"));
+            yield* fileSystem.symlink((yield* file.copies)[0]!, path.join(file.cwd, "link.txt"));
+          }
+          // Git lists the ignored files of a folder one by one when it tracks another file in it.
+          yield* Effect.addFinalizer(() =>
+            Effect.orDie(
+              fileSystem.remove(path.join(cwd, ".git"), { recursive: true, force: true }),
+            ),
+          );
+          for (const args of [
+            ["init", "--quiet"],
+            ["add", "--force", "unfinished-saves/.gitignore"],
+          ]) {
+            yield* Effect.promise(
+              () =>
+                new Promise<void>((resolve, reject) =>
+                  NodeChildProcess.execFile("git", ["-C", cwd, ...args], (error) =>
+                    error ? reject(error) : resolve(),
+                  ),
+                ),
+            );
+          }
+          for (const around of [file.copiesFolder, file.cwd]) {
+            const inside = yield* entries.searchContents({ cwd: around, query: "old", ...options });
+            const hits = inside.matches.map((match) => match.path);
+            expect(hits.filter((hit) => hit !== "docs/note.md")).toEqual([]);
+            const ignored = yield* entries.listIgnoredFiles({ cwd: around });
+            expect(ignored.files).toEqual([]);
+          }
+        }),
+      );
+
+      it.effect(
+        "lets reads and saves go on when putting back hangs, and never undoes the save",
+        () =>
+          Effect.gen(function* () {
+            const file = yield* setup();
+            const unrelated = yield* setup("unrelated\n");
+            // Its copy stays, so that there is one to look at last.
+            yield* (yield* setup()).failForGood();
+            yield* file.kill();
+            const { hanging, release } = yield* holdPutBack(file.target);
+            const settled = yield* watchSettling(file.copiesFolder);
+
+            const server = yield* startServer;
+            yield* hanging;
+            expect(yield* unrelated.read(server)).toBe("unrelated\n");
+            const read = yield* Effect.forkChild(file.read(server), { startImmediately: true });
+            yield* unrelated.read(server);
+            expect(read.pollUnsafe()).toBeUndefined();
+            yield* TestClock.adjust("3 seconds");
+            expect(yield* Fiber.join(read)).toBe(HALF);
+
+            const { version } = yield* server.readFile(file);
+            yield* file.save(HALF, version, server);
+            yield* release;
+            yield* settled;
+            expect(yield* file.onDisk).toBe(HALF);
+            // The next start would do what this one left undone.
+            expect((yield* file.copies).filter((copy) => !copy.endsWith(".done"))).toEqual([]);
+            expect(yield* file.read(yield* startServer)).toBe(HALF);
+          }).pipe(Effect.provide(TestClock.layer())),
+      );
+
+      it.effect("lets a save wait for the old text that it starts from", () =>
+        Effect.gen(function* () {
+          const file = yield* setup();
+          const unrelated = yield* setup("unrelated\n");
+          yield* file.kill();
+          const { hanging, release } = yield* holdPutBack(file.target);
+          const server = yield* startServer;
+          yield* hanging;
+          const save = yield* Effect.forkChild(file.save("my next text\n", file.version, server), {
+            startImmediately: true,
+          });
+          yield* unrelated.save("as long as a save takes\n", unrelated.version, server);
+          expect(save.pollUnsafe()).toBeUndefined();
+          yield* release;
+          yield* Fiber.join(save);
+          expect(yield* file.onDisk).toBe("my next text\n");
         }),
       );
     });
