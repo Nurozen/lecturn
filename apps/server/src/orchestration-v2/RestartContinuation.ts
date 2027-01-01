@@ -67,23 +67,27 @@ export function restartContinuationBlocked(
     (turn.status === "completed" || turn.status === "failed" || turn.status === "interrupted")
   )
     return true;
-  // No turn waited for an approval asked after its end. Recovery ends a turn later than its last question.
+  // No turn waits for an approval it completed without, or one asked after its end. Cutting a turn that
+  // waits stores another status, with an end later than its last question.
   // Claude names that turn only on the open card, so that its late end cannot close the request.
-  const askedAfterTurn = (request: (typeof projection.runtimeRequests)[number]) => {
+  const outlivesTurn = (request: (typeof projection.runtimeRequests)[number]) => {
     const card = projection.turnItems.find(
       (item) => item.type === "approval_request" && item.requestId === request.id,
     );
     const turnId = request.providerTurnId ?? card?.providerTurnId;
     const asking = projection.providerTurns.find((entry) => entry.id === turnId);
     const end = request.kind === "user_input" ? null : asking?.completedAt;
-    return end != null && DateTime.isGreaterThan(request.createdAt, end);
+    return (
+      end != null &&
+      (asking?.status === "completed" || DateTime.isGreaterThan(request.createdAt, end))
+    );
   };
   const waitingRequest = projection.runtimeRequests.some(
     (request) =>
       request.kind !== "dynamic_tool_call" &&
       request.kind !== "auth_refresh" &&
       request.responseCapability.type !== "message" &&
-      !((closesPending || request.status !== "pending") && askedAfterTurn(request)) &&
+      !((closesPending || request.status !== "pending") && outlivesTurn(request)) &&
       (request.status === "pending" ||
         ((request.status === "expired" || request.status === "cancelled") &&
           request.responseCapability.type === "not_resumable" &&
