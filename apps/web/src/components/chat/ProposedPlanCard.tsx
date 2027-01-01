@@ -2,6 +2,7 @@ import { proposedPlanTitle, stripDisplayedPlanMarkdown } from "@lecturn/shared/p
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { memo, useState, useId } from "react";
 import { findRevealRef } from "./markdownFindContext";
+import { thrownErrorMessage } from "@lecturn/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -159,7 +160,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
             type: "error",
             title: gt("Could not save plan"),
             description:
-              error instanceof Error ? error.message : gt("An error occurred while saving."),
+              thrownErrorMessage(error, messages) ?? gt("An error occurred while saving."),
           }),
         );
       }

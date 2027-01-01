@@ -879,6 +879,7 @@
   "824399675009e523": "O ambiente de origem não está conectado.",
   "0be82b1ce2054608": "Esse ambiente usa uma versão mais antiga do Lecturn. Atualize-o e vincule-o novamente.",
   "c67f4c995f7463d0": "A pasta das threads sem projeto ainda não chegou a este dispositivo. Tente novamente.",
+  "b2ccbf3d965a2331": "O arquivo não foi salvo porque o disco em que o servidor guarda os próprios dados está cheio ou é somente leitura.",
   "e55530f4783b9162": "Restaure-o em Novo projeto → Stave para iniciar uma thread.",
   "29d8f46d9cf75b32": "Nenhum projeto",
   "0c4f94983b71ebde": "{count, plural, one {Remover o checkout \"{label}\" e excluir a {count} thread dele?} other {Remover o checkout \"{label}\" e excluir as {count} threads dele?}}",

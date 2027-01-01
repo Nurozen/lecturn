@@ -18,7 +18,7 @@ import { AsyncResult } from "effect/reactivity";
 import * as RpcClientError from "effect/rpc/RpcClientError";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 import { render, type Screen } from "../../../test/render";
 
 /** The server's side: one file on disk, and answers that a test can hold back. */
@@ -28,8 +28,8 @@ const server = vi.hoisted(() => ({
   folder: false,
   knowsVersions: true,
   readsFail: false,
-  /** `failed` and `offline` write nothing; `lost` writes, but the answer never arrives. */
-  writeOutcome: "answered" as "answered" | "failed" | "lost" | "offline",
+  /** Only `answered` and `lost` write; the answer to `lost` never arrives. */
+  writeOutcome: "answered" as "answered" | "failed" | "server-disk-full" | "lost" | "offline",
   readsHeld: null as Promise<void> | null,
   writesHeld: null as Promise<void> | null,
   writes: [] as Array<ProjectWriteFileInput>,
@@ -95,6 +95,10 @@ async function writeFile({ input }: { readonly input: ProjectWriteFileInput }) {
   }
   if (server.folder || server.writeOutcome === "failed") {
     return refuse(new ProjectWriteFileError({ cwd, relativePath, failure: "operation_failed" }));
+  }
+  if (server.writeOutcome === "server-disk-full") {
+    const failure = { failure: "operation_failed", serverDiskUnwritable: true } as const;
+    return refuse(new ProjectWriteFileError({ cwd, relativePath, ...failure }));
   }
   server.disk = input.contents;
   if (server.writeOutcome === "lost") {
@@ -216,7 +220,7 @@ vi.mock(import("../DiffWorkerPoolProvider"), () => ({
   DiffWorkerPoolProvider: ({ children }: { children?: ReactNode }) => <>{children}</>,
 }));
 
-import { toastManager } from "~/components/ui/toast";
+import { ToastProvider, toastManager } from "~/components/ui/toast";
 import { AppAtomRegistryProvider, appAtomRegistry } from "~/rpc/atomRegistry";
 import FilePreviewPanel from "./FilePreviewPanel";
 import { getProjectFileQueryAtom } from "./projectFilesQueryState";
@@ -546,6 +550,57 @@ describe("a failed overwrite", () => {
       await expect.element(announcement(screen, NOT_SAVED), wait).toBeVisible();
     },
   );
+});
+
+describe("a save refused for lack of room on the server's own disk", () => {
+  const SERVER_DISK =
+    "The file was not saved, because the disk where the server keeps its own data is full or read-only.";
+
+  it("keeps the draft, and saves it with the next edit once there is room", async () => {
+    const h = await setup();
+    await using screen = await render(h.ui(h.panel()));
+    await editorShows(screen, "old");
+    server.writeOutcome = "server-disk-full";
+    await type(screen, "mine ");
+    await vi.waitFor(() => expect(server.writes).toHaveLength(1), wait);
+    await screen.rerender(h.ui(null));
+    await vi.waitFor(() => expect(server.writes).toHaveLength(2), wait);
+    await screen.rerender(h.ui(h.panel()));
+    await editorShows(screen, "mine old");
+    expect(server.disk).toBe("old");
+
+    server.writeOutcome = "answered";
+    await type(screen, "more ");
+    await vi.waitFor(() => expect(server.disk).toBe("more mine old"), wait);
+  });
+
+  it("says so once, however often the editor tries again", async () => {
+    const h = await setup();
+    await using screen = await render(h.ui(<ToastProvider>{h.panel()}</ToastProvider>));
+    await editorShows(screen, "old");
+    // Notices of earlier tests wait for the first provider.
+    toastManager.close();
+    await expect.element(page.getByText(SERVER_DISK), wait).not.toBeInTheDocument();
+    server.writeOutcome = "server-disk-full";
+    await type(screen, "mine ");
+    await vi.waitFor(() => expect(server.writes).toHaveLength(1), wait);
+    await expect.element(page.getByText(SERVER_DISK), wait).toBeVisible();
+    await type(screen, "more ");
+    await vi.waitFor(() => expect(server.writes).toHaveLength(2), wait);
+    await editorShows(screen, "more mine old");
+    expect(page.getByText(SERVER_DISK).elements()).toHaveLength(1);
+  });
+
+  it("is named as well when the user overwrites a changed file", async () => {
+    using toast = vi.spyOn(toastManager, "add");
+    const h = await openConflict();
+    await using screen = h.screen;
+    server.writeOutcome = "server-disk-full";
+    await userEvent.click(question(screen));
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledOnce(), wait);
+    expect(toast.mock.lastCall?.[0]).toMatchObject({ type: "error", description: SERVER_DISK });
+    await editorShows(screen, "mine old");
+  });
 });
 
 describe("a browser that cannot tell whether the question is on screen", () => {
