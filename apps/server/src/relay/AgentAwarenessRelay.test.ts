@@ -705,6 +705,48 @@ describe("AgentAwarenessRelay", () => {
       }),
   );
 
+  it.effect.each(["before", "after"] as const)(
+    "shows the second child's wait once the first, last changed %s it, is answered",
+    (order) =>
+      Effect.gen(function* () {
+        const secondAt = "2026-09-04T12:02:00.000Z";
+        const first = waitingChild({
+          updatedAt: DateTime.makeUnsafe(`2026-09-04T12:0${order === "before" ? 1 : 3}:00.000Z`),
+        });
+        const second = waitingChild({
+          id: ThreadId.make("relay-second-child"),
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("second-request"),
+            kind: "command",
+            createdAt: DateTime.makeUnsafe(secondAt),
+          },
+          updatedAt: DateTime.makeUnsafe(secondAt),
+        });
+        const shells = new Map([shell({ status: "completed" }), first].map((it) => [it.id, it]));
+        const { relay, publications } = yield* makeTestRelay({
+          readShell: (id) => Effect.sync(() => shells.get(id) ?? null),
+        });
+        const show = Effect.fnUntraced(function* (child: OrchestrationV2ThreadShell) {
+          shells.set(child.id, child);
+          yield* relay.publishThread(child.id);
+          yield* TestClock.adjust("5 seconds");
+          yield* relay.drain;
+        });
+        yield* show(first);
+        yield* show(second);
+        yield* show({
+          ...first,
+          pendingRuntimeRequest: null,
+          updatedAt: DateTime.makeUnsafe("2026-09-04T12:04:00.000Z"),
+        });
+        assert.deepStrictEqual(
+          publications.map(({ state }) => state?.phase),
+          ["waiting_for_approval", "waiting_for_approval"],
+        );
+        assert.equal(publications[1]?.state?.updatedAt, secondAt);
+      }),
+  );
+
   describe("a waiting row that outlives its server process", () => {
     const NOTE = "agent-activity-waiting-rows";
     const text = (value: string) => new TextEncoder().encode(value);

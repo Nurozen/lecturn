@@ -306,6 +306,35 @@ describe("v2 thread shell lists", () => {
     },
   );
 
+  it("keeps the parent flagged for a second child's approval once the first is answered", () => {
+    const { registry, threads, snapshotAtom } = makeHarness();
+    const root = v2ThreadShell;
+    const child = (id: string, asks: boolean): OrchestrationV2ThreadShell => ({
+      ...root,
+      id: ThreadId.make(id),
+      creationSource: "mcp",
+      lineage: { ...root.lineage, parentThreadId: root.id, relationshipToParent: "subagent" },
+      pendingRuntimeRequest: asks
+        ? { id: RuntimeRequestId.make(`ask-${id}`), kind: "command", createdAt: v2Now }
+        : null,
+    });
+    const rootRef = { environmentId, threadId: root.id };
+    const show = (firstAsks: boolean, secondAsks: boolean) => {
+      registry.set(snapshotAtom(environmentId), {
+        ...v2ShellSnapshot,
+        threads: [root, child("first", firstAsks), child("second", secondAsks)],
+      });
+      return {
+        flag: registry.get(threads.threadShellAtom(rootRef))?.pendingSubagentRequest,
+        listed: registry.get(threads.childThreadInputsAtom(rootRef)).map((thread) => thread.id),
+      };
+    };
+    expect(show(true, true)).toEqual({ flag: "approval", listed: ["first", "second"] });
+    expect(show(false, true)).toEqual({ flag: "approval", listed: ["second"] });
+    expect(show(false, false)).toEqual({ flag: null, listed: [] });
+    registry.dispose();
+  });
+
   it("flags the parent while a live subagent waits on a secret card", () => {
     const { registry, threads, snapshotAtom } = makeHarness();
     const root = v2ThreadShell;
