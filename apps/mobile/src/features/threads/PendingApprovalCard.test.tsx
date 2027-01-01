@@ -10,8 +10,12 @@ type Press = { onPress?: () => void };
 
 vi.mock("react-native", () => ({
   View: ({ children }: Children) => <div>{children}</div>,
-  Pressable: ({ children, onPress }: Children & Press) => (
-    <button type="button" onClick={onPress}>
+  Pressable: ({
+    children,
+    onPress,
+    accessibilityLabel,
+  }: Children & Press & { accessibilityLabel?: string }) => (
+    <button type="button" aria-label={accessibilityLabel} onClick={onPress}>
       {children}
     </button>
   ),
@@ -66,6 +70,7 @@ it("ignores a tap in the first half second of each request it shows", () => {
   const show = (id: string) =>
     screen.show(
       <PendingApprovalCard
+        key={id}
         canOperateThread
         approval={approval(id)}
         respondingApprovalId={null}
@@ -91,7 +96,8 @@ it("ignores a tap in the first half second of each request it shows", () => {
 
 it("says who asks and that messages leave it open, and folds to a line without answers", () => {
   using screen = setup();
-  const onNext = vi.fn();
+  const onPage = vi.fn();
+  const next = RuntimeRequestId.make("tests");
   const onFold = vi.fn();
   screen.show(
     <PendingApprovalCard
@@ -99,9 +105,8 @@ it("says who asks and that messages leave it open, and folds to a line without a
       approval={approval("docs")}
       respondingApprovalId={null}
       onRespond={async () => undefined}
-      position={2}
-      count={3}
-      onNext={onNext}
+      card={{ position: 2, count: 3, next }}
+      onPage={onPage}
       onFold={onFold}
     />,
   );
@@ -110,35 +115,52 @@ it("says who asks and that messages leave it open, and folds to a line without a
   expect(screen.container.textContent).toContain("2/3");
   screen.press("Next request");
   screen.press("Hide request");
-  expect(onNext).toHaveBeenCalledOnce();
+  expect(onPage).toHaveBeenCalledExactlyOnceWith(next);
   expect(onFold).toHaveBeenCalledOnce();
 
   const onUnfold = vi.fn();
   screen.show(<FoldedApprovalCard approval={approval("docs")} count={3} onUnfold={onUnfold} />);
-  expect(screen.container.textContent).toBe("Update the docsecho docs3");
+  expect(screen.container.textContent).toBe('Approval needed "Update the docs"echo docs3');
   expect(screen.container.querySelectorAll("button")).toHaveLength(1);
-  act(() => screen.container.querySelector("button")!.click());
+  const line = screen.container.querySelector("button")!;
+  expect(line.getAttribute("aria-label")).toBe('Approval needed "Update the docs" echo docs');
+  act(() => line.click());
   expect(onUnfold).toHaveBeenCalledOnce();
 });
 
-it("folds each time the keyboard opens, and stays folded until a tap", () => {
+it("folds only beside an open keyboard or by a tap, and not for the next approval", () => {
   using screen = setup();
-  function Fold({ keyboard }: { readonly keyboard: boolean }) {
-    const [folded, setFolded] = useApprovalFold(keyboard);
+  function Fold({ pinned, keyboard }: { readonly pinned: boolean; readonly keyboard: boolean }) {
+    const [folded, setFolded] = useApprovalFold(pinned, keyboard);
     return (
-      <button type="button" aria-label="unfold" onClick={() => setFolded(false)}>
+      <>
+        <button type="button" aria-label="fold" onClick={() => setFolded(true)} />
+        <button type="button" aria-label="unfold" onClick={() => setFolded(false)} />
         {folded ? "folded" : "open"}
-      </button>
+      </>
     );
   }
-  const shown = (keyboard: boolean) => {
-    screen.show(<Fold keyboard={keyboard} />);
+  const shown = (pinned: boolean, keyboard: boolean) => {
+    screen.show(<Fold pinned={pinned} keyboard={keyboard} />);
     return screen.container.textContent;
   };
-  expect(shown(false)).toBe("open");
-  expect(shown(true)).toBe("folded");
-  expect(shown(false)).toBe("folded");
+  // A message was typed before an agent asks.
+  expect(shown(false, false)).toBe("open");
+  expect(shown(false, true)).toBe("open");
+  expect(shown(false, false)).toBe("open");
+  expect(shown(true, false)).toBe("open");
+
+  expect(shown(true, true)).toBe("folded");
+  expect(shown(true, false)).toBe("folded");
   screen.press("unfold");
-  expect(shown(false)).toBe("open");
-  expect(shown(true)).toBe("folded");
+  expect(shown(true, false)).toBe("open");
+  expect(shown(true, true)).toBe("folded");
+
+  // That one is answered elsewhere, and later another agent asks.
+  expect(shown(false, false)).toBe("open");
+  expect(shown(true, false)).toBe("open");
+  screen.press("fold");
+  expect(shown(true, false)).toBe("folded");
+  expect(shown(false, true)).toBe("open");
+  expect(shown(true, true)).toBe("folded");
 });

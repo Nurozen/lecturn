@@ -22,7 +22,7 @@ import * as Cause from "effect/Cause";
 import { applyOrchestrationV2ProjectionEvent } from "./orchestrationV2Projection.ts";
 import { v2Now, v2Projection, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 import {
-  approvalCardQueue,
+  approvalCard,
   askingAgentText,
   createQuestionHistoryProjector,
   createChildThreadApprovalsAtom,
@@ -35,7 +35,6 @@ import {
   pruneResolvedUserInputDrafts,
   resolvedQuestionDraftKeys,
   seedUserInputDraftAnswers,
-  shownCardApproval,
   userInputDraftKey,
   type ApprovalResponder,
   type ThreadRequestsResolved,
@@ -586,6 +585,7 @@ describe("the approval card above the message box", () => {
   const own = approval("own");
   const docs = approval("docs", { background: { agentName: "Update the docs" } });
   const tests = approval("tests", { background: {} });
+  const lint = approval("lint", { background: {} });
   const app = approval("app", {
     connectedAppTool: {
       appId: AppId.make("dev.rocketwright.app"),
@@ -596,34 +596,58 @@ describe("the approval card above the message box", () => {
     },
   });
 
-  it("asks pinned approvals last, and leaves the place to a typed question", () => {
-    const queue = (asksEvery: boolean, answeringQuestion: boolean) =>
-      approvalCardQueue({
-        activeApproval: own,
-        approvals: [docs, own, app],
-        asksEvery,
-        answeringQuestion,
-      });
-    expect(queue(false, false)).toEqual([app, docs]);
-    expect(queue(false, true)).toEqual([app]);
-    expect(queue(true, false)).toEqual([own, app, docs]);
-    expect(queue(true, true)).toEqual([own, app]);
-  });
+  const card = (
+    approvals: ReadonlyArray<ThreadPendingApproval>,
+    input?: Partial<Parameters<typeof approvalCard>[0]>,
+  ) =>
+    approvalCard({
+      activeApproval: approvals.find(({ background }) => background === undefined) ?? null,
+      approvals,
+      asksEvery: true,
+      answeringQuestion: false,
+      page: null,
+      ...input,
+    });
 
-  it("pages in a circle until another approval comes first", () => {
-    const start = shownCardApproval([docs, tests], null);
-    expect(start).toMatchObject({ approval: docs, position: 1 });
-    const second = shownCardApproval([docs, tests], start.next);
+  it.each([
+    [false, false, app, 2],
+    [false, true, app, 1],
+    [true, false, own, 3],
+    [true, true, own, 2],
+  ])(
+    "asks pinned approvals last, and leaves the place to a typed question: %s %s",
+    (asksEvery, answeringQuestion, approval, count) => {
+      expect(card([docs, own, app], { asksEvery, answeringQuestion })).toEqual({
+        approval,
+        position: 1,
+        count,
+        next: null,
+      });
+    },
+  );
+
+  it("pages in a circle among pinned approvals", () => {
+    const start = card([docs, tests]);
+    expect(start).toMatchObject({ approval: docs, position: 1, count: 2 });
+    const second = card([docs, tests], { page: start.next });
     expect(second).toMatchObject({ approval: tests, position: 2 });
-    expect(shownCardApproval([docs, tests], second.next)).toMatchObject({ approval: docs });
-    expect(shownCardApproval([own, docs, tests], start.next)).toMatchObject({ approval: own });
-    expect(shownCardApproval([docs], start.next)).toEqual({
+    expect(card([docs, tests], { page: second.next })).toMatchObject({ approval: docs });
+    expect(card([docs], { page: start.next })).toEqual({
       approval: docs,
       position: 1,
+      count: 1,
       next: null,
     });
-    expect(shownCardApproval([own, app], null).next).toBeNull();
-    expect(shownCardApproval([], null).approval).toBeNull();
+    expect(card([])).toMatchObject({ approval: null, count: 0, next: null });
+  });
+
+  it("stays on the approval paged to while that one is open", () => {
+    const page = lint.requestId;
+    expect(card([tests, lint], { page })).toMatchObject({ approval: lint, position: 2 });
+    expect(card([docs, tests], { page })).toMatchObject({ approval: docs });
+    // One that is answered in order comes first, and the page is kept behind it.
+    expect(card([own, tests, lint], { page })).toMatchObject({ approval: own, next: null });
+    expect(card([tests, lint], { page })).toMatchObject({ approval: lint });
   });
 });
 

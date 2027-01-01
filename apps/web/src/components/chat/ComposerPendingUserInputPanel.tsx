@@ -6,6 +6,7 @@ import { BackgroundThreadContext } from "./backgroundThread";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { type PendingUserInput } from "../../session-logic";
 import type { PendingUserInputDraftAnswer } from "@lecturn/client-runtime/state/pending-user-input";
+import { NEW_REQUEST_GUARD_MS } from "@lecturn/client-runtime/state/thread-requests";
 import { derivePendingUserInputProgress } from "../../pendingUserInput";
 import { CheckboxMark } from "../ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
@@ -27,6 +28,8 @@ interface PendingUserInputPanelProps {
   onAdvance: () => void;
   /** Null where the server refuses a dismissal, so the question can only be answered. */
   onDismiss: ((requestId: RuntimeRequestId) => void) | null;
+  /** It took the place of an approval card, so a click meant for that one may still land here. */
+  replacesApproval?: boolean;
 }
 
 export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserInputPanel({
@@ -40,6 +43,7 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
   onToggleOption,
   onAdvance,
   onDismiss,
+  replacesApproval = false,
 }: PendingUserInputPanelProps) {
   if (pendingUserInputs.length === 0) return null;
   const activePrompt = pendingUserInputs[0];
@@ -58,6 +62,7 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
       onToggleOption={onToggleOption}
       onAdvance={onAdvance}
       onDismiss={onDismiss}
+      replacesApproval={replacesApproval}
     />
   );
 });
@@ -73,6 +78,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   onToggleOption,
   onAdvance,
   onDismiss,
+  replacesApproval,
 }: {
   prompt: PendingUserInput;
   cwd: string | undefined;
@@ -84,6 +90,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   onToggleOption: (questionId: string, optionValue: string) => void;
   onAdvance: () => void;
   onDismiss: ((requestId: RuntimeRequestId) => void) | null;
+  replacesApproval: boolean;
 }) {
   const gt = useGT();
   // Message-mode requests remain answerable after their provider turn ends.
@@ -91,6 +98,8 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   const responseDisabled = disabled || isResponding || !canRespond;
   const autoAdvanceTimerRef = useRef<number | null>(null);
   const advance = useStableCallback(onAdvance);
+  const [shownAt] = useState(() => performance.now());
+  const justShown = () => replacesApproval && performance.now() - shownAt < NEW_REQUEST_GUARD_MS;
   const [optimisticSingleSelect, setOptimisticSingleSelect] = useState<{
     questionId: string;
     optionValue: string;
@@ -251,7 +260,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
               onClick={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
-                if (!isResponding) onDismiss(prompt.requestId);
+                if (!isResponding && !justShown()) onDismiss(prompt.requestId);
               }}
               onKeyDown={(event) => {
                 if (event.key !== "Enter" && event.key !== " ") return;
@@ -327,7 +336,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                       aria-pressed={isSelected}
                       disabled={disabled || isResponding}
                       onClick={() => {
-                        handleOptionSelection(activeQuestion.id, optionValue);
+                        if (!justShown()) handleOptionSelection(activeQuestion.id, optionValue);
                       }}
                       className={className}
                     >

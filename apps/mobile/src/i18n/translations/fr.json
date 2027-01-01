@@ -1243,7 +1243,6 @@
   "c209ba3c72c86950": "Demandé par un agent en arrière-plan",
   "598d39705da2768c": "Demandé par l’agent en arrière-plan « {name} »",
   "c2915f92f88813eb": "Vos messages laissent cette demande ouverte",
-  "fd7168b8ca1c047f": "Envoyez un message pour refuser la demande que l’agent attend",
   "e94aa66471dae6aa": "Pourquoi cette question ?",
   "228a325b5708e675": "L’accès complet ignore les approbations, mais une règle « ask » dans les paramètres de l’agent correspond à cette action ; il demande donc quand même. Supprimez ou restreignez cette règle pour ne plus voir ces demandes.",
   "1c4edf340fb53576": "L’accès complet ignore les approbations, mais l’agent s’arrête quand même pour quelques contrôles de sécurité qui lui sont propres et qu’aucun paramètre ne peut ignorer, comme une suppression dont il ne peut pas vérifier le chemin. Lecturn ne peut pas les désactiver ; vérifiez donc la demande et approuvez-la si elle correspond à ce que vous attendez.",

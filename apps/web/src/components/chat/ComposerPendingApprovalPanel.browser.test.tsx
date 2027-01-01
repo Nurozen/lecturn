@@ -149,6 +149,50 @@ describe("ComposerPendingApprovalPanel for a connected app's tool", () => {
   });
 });
 
+describe("a background agent's approval", () => {
+  const LONG_COMMAND = `echo one${"\n".repeat(8)}touch two.txt`;
+  const showCommand = (id: string, detail: string) =>
+    testScreen.rerender(
+      <ComposerPendingApprovalPanel
+        approval={{
+          requestId: RuntimeRequestId.make(id),
+          requestKind: "command",
+          createdAt: "2026-10-25T00:00:00.000Z",
+          responseCapability: "live",
+          detail,
+          background: {},
+        }}
+        pendingCount={1}
+      />,
+    );
+
+  it("shows the next command from its start", async () => {
+    await using _setup = await setup();
+    const viewport = () => container.querySelector('[data-slot="scroll-area-viewport"]')!;
+    await showCommand("first", LONG_COMMAND);
+    viewport().scrollTop = 40;
+    expect(viewport().scrollTop).toBe(40);
+    await showCommand("second", LONG_COMMAND);
+    expect(viewport().scrollTop).toBe(0);
+  });
+
+  it.each([
+    ["echo one", false],
+    [LONG_COMMAND, true],
+  ])("shows a scrollbar only when more of the command follows: %j", async (detail, more) => {
+    await using _setup = await setup();
+    await showCommand("first", detail);
+    const scrollbar = () =>
+      container.querySelector('[data-slot="scroll-area-scrollbar"][data-orientation="vertical"]');
+    if (!more) {
+      expect(scrollbar()).toBeNull();
+      return;
+    }
+    await vi.waitFor(() => expect(scrollbar()).not.toBeNull());
+    await vi.waitFor(() => expect(getComputedStyle(scrollbar()!).opacity).toBe("1"));
+  });
+});
+
 describe("ComposerPendingApprovalActions", () => {
   it("ignores a click in the first half second of each request it shows", async () => {
     await using _ = await setup();
@@ -158,6 +202,7 @@ describe("ComposerPendingApprovalActions", () => {
     const show = (requestId: string) =>
       testScreen.rerender(
         <ComposerPendingApprovalActions
+          key={requestId}
           requestId={RuntimeRequestId.make(requestId)}
           canRespond
           isResponding={false}

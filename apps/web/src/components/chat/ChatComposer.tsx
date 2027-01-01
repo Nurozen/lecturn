@@ -63,12 +63,7 @@ import {
 } from "@lecturn/contracts";
 import type { EnvironmentConnectionPresentation } from "@lecturn/client-runtime/connection";
 import { settlePromise, squashAtomCommandFailure } from "@lecturn/client-runtime/state/runtime";
-import {
-  type ApprovalCardPage,
-  approvalCardQueue,
-  DECLINES_WAITING_REQUEST_HINT,
-  shownCardApproval,
-} from "@lecturn/client-runtime/state/thread-requests";
+import { approvalCard } from "@lecturn/client-runtime/state/thread-requests";
 import * as Schema from "effect/Schema";
 import { formatComposerModelMention } from "@lecturn/client-runtime/composer-model-mentions";
 import { isPasteAsTextShortcut } from "@lecturn/client-runtime/text-paste";
@@ -739,19 +734,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     (approval) => approval.background === undefined,
   );
   // Lecturn: provider approvals ask on their timeline row, except in the embed's narrow pane.
-  const cardApprovals = approvalCardQueue({
+  const [approvalPage, setApprovalPage] = useState<RuntimeRequestId | null>(null);
+  const card = approvalCard({
     activeApproval: activePendingApproval,
     approvals: shownPendingApprovals,
     asksEvery: composerEmbedded,
     answeringQuestion: incomingPendingUserInputs.length > 0,
+    page: approvalPage,
   });
-  const firstCardApproval = cardApprovals[0] ?? null;
-  const [approvalPage, setApprovalPage] = useState<ApprovalCardPage | null>(null);
-  const {
-    approval: composerCardApproval,
-    position: cardApprovalPosition,
-    next: nextApprovalPage,
-  } = shownCardApproval(cardApprovals, approvalPage);
+  const composerCardApproval = card.approval;
   const pinnedCardApproval = composerCardApproval?.background !== undefined;
   const holdingUserInput = incomingPendingUserInputs[0]
     ? heldRequestIds.has(incomingPendingUserInputs[0].requestId)
@@ -1141,7 +1132,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     selectedModel,
     m,
   );
-  const approvalBlockReason = approvalSendBlockReason(firstCardApproval, shownPendingApprovals, m);
+  const approvalBlockReason = approvalSendBlockReason(
+    composerCardApproval,
+    shownPendingApprovals,
+    m,
+  );
   const sendDisabledReason =
     externalSendDisabledReason ??
     approvalBlockReason ??
@@ -3966,17 +3961,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     <ComposerBanner.Content>
                       <ComposerPendingApprovalPanel
                         approval={composerCardApproval}
-                        pendingCount={cardApprovals.length}
-                        position={cardApprovalPosition}
-                        onNext={
-                          nextApprovalPage === null
-                            ? undefined
-                            : () => setApprovalPage(nextApprovalPage)
-                        }
+                        pendingCount={card.count}
+                        position={card.position}
+                        next={card.next}
+                        onPage={setApprovalPage}
                       />
                     </ComposerBanner.Content>
                     <ComposerBanner.Actions>
                       <ComposerPendingApprovalActions
+                        key={composerCardApproval.requestId}
                         requestId={composerCardApproval.requestId}
                         disabled={!canOperateThread}
                         isResponding={respondingRequestIds.includes(composerCardApproval.requestId)}
@@ -4008,6 +4001,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     onToggleOption={onSelectActivePendingUserInputOption}
                     onAdvance={onAdvanceActivePendingUserInput}
                     onDismiss={onDismissActivePendingUserInput}
+                    replacesApproval={answeredBySend.length < shownPendingApprovals.length}
                   />
                 ) : null}
               </ComposerBanner.Root>
@@ -4250,7 +4244,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       isComposerApprovalState
                         ? (approvalBlockReason ??
                           (pinnedCardApproval
-                            ? m(DECLINES_WAITING_REQUEST_HINT)
+                            ? gt("Send a message to decline the request the agent is waiting on")
                             : activePendingApproval?.supportsFeedback
                               ? gt("Send feedback to decline this request")
                               : gt("Send a message to decline and redirect the agent")))

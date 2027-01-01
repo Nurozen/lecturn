@@ -12,6 +12,7 @@ import {
   TurnItemId,
   type ModelSelection,
   type OrchestrationMessageContext,
+  type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ThreadProjection,
   type RuntimeMode,
   type ServerConfig,
@@ -43,6 +44,7 @@ const state = vi.hoisted(() => ({
   },
   serverConfig: null as ServerConfig | null,
   projection: null as OrchestrationV2ThreadProjection | null,
+  visibleTurnItems: [] as OrchestrationV2ProjectedTurnItem[],
   pendingRequests: { approvals: [], userInputs: [] } as PendingThreadRequests,
   enqueue: vi.fn(async () => undefined),
   freshPending: false,
@@ -169,7 +171,7 @@ vi.mock("./use-thread-selection", () => ({
 vi.mock("./use-thread-detail", () => ({
   useSelectedThreadProjection: () =>
     state.projection === null ? null : { projection: state.projection },
-  useSelectedThreadVisibleTurnItems: () => [],
+  useSelectedThreadVisibleTurnItems: () => state.visibleTurnItems,
   useSelectedThreadPendingRequests: () => state.pendingRequests,
 }));
 vi.mock("./use-atom-command", () => ({ useAtomCommand: <A>(command: A) => command }));
@@ -272,6 +274,7 @@ beforeEach(() => {
   state.thread.latestRun = null;
   state.thread.squire = undefined;
   state.projection = null;
+  state.visibleTurnItems = [];
   state.serverConfig = {
     providers: [{ instanceId: "codex", driver: "codex", enabled: true }],
     environment: { capabilities: {} },
@@ -864,4 +867,63 @@ describe("mobile handoff preview and submission", () => {
     );
     expect(state.clearDraft).toHaveBeenCalledTimes(1);
   });
+});
+
+it("keeps a pinned approval's row out of the thread unless a typed question has the card", () => {
+  const requestId = RuntimeRequestId.make("pinned");
+  const threadId = ThreadId.make("thread");
+  const sourceItemId = TurnItemId.make("pinned-item");
+  state.visibleTurnItems = [
+    {
+      position: 1,
+      visibility: "local",
+      sourceThreadId: threadId,
+      sourceItemId,
+      item: {
+        id: sourceItemId,
+        threadId,
+        runId: null,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "waiting",
+        title: null,
+        startedAt: v2Now,
+        completedAt: null,
+        updatedAt: v2Now,
+        type: "approval_request",
+        requestId,
+        requestKind: "command",
+        prompt: "touch one.txt",
+      },
+    },
+  ];
+  const createdAt = "2026-09-05T00:00:00.000Z";
+  const pinned = {
+    requestId,
+    requestKind: "command" as const,
+    createdAt,
+    responseCapability: "live" as const,
+    background: {},
+  };
+  const feed = (userInputs: PendingThreadRequests["userInputs"]) => {
+    state.pendingRequests = { approvals: [pinned], userInputs };
+    return useThreadComposerState(NO_SIDE_CHATS).selectedThreadFeed;
+  };
+
+  expect(feed([])).toEqual([]);
+  expect(
+    feed([
+      {
+        requestId: RuntimeRequestId.make("question"),
+        createdAt,
+        responseCapability: "live",
+        dismissible: false,
+        questions: [state.question],
+      },
+    ]),
+  ).toHaveLength(1);
 });

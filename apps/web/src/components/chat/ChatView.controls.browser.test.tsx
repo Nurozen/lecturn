@@ -1467,6 +1467,43 @@ describe("sends and pending approvals", () => {
     expect(respondToApproval.mock.calls).toEqual([[PROVIDER, "decline"]]);
   });
 
+  it("closes an open menu when another request takes the card", async () => {
+    const { screen, respondToApproval } = await mountWithApprovals([DOCS, TESTS]);
+    await using _screen = screen;
+    await vi.waitFor(() => expect(card()).toContain("echo docs-agent-approval"));
+    const allowForSession = () =>
+      [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+        (item) => item.textContent === "Always allow this session",
+      );
+    document
+      .querySelector<HTMLElement>('[data-chat-composer-top-drawer] button[aria-haspopup="menu"]')!
+      .click();
+    await vi.waitFor(() => expect(allowForSession()).toBeDefined());
+
+    // Answered on another client.
+    serverStores([TESTS], "src/answered.ts");
+    await vi.waitFor(() => expect(card()).toContain("echo tests-agent-approval"));
+    await vi.waitFor(() => expect(allowForSession()).toBeUndefined());
+    expect(respondToApproval).not.toHaveBeenCalled();
+  });
+
+  it("asks on the row in a thread without a message box", async () => {
+    const { screen } = await mountWithApprovals([DOCS]);
+    await using _screen = screen;
+    await vi.waitFor(() => expect(card()).toContain("echo docs-agent-approval"));
+    const shell = fixture.shell as { readonly source: object };
+    const lineage = {
+      parentThreadId: ThreadId.make("thread-parent"),
+      relationshipToParent: "subagent",
+      rootThreadId: ThreadId.make("thread-parent"),
+    };
+    fixture.shell = { ...shell, source: { ...shell.source, lineage, creationSource: "provider" } };
+    useRightPanelStore.getState().openFile(THREAD_REF, "src/subagent.ts");
+
+    await vi.waitFor(() => expect(card()).toBe(""));
+    expect(rows()).toEqual([expect.stringMatching(/echo docs-agent-approval.*Approve/)]);
+  });
+
   it("pages through the card, and puts an app tool's approval first", async () => {
     const { screen } = await mountWithApprovals([DOCS, TESTS]);
     await using _screen = screen;
@@ -1482,6 +1519,7 @@ describe("sends and pending approvals", () => {
     serverStores([DOCS, TESTS, APP_TOOL], "src/app.ts");
     await vi.waitFor(() => expect(card()).toContain("Approve rw_simulate"));
     expect(card()).toContain("1/3");
+    expect(document.querySelector('button[aria-label="Next request"]')).toBeNull();
     expect((await sendButtonWithDraft()).disabled).toBe(true);
 
     // Answered on another client.
@@ -1504,13 +1542,28 @@ describe("sends and pending approvals", () => {
         responseCapability: "live",
         dismissible: false,
         questions: [
-          { id: "q", header: "Target", question: "Which branch?", options: [], multiSelect: false },
+          {
+            id: "q",
+            header: "Target",
+            question: "Which branch?",
+            options: [{ label: "main", description: "The default one" }],
+            multiSelect: false,
+          },
         ],
       },
     ];
+    let now = 10_000;
+    using _clock = vi.spyOn(performance, "now").mockImplementation(() => now);
     useRightPanelStore.getState().openFile(THREAD_REF, "src/question.ts");
 
     await vi.waitFor(() => expect(card()).toContain("Which branch?"));
+    const option = () =>
+      document.querySelector<HTMLElement>("[data-chat-composer-top-drawer] [aria-pressed]")!;
+    await act(async () => option().click());
+    expect(option().getAttribute("aria-pressed")).toBe("false");
+    now += 500;
+    await act(async () => option().click());
+    expect(option().getAttribute("aria-pressed")).toBe("true");
     expect(card()).not.toContain("echo docs-agent-approval");
     expect(rows()).toEqual([
       expect.stringMatching(

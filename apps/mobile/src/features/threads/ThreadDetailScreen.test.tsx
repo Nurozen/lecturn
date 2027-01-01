@@ -30,9 +30,7 @@ interface ComposerProps {
 
 interface ApprovalCardProps {
   readonly approval: ThreadRequests.ThreadPendingApproval;
-  readonly position?: number;
-  readonly count?: number;
-  readonly onNext?: () => void;
+  readonly card?: ThreadRequests.ApprovalCard;
   readonly onFold?: () => void;
 }
 
@@ -371,9 +369,7 @@ describe("approvals of background agents", () => {
     });
     expect(rendered.approvalCard).toMatchObject({
       approval: docsApproval,
-      position: 1,
-      count: 2,
-      onNext: expect.any(Function),
+      card: { position: 1, count: 2, next: testsApproval.requestId },
       onFold: expect.any(Function),
     });
     expect(composer.placeholder).toBe("Ask the agent");
@@ -390,7 +386,10 @@ describe("approvals of background agents", () => {
       approvals: [docsApproval, providerApproval],
       fields: { selectedThreadDetailRef: null },
     });
-    expect(rendered.approvalCard).toMatchObject({ approval: providerApproval, count: 2 });
+    expect(rendered.approvalCard).toMatchObject({
+      approval: providerApproval,
+      card: { count: 2, next: null },
+    });
     expect(rendered.approvalCard?.onFold).toBeUndefined();
     expect(composer.placeholder).toBe("Send a message to decline and redirect the agent");
     expect(composer.followUpBehavior).toBe("steer");
@@ -399,6 +398,18 @@ describe("approvals of background agents", () => {
 
     expect(onRespondToApproval.mock.calls).toEqual([[providerApproval.requestId, "decline"]]);
     expect(outcomes).toEqual([true]);
+  });
+
+  it.each([
+    ["a pinned approval", docsApproval, true],
+    ["the one that the text answers", providerApproval, false],
+  ])("lets the text go while an answer is under way to %s: %#", async (_name, answered, sent) => {
+    const { composer, outcomes } = renderDetailScreen({
+      approvals: [docsApproval, providerApproval],
+      fields: { selectedThreadDetailRef: null, respondingApprovalId: answered.requestId },
+    });
+    await composer.onSendMessage();
+    expect(outcomes).toEqual([sent]);
   });
 
   it("give the card's place to a typed question", () => {

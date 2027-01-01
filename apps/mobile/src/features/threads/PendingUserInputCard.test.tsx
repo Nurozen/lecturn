@@ -40,7 +40,11 @@ vi.mock("../../components/GlassCard", () => ({
   GlassCard: ({ children }: Children) => <div>{children}</div>,
 }));
 vi.mock("../../components/ui/ControlPill", () => ({ ControlPill: () => null }));
-vi.mock("../../components/ui/Button", () => ({ Button: () => null }));
+vi.mock("../../components/ui/Button", () => ({
+  Button: ({ label, onPress }: { label: string; onPress?: () => void }) => (
+    <div aria-label={label} onClick={onPress} />
+  ),
+}));
 vi.mock("./QuestionAttachments", () => ({ QuestionAttachments: () => null }));
 vi.mock("../files/FileMarkdownPreview", () => ({
   useMarkdownPreviewStyles: () => ({ nativeTextStyle: {} }),
@@ -73,7 +77,10 @@ vi.mock("@react-navigation/native", () => ({
 
 import { PendingUserInputCard } from "./PendingUserInputCard";
 
-function setup(questionMarkdown: string) {
+function setup(
+  questionMarkdown: string,
+  props?: Partial<Parameters<typeof PendingUserInputCard>[0]>,
+) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   harness.navigate = [];
   harness.openedUrls = [];
@@ -81,12 +88,13 @@ function setup(questionMarkdown: string) {
   const pendingUserInput = {
     requestId: "request-1" as RuntimeRequestId,
     responseCapability: "resumable",
+    dismissible: true,
     questions: [
       {
         id: "question-1",
         header: "Review",
         question: questionMarkdown,
-        options: [],
+        options: [{ label: "Yes", description: "Yes" }],
         allowCustomAnswer: false,
       },
     ],
@@ -113,10 +121,12 @@ function setup(questionMarkdown: string) {
         onChangeCustomAnswer={() => {}}
         onSubmit={async () => {}}
         onDismiss={async () => {}}
+        {...props}
       />,
     ),
   );
   return {
+    container,
     async pressLink(label: string) {
       const link = [...container.querySelectorAll("button")].find(
         (button) => button.textContent === label,
@@ -142,4 +152,30 @@ it("opens a workspace file link in a question in the thread's file viewer", asyn
       { environmentId: "env-1", threadId: "thread-1", path: ["docs", "probe.md"], line: "12" },
     ],
   ]);
+});
+
+it("ignores a tap in the first half second", () => {
+  let now = 10_000;
+  using _clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  const onSelectOption = vi.fn();
+  const onSubmit = vi.fn(async () => {});
+  const onDismiss = vi.fn(async () => {});
+  using screen = setup("Which one?", { answers: {}, onSelectOption, onSubmit, onDismiss });
+  const tapAll = () =>
+    act(() => {
+      const option = [...screen.container.querySelectorAll("span")].find(
+        (text) => text.textContent === "Yes",
+      )!;
+      option.click();
+      for (const label of ["Submit answers", "Dismiss without answering"]) {
+        screen.container.querySelector<HTMLElement>(`[aria-label="${label}"]`)!.click();
+      }
+    });
+
+  now += 499;
+  tapAll();
+  for (const spy of [onSelectOption, onSubmit, onDismiss]) expect(spy).not.toHaveBeenCalled();
+  now += 1;
+  tapAll();
+  for (const spy of [onSelectOption, onSubmit, onDismiss]) expect(spy).toHaveBeenCalledOnce();
 });

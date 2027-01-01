@@ -97,6 +97,7 @@ import { useProjectScriptEditing } from "./chat/useProjectScriptEditing";
 import { RightPanelSurfaceContent } from "./chat/RightPanelSurfaceContent";
 import { usePendingThreadRequests } from "./chat/usePendingThreadRequests";
 import { isScratchProject } from "@lecturn/client-runtime/state/projects";
+import { approvalsBesideQuestion } from "@lecturn/client-runtime/state/thread-requests";
 import { resolveWorktreeRepositorySelection } from "@lecturn/client-runtime/state/thread-repositories";
 import { visibleThreadPullRequests } from "@lecturn/shared/threadPullRequests";
 import type { UsageLimitSourceSnapshots } from "@lecturn/contracts";
@@ -1636,12 +1637,11 @@ export default function ChatView(props: ChatViewProps) {
   const [heldApprovalRequestIds, setHeldApprovalRequestIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  // Background agents' approvals are pinned in the composer's card, unless a typed question takes
-  // its place.
-  const cardApprovals =
-    activePendingUserInput === null
-      ? pendingApprovals
-      : pendingApprovals.filter((approval) => approval.background === undefined);
+  // A thread without a message box has no card either, so there pinned approvals ask on their rows.
+  const cardApprovals = approvalsBesideQuestion(
+    pendingApprovals,
+    activePendingUserInput !== null || isProviderSubagent,
+  );
   // Lecturn: app tool approvals ask in the composer's card (the embed's card asks them all), so
   // only the others ask on their timeline rows.
   const timelineApprovals =
@@ -1649,7 +1649,7 @@ export default function ChatView(props: ChatViewProps) {
       ? pendingApprovals.filter(
           (approval) =>
             approval.connectedAppTool === undefined &&
-            (approval.background === undefined || activePendingUserInput !== null),
+            (approval.background === undefined || !cardApprovals.includes(approval)),
         )
       : EMPTY_PENDING_APPROVALS;
   const pinnedRequestIds = pendingApprovals.flatMap((approval) =>

@@ -149,6 +149,48 @@ const shortcutPrompt: PendingUserInput = {
   ],
 };
 
+it("ignores a click in the first half second of a question that replaces an approval", async () => {
+  await using _setup = await setup();
+  const onToggleOption = vi.fn();
+  let now = 10_000;
+  using _clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  onDismiss.mockClear();
+  const show = (id: string) =>
+    testScreen.rerender(
+      <ComposerPendingUserInputPanel
+        pendingUserInputs={[{ ...prompt, requestId: RuntimeRequestId.make(id) }]}
+        cwd="/repo"
+        threadRef={threadRef}
+        respondingRequestIds={[]}
+        answers={{}}
+        questionIndex={0}
+        onToggleOption={onToggleOption}
+        onAdvance={() => {}}
+        onDismiss={onDismiss}
+        replacesApproval
+      />,
+    );
+  const click = () =>
+    act(async () => {
+      dismissControl()!.click();
+      container.querySelector<HTMLButtonElement>("button[aria-pressed]")!.click();
+    });
+
+  for (const id of ["first", "second"]) {
+    await show(id);
+    now += 499;
+    await click();
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(onToggleOption).not.toHaveBeenCalled();
+    now += 1;
+    await click();
+    expect(onDismiss).toHaveBeenCalledExactlyOnceWith(id);
+    expect(onToggleOption).toHaveBeenCalledOnce();
+    onDismiss.mockClear();
+    onToggleOption.mockClear();
+  }
+});
+
 it.each<{ focus: string; control: ReactNode; toggles: boolean }>([
   { focus: "a page button", control: <button type="button" aria-label="Focused" />, toggles: true },
   {

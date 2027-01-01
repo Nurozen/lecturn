@@ -5,6 +5,7 @@ import type {
   RuntimeRequestId,
 } from "@lecturn/contracts";
 import {
+  type ApprovalCard,
   askingAgentText,
   CONNECTED_APP_TOOL_OPTIONS,
   FULL_ACCESS_OVERRIDE_QUESTION,
@@ -31,20 +32,23 @@ export interface PendingApprovalCardProps {
     requestId: RuntimeRequestId,
     decision: ProviderApprovalDecision,
   ) => Promise<unknown>;
-  readonly position?: number;
-  readonly count?: number;
-  readonly onNext?: (() => void) | undefined;
+  readonly card?: Omit<ApprovalCard, "approval">;
+  readonly onPage?: (requestId: RuntimeRequestId) => void;
   /** Folds a pinned approval to one line; absent for one that holds the turn. */
   readonly onFold?: (() => void) | undefined;
 }
 
-/** Folds as the keyboard opens, since both would leave no chat in view; only a tap unfolds. */
-export function useApprovalFold(keyboardVisible: boolean) {
-  const [folded, setFolded] = useState(false);
-  const [keyboardWasVisible, setKeyboardWasVisible] = useState(keyboardVisible);
-  if (keyboardWasVisible !== keyboardVisible) {
-    setKeyboardWasVisible(keyboardVisible);
-    if (keyboardVisible) setFolded(true);
+/**
+ * Folds a pinned approval beside an open keyboard, since both would leave no chat in view; only a
+ * tap unfolds it. The next one after it starts anew.
+ */
+export function useApprovalFold(pinned: boolean, keyboardVisible: boolean) {
+  const covers = pinned && keyboardVisible;
+  const [folded, setFolded] = useState(covers);
+  const [last, setLast] = useState({ pinned, covers });
+  if (last.pinned !== pinned || last.covers !== covers) {
+    setLast({ pinned, covers });
+    if (covers || !pinned) setFolded(covers);
   }
   return [folded, setFolded] as const;
 }
@@ -57,19 +61,21 @@ export function FoldedApprovalCard(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { title, detail } = pendingApprovalCardText(props.approval, m);
-  const asker = props.approval.background?.agentName ?? title;
+  const { eyebrow, detail } = pendingApprovalCardText(props.approval, m);
+  const agentName = props.approval.background?.agentName;
+  const heading = agentName === undefined ? eyebrow : `${eyebrow} "${agentName}"`;
   return (
     <GlassCard tone="accent" radius={24} opaque>
       <Pressable
         accessibilityRole="button"
+        accessibilityLabel={detail === null ? heading : `${heading} ${detail}`}
         accessibilityHint={gt("Show request")}
         onPress={props.onUnfold}
         className="min-h-11 flex-row items-center gap-2 px-4 active:opacity-70"
       >
         <SymbolView name="exclamationmark.shield" size={15} tintColorClassName="accent-primary" />
-        <Text className="max-w-[45%] font-lecturn-bold text-xs text-foreground" numberOfLines={1}>
-          {asker}
+        <Text className="max-w-[65%] font-lecturn-bold text-xs text-foreground" numberOfLines={1}>
+          {heading}
         </Text>
         <Text className="flex-1 font-sans text-xs text-foreground-muted" numberOfLines={1}>
           {detail}
@@ -86,9 +92,9 @@ export function FoldedApprovalCard(props: {
 export function PendingApprovalCard(props: PendingApprovalCardProps) {
   const gt = useGT();
   const m = useMessages();
+  const { card } = props;
   const { requestId, background } = props.approval;
-  const [shown, setShown] = useState(() => ({ requestId, at: performance.now() }));
-  if (shown.requestId !== requestId) setShown(() => ({ requestId, at: performance.now() }));
+  const [shownAt] = useState(() => performance.now());
   const canRespond = props.approval.responseCapability === "live";
   const disabled = !canRespond || props.respondingApprovalId === props.approval.requestId;
   const { eyebrow, title, detail, detailMaxLines } = pendingApprovalCardText(props.approval, m);
@@ -97,17 +103,17 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
     <GlassCard tone="accent" radius={24} className="gap-2.5 p-4" opaque>
       <View className="flex-row items-center gap-3">
         <Text className="flex-1 font-lecturn-medium text-xs text-primary">{eyebrow}</Text>
-        {props.count !== undefined && props.count > 1 ? (
+        {card && card.count > 1 ? (
           <Text className="font-sans text-xs text-foreground-muted">
-            {`${props.position ?? 1}/${props.count}`}
+            {`${card.position}/${card.count}`}
           </Text>
         ) : null}
-        {props.onNext ? (
+        {card?.next ? (
           <ControlPill
             accessibilityLabel={gt("Next request")}
             icon="chevron.right"
             className="h-9 w-9"
-            onPress={props.onNext}
+            onPress={() => props.onPage?.(card.next!)}
           />
         ) : null}
         {props.onFold ? (
@@ -166,7 +172,7 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
         options={props.approval.options}
         disabled={disabled || !props.canOperateThread}
         onRespond={(decision) => {
-          if (performance.now() - shown.at < NEW_REQUEST_GUARD_MS) return;
+          if (performance.now() - shownAt < NEW_REQUEST_GUARD_MS) return;
           void props.onRespond(requestId, decision);
         }}
       />

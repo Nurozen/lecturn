@@ -1,7 +1,10 @@
 import { Button } from "../../components/ui/Button";
 import { QuestionAttachments } from "./QuestionAttachments";
 import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@lecturn/contracts";
-import type { ThreadUserInputQuestion } from "@lecturn/client-runtime/state/thread-requests";
+import {
+  NEW_REQUEST_GUARD_MS,
+  type ThreadUserInputQuestion,
+} from "@lecturn/client-runtime/state/thread-requests";
 import {
   markdownProseDirection,
   textDirection,
@@ -9,7 +12,7 @@ import {
 } from "@lecturn/shared/textDirection";
 import { useNavigation } from "@react-navigation/native";
 import { Plural, T, useGT, Var } from "gt-react-native";
-import { useRef, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, View, type LayoutChangeEvent } from "react-native";
 import Animated, {
   useAnimatedStyle,
@@ -130,6 +133,10 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
   const { onDismiss } = props;
   const isResponding = props.respondingUserInputId === props.pendingUserInput.requestId;
   const responseDisabled = !canRespond || isResponding;
+  const [shownAt] = useState(() => performance.now());
+  const press = (action: () => unknown) => {
+    if (performance.now() - shownAt >= NEW_REQUEST_GUARD_MS) void action();
+  };
 
   const { cardCoverage, cardProgress, maxHeight } = props;
   const barHeightRef = useRef(0);
@@ -296,8 +303,8 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
           questions={props.pendingUserInput.questions}
           drafts={props.drafts}
           disabled={responseDisabled}
-          onSelectOption={(question, optionValue) =>
-            props.onSelectOption(props.pendingUserInput.requestId, question, optionValue)
+          onSelectOption={(question, value) =>
+            press(() => props.onSelectOption(props.pendingUserInput.requestId, question, value))
           }
           renderCustomAnswer={(question, draft) => (
             <QuestionAttachments
@@ -320,14 +327,14 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
         fullWidth
         tone={props.answers ? "primary" : "secondary"}
         disabled={!props.canOperateThread || responseDisabled || props.answers === null}
-        onPress={() => void props.onSubmit()}
+        onPress={() => press(props.onSubmit)}
       />
       {props.pendingUserInput.dismissible && onDismiss !== null ? (
         <Button
           label={gt("Dismiss without answering")}
           tone="text"
           disabled={isResponding || !props.canOperateThread}
-          onPress={() => void onDismiss()}
+          onPress={() => press(onDismiss)}
         />
       ) : null}
       {!props.canOperateThread ? (

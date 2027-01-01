@@ -61,11 +61,10 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
 }: ComposerPendingApprovalActionsProps) {
   const gt = useGT();
   const m = useMessages();
-  const [shown, setShown] = useState(() => ({ requestId, at: performance.now() }));
-  if (shown.requestId !== requestId) setShown(() => ({ requestId, at: performance.now() }));
+  const [shownAt] = useState(() => performance.now());
   const respond = (decision: ProviderApprovalDecision) => {
     if (disabled || isResponding || !canRespond) return;
-    if (presentation === "composer" && performance.now() - shown.at < NEW_REQUEST_GUARD_MS) return;
+    if (presentation === "composer" && performance.now() - shownAt < NEW_REQUEST_GUARD_MS) return;
     void onRespondToApproval(requestId, decision);
   };
   // Provider options carry server-authored labels; only the built-in lists are translated.
