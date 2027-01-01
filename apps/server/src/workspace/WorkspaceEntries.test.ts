@@ -1460,6 +1460,8 @@ describe("the server's own files", () => {
           });
         const names = (limit: number) =>
           entries.search({ cwd, query: "example-note", limit, kind: "file" });
+        // The clock stands still, so that no search runs out of time.
+        vi.spyOn(performance, "now").mockReturnValue(0);
         for (const find of [contents, names]) {
           // Two files match outside the state folder.
           const one: { readonly truncated: boolean } = yield* find(1);
@@ -1470,6 +1472,74 @@ describe("the server's own files", () => {
         expect((yield* names(2)).entries).toHaveLength(2);
       }),
     ),
+  );
+
+  it.live.each(["the index", "Git"])(
+    "do not use up the time of a content search through %s on a slow disk",
+    (source) =>
+      withHome("home", (cwd) =>
+        Effect.gen(function* () {
+          const entries = yield* WorkspaceEntries.WorkspaceEntries;
+          const { secretsDir } = yield* ServerConfig.ServerConfig;
+          for (let index = 0; index < 300; index += 1) {
+            yield* writeTextFile(secretsDir, `${index}.txt`, `${WORD} slow\n${WORD} many\n`);
+          }
+          yield* writeTextFile(cwd, "src/one.txt", `${WORD} slow\n`);
+          yield* writeTextFile(cwd, "src/two.txt", `${WORD} slow\n`);
+          for (let index = 0; index < 40; index += 1) {
+            yield* writeTextFile(cwd, `many/${index}.txt`, `${WORD} many\n`);
+          }
+
+          // Each lookup and each page takes 10 ms of a clock that stands still otherwise.
+          let now = 0;
+          vi.spyOn(performance, "now").mockImplementation(() => now);
+          const realpath = NodeFSP.realpath;
+          const lookedUp: Array<string> = [];
+          vi.spyOn(NodeFSP, "realpath").mockImplementation(((file: string) => {
+            now += 10;
+            lookedUp.push(file);
+            return realpath(file);
+          }) as typeof NodeFSP.realpath);
+          if (source === "Git") {
+            yield* git(cwd, ["init", "-q"]);
+            letGitAnswer();
+          } else {
+            const create = FileFinder.create.bind(FileFinder);
+            vi.spyOn(FileFinder, "create").mockImplementation((options) => {
+              const created = create(options);
+              if (!created.ok) return created;
+              const grep = created.value.grepAsync.bind(created.value);
+              created.value.grepAsync = (...args) => {
+                now += 10;
+                return grep(...args);
+              };
+              return created;
+            });
+          }
+          const find = (query: string, limit: number) =>
+            entries.searchContents({
+              cwd,
+              query: `${WORD} ${query}`,
+              limit,
+              caseSensitive: true,
+              wholeWord: false,
+              useRegex: false,
+            });
+
+          const slow = yield* find("slow", 2);
+          expect(slow.matches.map((match) => match.path).toSorted()).toEqual([
+            "src/one.txt",
+            "src/two.txt",
+          ]);
+          expect(slow.truncated).toBe(false);
+          const many = yield* find("many", 2);
+          expect(many.matches).toHaveLength(2);
+          expect(many.truncated).toBe(true);
+          const count = (folder: string) => lookedUp.filter((file) => file.includes(folder)).length;
+          expect(count("/secrets/")).toBe(0);
+          expect(count("/many/")).toBeLessThanOrEqual(3);
+        }),
+      ),
   );
 
   it.live("are left out when the state folder comes after the index", () =>

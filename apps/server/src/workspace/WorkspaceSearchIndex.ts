@@ -58,6 +58,8 @@ const WORKSPACE_INDEX_SCAN_TIMEOUT_MS = 15_000;
 export const WORKSPACE_INDEX_IDLE_TTL = "15 minutes";
 const CONTENT_SEARCH_TIME_BUDGET_MS = 250;
 const CONTENT_SEARCH_MAX_MATCHES_PER_FILE = 100;
+// Reads past the server's own files in a few pages, as each page costs time of its own.
+const CONTENT_SEARCH_INTERNAL_PAGE_SIZE = 1_000;
 const GIT_GREP_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 // fff's lineContent cap; matches past it are reported without ranges.
 const CONTENT_LINE_MAX_LENGTH = 512;
@@ -877,7 +879,12 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       : new RegExp(escapeRegExp(input.query), input.caseSensitive ? "gu" : "giu");
 
     const isExcludedByIgnoreFiles = makeIgnoreFileFilter();
-    const records = parseGitGrepRecords(result.value.stdout, 3, result.value.stdoutTruncated);
+    const { isInternal } = yield* internalPaths.resolve();
+    const records = parseGitGrepRecords(
+      result.value.stdout,
+      3,
+      result.value.stdoutTruncated,
+    ).filter(([relativePath]) => !isInternal(path.join(options.cwd, relativePath!)));
     const isInternalFile = yield* makeInternalFileFilter(options.cwd);
     yield* Effect.forEach(
       new Set(records.slice(0, input.limit + 1).map(([relativePath]) => relativePath!)),
@@ -1426,15 +1433,17 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     const rawPageSize = input.wholeWord
       ? Math.max(input.limit, CONTENT_SEARCH_MAX_MATCHES_PER_FILE)
       : input.limit;
+    let pageSize = rawPageSize;
     const matches: Array<ProjectSearchContentsResult["matches"][number]> = [];
     let nextCursor: GrepCursor | null = null;
     let regexFallbackError: string | undefined;
     let retryLiterally = false;
     const isInternalFile = yield* makeInternalFileFilter(cwd);
     // One more match than asked for tells whether more files than the server's own are left.
-    const { holdsInternal } = yield* internalPaths.resolve();
+    const { holdsInternal, isInternal } = yield* internalPaths.resolve();
     const realCwd = yield* internalPaths.realPath(cwd);
-    let wanted = holdsInternal(realCwd) ? input.limit + 1 : input.limit;
+    const canHoldInternal = holdsInternal(realCwd) || isInternal(realCwd);
+    let wanted = canHoldInternal ? input.limit + 1 : input.limit;
 
     do {
       const remainingTimeBudgetMs = Math.max(1, Math.ceil(deadline - performance.now()));
@@ -1443,7 +1452,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
           mode: regexMode ? "regex" : "plain",
           smartCase: !input.caseSensitive && !regexMode,
           maxMatchesPerFile: Math.min(CONTENT_SEARCH_MAX_MATCHES_PER_FILE, rawPageSize),
-          pageSize: rawPageSize,
+          pageSize,
           cursor: nextCursor,
           timeBudgetMs: remainingTimeBudgetMs,
         }),
@@ -1456,17 +1465,13 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
         continue;
       }
 
-      // Together the lookups take a third of the time.
-      yield* Effect.forEach(
-        new Set(result.items.map((match) => match.relativePath)),
-        isInternalFile,
-        { concurrency: "unbounded", discard: true },
-      );
-      for (const match of result.items) {
-        if (isIgnoredPath(ignoredPaths, match.relativePath, hostIsWindows)) continue;
-        if (yield* isInternalFile(match.relativePath)) {
+      const found = result.items.flatMap((match) => {
+        if (isIgnoredPath(ignoredPaths, match.relativePath, hostIsWindows)) return [];
+        // Lies in the server's own folders by its path, so no lookup is needed.
+        if (canHoldInternal && isInternal(path.join(realCwd, match.relativePath))) {
           wanted = input.limit + 1;
-          continue;
+          pageSize = Math.max(rawPageSize, CONTENT_SEARCH_INTERNAL_PAGE_SIZE);
+          return [];
         }
         const matchRanges = (
           wholeWordPrefilter
@@ -1474,13 +1479,24 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
             : mapContentMatchRanges(match.lineContent, match.matchRanges)
         ).filter((range) => !input.wholeWord || isWholeWordRange(match.lineContent, range));
         // fff reports hits past its 512-char lineContent cap with no ranges, so whole words can't be verified there.
-        if (input.wholeWord && matchRanges.length === 0) continue;
-        matches.push({
+        if (input.wholeWord && matchRanges.length === 0) return [];
+        return {
           path: toPosixPath(match.relativePath, hostIsWindows),
           lineNumber: match.lineNumber,
           lineContent: match.lineContent,
           matchRanges,
-        });
+        };
+      });
+      // Together the lookups take a third of the time. A page can hold more than are needed.
+      yield* Effect.forEach(
+        new Set(found.slice(0, input.limit + 1 - matches.length).map((match) => match.path)),
+        isInternalFile,
+        { concurrency: "unbounded", discard: true },
+      );
+      for (const match of found) {
+        if (matches.length > input.limit) break;
+        if (yield* isInternalFile(match.path)) wanted = input.limit + 1;
+        else matches.push(match);
       }
       nextCursor = result.nextCursor;
       regexFallbackError ??= result.regexFallbackError;
