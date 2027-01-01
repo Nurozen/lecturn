@@ -1,15 +1,25 @@
 import { AuthFilesystemWriteScope, type EnvironmentId } from "@lecturn/contracts";
 import { type AtomCommandResult, runAtomCommand } from "@lecturn/client-runtime/state/runtime";
+import { msg } from "gt-react";
 import { useEffect } from "react";
 
+import { toastManager } from "~/components/ui/toast";
+import { m } from "~/i18n/messages";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { projectEnvironment } from "~/state/projects";
 import { environmentSession, readEnvironmentScope, sessionHasScope } from "~/state/session";
 
 import { FileSaveCoordinator } from "./fileSaveCoordinator";
 import {
+  adoptUnansweredProjectFileWrite,
+  clearProjectFileQueryData,
   confirmProjectFileQueryData,
+  getProjectFileQueryAtom,
+  getProjectFileWriteBase,
   getUnsavedProjectFileQueryData,
+  hasProjectFileConflict,
+  overwriteConflictedProjectFile,
+  settleProjectFileWrite,
 } from "./projectFilesQueryState";
 
 export interface FileSaveTarget {
@@ -129,6 +139,18 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
       const session = sessions.get(fileSaveKey(target));
       if (session && session.leases > 0) session.coordinator.change(contents);
     },
+    /** Saves the held-back draft, or forgets it. Works without a surface that holds the file open. */
+    settle(
+      target: FileSaveTarget,
+      action: "save" | "discard",
+      listener: FilePendingListener,
+    ): void {
+      const release = acquire(target, listener);
+      const coordinator = sessions.get(fileSaveKey(target))?.coordinator;
+      if (coordinator && action === "save") recover(target, coordinator);
+      else coordinator?.discard();
+      release();
+    },
   };
 }
 
@@ -136,9 +158,27 @@ function fileSaveKey({ environmentId, cwd, relativePath }: FileSaveTarget): stri
   return `${environmentId}\u0000${cwd}\u0000${relativePath}`;
 }
 
+const fileBanners = new Map<HTMLElement, string>();
+
+/** Registers the place where a panel asks about the file, which stays there without a question. */
+export function registerFileBanner(target: FileSaveTarget, element: HTMLElement): () => void {
+  fileBanners.set(element, fileSaveKey(target));
+  return () => void fileBanners.delete(element);
+}
+
+function isFileBannerOnScreen(target: FileSaveTarget): boolean {
+  const key = fileSaveKey(target);
+  // Safari before 17.4 has no checkVisibility. Two messages are better than none.
+  return [...fileBanners].some(
+    ([element, shown]) => shown === key && element.checkVisibility?.({ visibilityProperty: true }),
+  );
+}
+
 const fileSaveSessions = createFileSaveSessions({
   debounceMs: 500,
-  canPersist: ({ environmentId }) => readEnvironmentScope(environmentId, AuthFilesystemWriteScope),
+  canPersist: ({ environmentId, cwd, relativePath }) =>
+    readEnvironmentScope(environmentId, AuthFilesystemWriteScope) &&
+    !hasProjectFileConflict(environmentId, cwd, relativePath),
   subscribeWritable: ({ environmentId }, onWritable) => {
     let writable = readEnvironmentScope(environmentId, AuthFilesystemWriteScope);
     return appAtomRegistry.subscribe(
@@ -150,11 +190,51 @@ const fileSaveSessions = createFileSaveSessions({
       },
     );
   },
-  persist: ({ environmentId, cwd, relativePath }, contents) =>
-    runAtomCommand(appAtomRegistry, projectEnvironment.writeFile, {
-      environmentId,
-      input: { cwd, relativePath, contents },
-    }),
+  persist: async ({ environmentId, cwd, relativePath }, contents) => {
+    const { overwriting } = getProjectFileWriteBase(environmentId, cwd, relativePath);
+    const write = () => {
+      const { version } = getProjectFileWriteBase(environmentId, cwd, relativePath);
+      return runAtomCommand(appAtomRegistry, projectEnvironment.writeFile, {
+        environmentId,
+        input: {
+          cwd,
+          relativePath,
+          contents,
+          ...(version === undefined ? {} : { expectedVersion: version }),
+        },
+      });
+    };
+    let result = await write();
+    if (await adoptUnansweredProjectFileWrite(environmentId, cwd, relativePath, result)) {
+      result = await write();
+    }
+    settleProjectFileWrite(environmentId, cwd, relativePath, contents, result);
+    // An error that left this function would end all later saves of the file.
+    try {
+      const conflict = hasProjectFileConflict(environmentId, cwd, relativePath);
+      if (conflict && isFileBannerOnScreen({ environmentId, cwd, relativePath })) return result;
+      if (overwriting && result._tag === "Failure") {
+        toastManager.add({
+          type: "error",
+          title: m(msg("Could not save file")),
+          description: relativePath,
+        });
+      } else if (conflict) {
+        toastManager.add({
+          type: "warning",
+          title: m(
+            msg(
+              "{path} changed on disk, so your last changes to it are not saved. Open the file to choose what to keep.",
+              { path: relativePath },
+            ),
+          ),
+        });
+      }
+    } catch (error) {
+      console.error(error);
+    }
+    return result;
+  },
   confirm: ({ environmentId, cwd, relativePath }, contents) =>
     confirmProjectFileQueryData(environmentId, cwd, relativePath, contents),
   readUnsaved: ({ environmentId, cwd, relativePath }) =>
@@ -175,4 +255,18 @@ export function useFileSaveSession(
 
 export function changeFileSaveSession(target: FileSaveTarget, contents: string): void {
   fileSaveSessions.change(target, contents);
+}
+
+/** Writes the draft over the file that changed on disk. */
+export function overwriteChangedFile(target: FileSaveTarget, listener: FilePendingListener): void {
+  overwriteConflictedProjectFile(target.environmentId, target.cwd, target.relativePath);
+  fileSaveSessions.settle(target, "save", listener);
+}
+
+/** Drops the draft and shows the file that changed on disk. */
+export function loadChangedFile(target: FileSaveTarget, listener: FilePendingListener): void {
+  const { environmentId, cwd, relativePath } = target;
+  clearProjectFileQueryData(environmentId, cwd, relativePath);
+  fileSaveSessions.settle(target, "discard", listener);
+  appAtomRegistry.refresh(getProjectFileQueryAtom(environmentId, cwd, relativePath));
 }

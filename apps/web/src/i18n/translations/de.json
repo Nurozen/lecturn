@@ -7371,6 +7371,12 @@
   "ef2c08da078e1973": "Dateivorschau kann nicht geladen werden.",
   "bc03e11dd5872fd5": "Bild aus dem Arbeitsbereich kann nicht geladen werden.",
   "078f2b8cc66de67c": "Dateivorschau kann nicht geladen werden.",
+  "3e559f3d79be0e18": "Die Datei wurde gelöscht, während du sie bearbeitet hast. Deine Änderungen sind nicht gespeichert.",
+  "794f2aebe6c0d00f": "Die Datei wurde auf der Festplatte geändert, während du sie bearbeitet hast. Deine Änderungen sind nicht gespeichert.",
+  "cc4c972982e111a9": "Die Datei wurde inzwischen erneut geändert und nicht überschrieben.",
+  "21ee993872016cde": "Die Datei konnte nicht gespeichert werden.",
+  "0b1e6f5608826387": "Datei laden und meine Änderungen verwerfen",
+  "d619ca532c4d11b4": "Datei überschreiben",
   "fa1583b41113bf2e": "Dateizugriff wird geprüft...",
   "94e68b57b9d38925": "Schreibgeschützte Verbindung. Nicht gespeicherte Änderungen bleiben erhalten, bis Schreibzugriff zurückkehrt.",
   "944f4dc367eea775": [
@@ -7493,6 +7499,7 @@
   "fa347e700afd8d04": "Der Pfad verweist auf einen Ort außerhalb des Arbeitsbereichs.",
   "2d6da78ecabfd210": "Auf den Arbeitsbereichsordner konnte nicht zugegriffen werden.",
   "fdf4cf5389fb7848": "Auf die Datei konnte nicht zugegriffen werden, oder sie konnte nicht gelesen werden. Sie fehlt möglicherweise oder ist nicht zugänglich.",
+  "b0dd5a0ed9c48e58": "{path} wurde auf der Festplatte geändert, daher sind deine letzten Änderungen daran nicht gespeichert. Öffne die Datei, um zu entscheiden, was bleiben soll.",
   "40d67da2e98bb2ff": "Datei wird geladen",
   "3c737fc7e34ae6cd": "Diese Datei ist nicht verfügbar.",
   "072c416c34dfb2aa": "Diese Datei ist nicht verfügbar oder zu groß für die Vorschau.",
@@ -15210,7 +15217,6 @@
   "d94eb9ab3201b641": "Löschen",
   "84c900d1ae72adc6": "Speichern",
   "5912d817be03247a": "Die Datei wurde auf der Festplatte geändert, während du sie bearbeitet hast. Speichern ersetzt diese Änderung.",
-  "0b1e6f5608826387": "Datei laden und meine Änderungen verwerfen",
   "f47b4c06aeb77c1c": "Workflow-Dateien werden geladen…",
   "4353bfd401d58f87": [
     "Jede Datei in",
