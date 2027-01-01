@@ -258,6 +258,26 @@ export const awaitServiceLauncherStop = Effect.fn("cloud.service_launcher_client
   },
 );
 
+/** Holds back the exit of a server that refused a newer version's data, so an older launcher's
+    restarts stay about a minute apart. A trial must exit at once: its launcher then rolls back. */
+export const delayExitForOlderLauncher = Effect.fn(
+  "cloud.service_launcher_client.delay_exit_for_older_launcher",
+)(function* (reason: string, options?: { readonly currentVersion?: string }) {
+  const startup = yield* resolveStartup(options).pipe(Effect.option);
+  const context = Option.getOrUndefined(startup)?.context;
+  if (
+    context === undefined ||
+    context.waitsOnNewerDatabase === true ||
+    context.update?.status === "pending"
+  ) {
+    return;
+  }
+  yield* Effect.logWarning(`${reason} This service tries again in about a minute.`);
+  yield* awaitServiceLauncherStop(options).pipe(
+    Effect.timeoutOrElse({ duration: "1 minute", orElse: () => Effect.void }),
+  );
+});
+
 export const make = Effect.fn("cloud.service_launcher_client.make")(function* (options?: {
   readonly currentVersion?: string;
 }) {

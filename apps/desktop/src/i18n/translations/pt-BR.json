@@ -16,6 +16,7 @@
   "81b0e0779b6e471a": "O Lecturn abre quando terminar. Isto pode levar vários minutos.",
   "876d49fbe5a8b3e7": "Você pode sair do app. A atualização recomeça na próxima vez que você abrir o Lecturn.",
   "3874c9f538653a6d": "Sair",
+  "fd285244986ceaa8": "Uma versão mais recente do Lecturn atualizou seus dados, então esta versão não consegue abri-los. Esta versão não alterou seus dados. Instale novamente a versão mais recente ou restaure uma cópia dos seus dados feita antes da atualização.",
   "4825d2a18a5fc093": "Copiar detalhes",
   "0eec8b51246f5e2c": "O servidor não gerou saída.",
   "5ad2ed99207d40bd": "Versão {version}. O Lecturn tenta novamente em segundo plano. Logs: {logDir}",

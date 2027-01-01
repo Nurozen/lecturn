@@ -16,6 +16,7 @@
   "81b0e0779b6e471a": "Lecturn öffnet sich, wenn das abgeschlossen ist. Das kann mehrere Minuten dauern.",
   "876d49fbe5a8b3e7": "Du kannst Lecturn beenden. Die Aktualisierung beginnt dann von vorn, wenn du Lecturn das nächste Mal öffnest.",
   "3874c9f538653a6d": "Beenden",
+  "fd285244986ceaa8": "Eine neuere Version von Lecturn hat deine Daten aktualisiert, deshalb kann diese Version sie nicht öffnen. Diese Version hat deine Daten nicht verändert. Installiere die neuere Version wieder oder stelle eine Kopie deiner Daten wieder her, die du vor der Aktualisierung gemacht hast.",
   "4825d2a18a5fc093": "Details kopieren",
   "0eec8b51246f5e2c": "Der Server hat keine Ausgabe geschrieben.",
   "5ad2ed99207d40bd": "Version {version}. Lecturn versucht es im Hintergrund erneut. Logs: {logDir}",

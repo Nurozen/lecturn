@@ -16,6 +16,7 @@
   "81b0e0779b6e471a": "Lecturn opens when it is done. This can take several minutes.",
   "876d49fbe5a8b3e7": "You can quit. The update then starts again the next time you open Lecturn.",
   "3874c9f538653a6d": "Quit",
+  "fd285244986ceaa8": "A newer version of Lecturn updated your data, so this version cannot open it. This version did not change your data. Install the newer version again, or put back a copy of your data that you made before the update.",
   "4825d2a18a5fc093": "Copy details",
   "0eec8b51246f5e2c": "The server wrote no output.",
   "5ad2ed99207d40bd": "Version {version}. Lecturn tries again in the background. Logs: {logDir}",

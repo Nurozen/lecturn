@@ -2,6 +2,7 @@ import {
   SERVER_DATA_UPDATE_FINISHED,
   SERVER_DATA_UPDATE_STARTED,
   SERVER_EXIT_CODE_MANAGED_POLICY,
+  SERVER_EXIT_CODE_NEWER_DATABASE,
   SERVER_EXIT_CODE_STATE_DIR_OWNED,
   DesktopBackendBootstrap,
   type DesktopBackendBootstrap as DesktopBackendBootstrapValue,
@@ -818,13 +819,14 @@ describe("DesktopBackendManager", () => {
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
-  // A policy refusal is reported on the first exit, since retrying cannot fix it.
+  // A refusal is reported on the first exit, since retrying cannot fix it.
   it.effect.each([
-    { code: 1, exits: 3, managedPolicy: false },
-    { code: SERVER_EXIT_CODE_MANAGED_POLICY, exits: 1, managedPolicy: true },
+    { code: 1, exits: 3, managedPolicy: false, newerData: false },
+    { code: SERVER_EXIT_CODE_MANAGED_POLICY, exits: 1, managedPolicy: true, newerData: false },
+    { code: SERVER_EXIT_CODE_NEWER_DATABASE, exits: 1, managedPolicy: false, newerData: true },
   ])(
     "reports exit $code with the server output after $exits exits",
-    ({ code, exits, managedPolicy }) =>
+    ({ code, exits, managedPolicy, newerData }) =>
       Effect.gen(function* () {
         const message = `${DATABASE_MIGRATION_PROGRESS_MESSAGE} (1 of 3)\n  progress: 1 of 3\nError: Cannot find module 'zod/v4' in /Users/René`;
         const progress: Array<{ current: number; total: number } | null> = [];
@@ -875,6 +877,7 @@ describe("DesktopBackendManager", () => {
         assert.equal(exitsWhenReported, exits);
         assert.equal(failure.reason, `The server could not start (code=${code}).`);
         assert.equal(failure.managedPolicy, managedPolicy);
+        assert.equal(failure.newerData, newerData);
         assert.isTrue(failure.output.endsWith(message));
         assert.isTrue(failure.output.isWellFormed());
         assert.isTrue(progress.some((value) => value?.current === 1 && value.total === 3));

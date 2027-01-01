@@ -21,6 +21,7 @@ import {
   SERVER_DATA_UPDATE_FINISHED,
   SERVER_DATA_UPDATE_STARTED,
   SERVER_EXIT_CODE_MANAGED_POLICY,
+  SERVER_EXIT_CODE_NEWER_DATABASE,
   SERVER_EXIT_CODE_STATE_DIR_OWNED,
   DesktopBackendBootstrap,
   type DesktopBackendBootstrap as DesktopBackendBootstrapValue,
@@ -252,6 +253,8 @@ export interface BackendStartupFailure {
   readonly reason: string;
   /** The server refused to start under this machine's managed policy. */
   readonly managedPolicy: boolean;
+  /** The server refused data that a newer Lecturn version updated. */
+  readonly newerData: boolean;
   /** Tail of the last run's stdout and stderr. */
   readonly output: string;
 }
@@ -753,10 +756,13 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
   // One streaming decoder per stream keeps UTF-8 characters split across chunks intact.
   const makeOutputDecoders = () => ({ stdout: new TextDecoder(), stderr: new TextDecoder() });
   let outputDecoders = makeOutputDecoders();
-  const reportStartupFailure = (reason: string, managedPolicy = false) =>
+  const reportStartupFailure = (
+    reason: string,
+    refusal = { managedPolicy: false, newerData: false },
+  ) =>
     Ref.get(outputTail).pipe(
       Effect.flatMap(
-        (output) => spec.onStartupFailure?.({ reason, managedPolicy, output }) ?? Effect.void,
+        (output) => spec.onStartupFailure?.({ reason, ...refusal, output }) ?? Effect.void,
       ),
     );
 
@@ -1185,10 +1191,14 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
           reason,
           delayMs: Duration.toMillis(delay),
         });
-        // Retrying cannot fix a policy refusal, so say so at once; retries still pick up a fix.
+        // Retrying cannot fix a refusal, so say so at once; retries still pick up a fix.
         const managedPolicy = exitCode === SERVER_EXIT_CODE_MANAGED_POLICY;
-        if (managedPolicy || attempt >= STARTUP_FAILURE_RESTART_ATTEMPTS) {
-          yield* reportStartupFailure(`The server could not start (${reason}).`, managedPolicy);
+        const newerData = exitCode === SERVER_EXIT_CODE_NEWER_DATABASE;
+        if (managedPolicy || newerData || attempt >= STARTUP_FAILURE_RESTART_ATTEMPTS) {
+          yield* reportStartupFailure(`The server could not start (${reason}).`, {
+            managedPolicy,
+            newerData,
+          });
         }
         const restartFiber = yield* Effect.forkIn(
           Effect.sleep(delay).pipe(
