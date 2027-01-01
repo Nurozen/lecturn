@@ -200,6 +200,11 @@ export interface GitCommitOptions {
   };
 }
 
+export interface GitRemoveWorktreeInput extends VcsRemoveWorktreeInput {
+  /** The app's own clean-up: a stopped server's files then stay, even with `force`. */
+  readonly automatic?: boolean;
+}
+
 export interface GitDeleteLocalBranchInput {
   readonly cwd: string;
   readonly refName: string;
@@ -491,7 +496,7 @@ export class GitVcsDriver extends Context.Service<
       input: GitWriteConfigValueInput,
     ) => Effect.Effect<void, GitCommandError>;
     readonly removeWorktree: (
-      input: VcsRemoveWorktreeInput,
+      input: GitRemoveWorktreeInput,
     ) => Effect.Effect<void, GitCommandError>;
     readonly pruneWorktrees: (input: {
       readonly cwd: string;

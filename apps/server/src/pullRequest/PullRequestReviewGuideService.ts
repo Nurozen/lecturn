@@ -298,10 +298,14 @@ const make = Effect.gen(function* () {
       },
       { concurrency: 4 },
     );
-    const directory = yield* fileSystem.makeTempDirectoryScoped({
-      directory: config.worktreesDir,
-      prefix: "review-guide-",
-    });
+    let keepDirectory = false;
+    const directory = yield* Effect.acquireRelease(
+      fileSystem.makeTempDirectory({ directory: config.worktreesDir, prefix: "review-guide-" }),
+      (made) =>
+        keepDirectory
+          ? Effect.void
+          : fileSystem.remove(made, { recursive: true }).pipe(Effect.ignore({ log: true })),
+    );
     const path = `${directory}/checkout`;
     yield* git.execute({
       operation: "PullRequestReviewGuideService.addWorktree",
@@ -310,9 +314,12 @@ const make = Effect.gen(function* () {
       timeoutMs: 5 * 60_000,
     });
     yield* Effect.addFinalizer(() =>
-      git
-        .removeWorktree({ cwd: workspaceRoot, path, force: true })
-        .pipe(Effect.ignore({ log: true })),
+      git.removeWorktree({ cwd: workspaceRoot, path, force: true, automatic: true }).pipe(
+        Effect.tapError((error) =>
+          Effect.sync(() => void (keepDirectory = error.reason === "holds_server_files")),
+        ),
+        Effect.ignore({ log: true }),
+      ),
     );
     const mergeBase = yield* git.execute({
       operation: "PullRequestReviewGuideService.mergeBase",

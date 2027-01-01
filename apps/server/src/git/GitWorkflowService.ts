@@ -19,7 +19,6 @@ import {
   type GitPreparePullRequestThreadResult,
   type GitPullRequestRefInput,
   type VcsPullResult,
-  type VcsRemoveWorktreeInput,
   type GitResolvePullRequestResult,
   type GitRunStackedActionInput,
   type GitRunStackedActionResult,
@@ -131,7 +130,7 @@ export class GitWorkflowService extends Context.Service<
       remoteName: string,
     ) => Effect.Effect<string | null, GitCommandError>;
     readonly removeWorktree: (
-      input: VcsRemoveWorktreeInput,
+      input: GitVcsDriver.GitRemoveWorktreeInput,
     ) => Effect.Effect<void, GitCommandError>;
     readonly pruneWorktrees: (input: {
       readonly cwd: string;

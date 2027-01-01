@@ -16,11 +16,13 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import type * as Scope from "effect/Scope";
 
+import { SERVER_FILES_KEPT } from "../auth/serverInternalPaths.ts";
 import * as ServerConfig from "../config.ts";
 import { holdServerOwnershipLock } from "../serverOwnership.ts";
 import { readFolderState } from "../testUtils/readFolderState.ts";
@@ -683,6 +685,24 @@ it.live.each([
         }),
       );
 
+      if (below[0] === "userdata") {
+        // The server has stopped: a clean-up of the app's own still keeps its files.
+        const before = read();
+        const { removed, kept } = yield* taskFolders.remove({
+          root: taskFolder.root,
+          force: true,
+          automatic: true,
+          forget: true,
+          projectCommands: "permitted",
+        });
+        assert.deepEqual(removed, []);
+        assert.deepEqual(
+          kept.map((entry) => entry.failure),
+          ["holds_server_files"],
+        );
+        assert.deepEqual(read(), before);
+      }
+
       // The server has stopped, and the removal is forced.
       assert.isTrue(yield* remove);
       assert.equal(yield* fileSystem.readFileString(ran), "remove\n");
@@ -1240,6 +1260,65 @@ it.live("takes back a checkout whose hook failed when creating a task folder", (
     }),
   ),
 );
+
+it.live("keeps a server's own files in a checkout that failed, and reports the failure", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, run, repository, worktreeCount } = yield* fixture;
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const shop = path.join(tmp, "shop");
+      const api = yield* repository("shop/api");
+      const web = yield* repository("shop/web");
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(api, web);
+      // The hook leaves the state folder of a server that has stopped, then fails.
+      const stopped = path.join(tmp, "stopped");
+      yield* fileSystem.makeDirectory(stopped);
+      yield* Effect.scoped(holdServerOwnershipLock(path.join(stopped, "server-runtime.json")));
+      const hook = path.join(web, ".git", "hooks", "post-checkout");
+      yield* fileSystem.writeFileString(hook, `#!/bin/sh\ncp -R "${stopped}" userdata\nexit 1\n`);
+      yield* fileSystem.chmod(hook, 0o755);
+      const logged: unknown[] = [];
+      const webCheckout = run(web, "worktree", "list", "--porcelain").pipe(
+        Effect.map(
+          (listed) =>
+            listed
+              .match(/^worktree (.*[\\/]web)$/gm)
+              ?.at(-1)
+              ?.slice(9) ?? "",
+        ),
+      );
+      const holds = (worktreePath: string) =>
+        fileSystem.exists(path.join(worktreePath, "userdata", "server-owner.sqlite"));
+
+      const failed = yield* create("feature").pipe(
+        Effect.flip,
+        Effect.provide(Logger.layer([Logger.make(({ message }) => void logged.push(message))])),
+      );
+
+      assert.include(failed.message, "Could not create the web worktree");
+      const worktreePath = yield* webCheckout;
+      assert.isTrue(yield* holds(worktreePath));
+      assert.equal(yield* worktreeCount(web), 2);
+      const kept = yield* taskFolders.find(worktreePath);
+      assert.sameMembers(kept?.repositories.map((entry) => entry.repositoryPath) ?? [], [api, web]);
+      assert.deepInclude(logged, [SERVER_FILES_KEPT, { path: worktreePath }]);
+
+      // A repository added later: the checkout stays, and the folder's record as it was.
+      yield* fileSystem.chmod(hook, 0o644);
+      const { taskFolder } = yield* create("second", [{ path: api }]);
+      state.thread = { worktreePath: taskFolder.root, branch: "second" };
+      yield* fileSystem.chmod(hook, 0o755);
+      const refused = yield* taskFolders
+        .addRepository({ threadId, repositoryPath: web })
+        .pipe(Effect.flip);
+      assert.include(refused.message, "Could not create the web worktree");
+      assert.isTrue(yield* holds(path.join(taskFolder.root, "web")));
+      assert.deepEqual(yield* taskFolders.find(taskFolder.root), taskFolder);
+    }),
+  ),
+);
+
 it.live("keeps a repository git will not remove and removes the rest", () =>
   withState((state) =>
     Effect.gen(function* () {

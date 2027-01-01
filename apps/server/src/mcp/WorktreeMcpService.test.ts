@@ -133,6 +133,7 @@ interface HarnessOptions {
   readonly worktreeBaseMissing?: boolean;
   readonly removeWorktreeFails?: boolean;
   readonly deleteLocalBranchFails?: boolean;
+  readonly taskFolders?: Partial<TaskFolders.TaskFolders["Service"]>;
   readonly createWorktreeGate?: Effect.Effect<void>;
   readonly existsFails?: boolean;
   readonly noProjectScripts?: boolean;
@@ -374,6 +375,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
         Layer.mock(TaskFolders.TaskFolders)({
           plan: () => Effect.succeed(null),
           find: () => Effect.succeed(null),
+          ...options.taskFolders,
         }),
         Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({
           refreshStatus,
@@ -616,9 +618,48 @@ describe("lecturn_worktree_handoff", () => {
         cwd: workspaceRoot,
         path: "/worktrees/project/feature/dispatch-defect",
         force: true,
+        automatic: true,
       });
     });
   });
+
+  it.effect(
+    "takes a created task folder back as a clean-up of its own, and reports the failure",
+    () => {
+      const root = "/worktrees/project/feature/kept";
+      const remove = vi.fn((_: unknown) =>
+        Effect.succeed({
+          removed: [],
+          kept: [{ path: root, reason: "holds Lecturn's own files" }],
+        }),
+      );
+      const harness = makeHarness({
+        dispatchDies: true,
+        taskFolders: {
+          plan: () => Effect.succeed({} as never),
+          create: () =>
+            Effect.succeed({
+              taskFolder: { root, projectPath: root },
+              branch: "feature/kept",
+              laidOutByProject: false,
+              repositoriesStartedFromOrigin: false,
+            } as never),
+          remove,
+        },
+      });
+      return Effect.gen(function* () {
+        const exit = yield* Effect.exit(runHandoff(harness, { branch: "feature/kept" }));
+        expectTypedFailure(exit, {
+          _tag: "WorktreeMcpFailure",
+          code: "operation_failed",
+          message: expect.stringContaining("dispatch defect"),
+        });
+        expect(remove).toHaveBeenCalledWith(
+          expect.objectContaining({ root, force: true, automatic: true }),
+        );
+      });
+    },
+  );
 
   it.effect("re-checks attachment after creating the worktree and backs out on a race", () => {
     const harness = makeHarness({ threadAttachedOnRecheck: true });
@@ -630,6 +671,7 @@ describe("lecturn_worktree_handoff", () => {
         cwd: workspaceRoot,
         path: "/worktrees/project/feature/raced",
         force: true,
+        automatic: true,
       });
       expect(harness.deleteLocalBranch).toHaveBeenCalledWith({
         cwd: workspaceRoot,
@@ -649,6 +691,7 @@ describe("lecturn_worktree_handoff", () => {
         cwd: workspaceRoot,
         path: "/worktrees/project/feature/recheck-fails",
         force: true,
+        automatic: true,
       });
       expect(harness.dispatch).not.toHaveBeenCalled();
     });
@@ -664,6 +707,7 @@ describe("lecturn_worktree_handoff", () => {
         cwd: workspaceRoot,
         path: "/worktrees/project/feature/archived-race",
         force: true,
+        automatic: true,
       });
     });
   });

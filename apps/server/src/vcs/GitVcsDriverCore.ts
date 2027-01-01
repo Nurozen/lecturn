@@ -64,7 +64,11 @@ import {
   parseRemoteRefWithRemoteNames,
 } from "../git/remoteRefs.ts";
 import { StaveRootsProvider } from "../stave/StaveRoots.ts";
-import { makeHoldsServerFiles, makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
+import {
+  SERVER_FILES_KEPT,
+  makeHoldsServerFiles,
+  makeIsServerInternalPath,
+} from "../auth/serverInternalPaths.ts";
 import * as ServerConfig from "../config.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 
@@ -6172,7 +6176,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         "--",
         registered,
       ]);
-      if (remove) yield* removeWorktree({ cwd, path: registered, force: true });
+      if (remove) yield* removeWorktree({ cwd, path: registered, force: true, automatic: true });
     }
   });
 
@@ -6332,7 +6336,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             Effect.onError(() =>
               (lockReason
                 ? releaseWorktreeRegistration(input.cwd, lockReason, true)
-                : removeWorktree({ cwd: input.cwd, path: worktreePath, force: true })
+                : removeWorktree({
+                    cwd: input.cwd,
+                    path: worktreePath,
+                    force: true,
+                    automatic: true,
+                  })
               ).pipe(Effect.ignore),
             ),
           );
@@ -6992,7 +7001,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       cwd: input.cwd,
       worktreePath: target,
       force: input.force === true,
-      holdsServerFiles: holdsServerFiles(target, { force: input.force === true }),
+      holdsServerFiles: holdsServerFiles(target, {
+        force: input.force === true && input.automatic !== true,
+      }),
       execute,
       run: (args, cwd) =>
         executeGitWithStableDiagnostics("GitVcsDriver.removeWorktree", cwd, args, {
@@ -7000,6 +7011,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           allowNonZeroExit: true,
         }).pipe(Effect.map((result) => ({ ...result, args }))),
     }).pipe(
+      Effect.tapError((error) =>
+        input.automatic === true && error.reason === "holds_server_files"
+          ? Effect.logWarning(SERVER_FILES_KEPT, { path: target })
+          : Effect.void,
+      ),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
     );

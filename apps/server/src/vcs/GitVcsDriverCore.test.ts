@@ -19,6 +19,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
@@ -45,7 +46,9 @@ import {
   type WorktreeSubmodules,
 } from "@lecturn/contracts";
 import { symlinksSupported } from "@lecturn/shared/testing/symlinks";
+import { SERVER_FILES_KEPT } from "../auth/serverInternalPaths.ts";
 import * as ServerConfig from "../config.ts";
+import { holdServerOwnershipLock } from "../serverOwnership.ts";
 import * as StaveRoots from "../stave/StaveRoots.ts";
 import { readFolderState } from "../testUtils/readFolderState.ts";
 import {
@@ -9201,6 +9204,13 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
     );
 
     describe("a worktree with the server's own files", () => {
+      /** A state folder whose server has stopped. */
+      const leaveStoppedServer = (stateDir: string) =>
+        Effect.sync(() => NodeFS.mkdirSync(stateDir, { recursive: true })).pipe(
+          Effect.andThen(holdServerOwnershipLock(NodePath.join(stateDir, "server-runtime.json"))),
+          Effect.scoped,
+        );
+
       /** A worktree with a server's home in it, its database open, and that server's driver. */
       const makeHomeWorktree = Effect.fn("makeHomeWorktree")(function* (ignored = false) {
         const cwd = yield* makeTmpDir();
@@ -9325,6 +9335,89 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           assert.equal(error.reason, "holds_server_files");
           assert.includeMembers([...readFolderState(worktreePath)], [...before]);
           assert.include(yield* git(cwd, ["worktree", "list", "--porcelain"]), worktreePath);
+        }),
+      );
+
+      it.effect("an automatic removal keeps a stopped server's files, even with force", () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          const { initialBranch } = yield* initRepoWithCommit(cwd);
+          const pathService = yield* Path.Path;
+          const root = yield* makeTmpDir("git-worktrees-");
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          const makeWorktree = Effect.fnUntraced(function* (name: string, ...below: string[]) {
+            const worktreePath = pathService.join(root, name);
+            yield* driver.createWorktree({
+              cwd,
+              path: worktreePath,
+              refName: initialBranch,
+              newRefName: `feature/${name}`,
+            });
+            yield* leaveStoppedServer(pathService.join(worktreePath, ...below));
+            return worktreePath;
+          });
+          const other = yield* makeWorktree("other", "userdata");
+          const ownDevHome = yield* makeWorktree("dev-home", ".lecturn", "dev");
+          const before = readFolderState(other);
+
+          const error = yield* Effect.flip(
+            driver.removeWorktree({ cwd, path: other, force: true, automatic: true }),
+          );
+          yield* driver.removeWorktree({ cwd, path: ownDevHome, force: true, automatic: true });
+
+          assert.equal(error.reason, "holds_server_files");
+          assert.deepEqual(readFolderState(other), before);
+          assert.isFalse(NodeFS.existsSync(ownDevHome));
+          yield* driver.removeWorktree({ cwd, path: other, force: true });
+          assert.isFalse(NodeFS.existsSync(other));
+        }),
+      );
+
+      it.effect("a failed checkout keeps them, logs it and reports its own error", () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          const { initialBranch } = yield* initRepoWithCommit(cwd);
+          yield* writeTextFile(cwd, "sparse-patterns.txt", "/*\n");
+          yield* writeTextFile(
+            cwd,
+            "lecturn.json",
+            `{ "worktreeSparsePatternsPath": "./sparse-patterns.txt" }`,
+          );
+          yield* git(cwd, ["add", "."]);
+          yield* git(cwd, ["commit", "-m", "sparse patterns"]);
+          const pathService = yield* Path.Path;
+          const root = yield* makeTmpDir("git-worktrees-");
+          const stopped = pathService.join(root, "stopped");
+          yield* leaveStoppedServer(stopped);
+          yield* writeTextFile(
+            cwd,
+            ".git/hooks/post-checkout",
+            `#!/bin/sh\ncp -R "${stopped.replaceAll("\\", "/")}" userdata\nexit 1\n`,
+          );
+          NodeFS.chmodSync(pathService.join(cwd, ".git/hooks/post-checkout"), 0o755);
+          yield* git(cwd, ["branch", "existing"]);
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          const logged: unknown[] = [];
+
+          for (const input of [
+            { refName: initialBranch, newRefName: "feature/failed" },
+            { refName: "existing" },
+          ]) {
+            const worktreePath = pathService.join(root, input.refName);
+            const error = yield* driver
+              .createWorktree({ cwd, path: worktreePath, ...input })
+              .pipe(
+                Effect.flip,
+                Effect.provide(
+                  Logger.layer([Logger.make(({ message }) => void logged.push(message))]),
+                ),
+              );
+            assert.equal(error.operation, "GitVcsDriver.createWorktree.checkout");
+            assert.isTrue(
+              NodeFS.existsSync(pathService.join(worktreePath, "userdata", "server-owner.sqlite")),
+            );
+            assert.deepInclude(logged, [SERVER_FILES_KEPT, { path: worktreePath }]);
+          }
         }),
       );
 

@@ -25,6 +25,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as PullRequestReviewGuides from "../persistence/PullRequestReviewGuides.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { holdServerOwnershipLock } from "../serverOwnership.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -553,6 +554,49 @@ it.layer(layerBase, { excludeTestServices: true })("PullRequestReviewGuideServic
       ]);
       assert.isFalse(yield* fs.exists(ran), "the review guide started a hook");
     }),
+  );
+
+  it.effect.each([{ stopped: false }, { stopped: true }])(
+    "removes its checkout, unless a server's own files are in it (stopped: $stopped)",
+    ({ stopped }) =>
+      Effect.gen(function* () {
+        const repositories = yield* makeRepositories;
+        const fs = yield* FileSystem.FileSystem;
+        const stored = yield* Deferred.make<void>();
+        let checkout = "";
+        const context = yield* Layer.build(
+          makeLayer({
+            ...repositories,
+            stored,
+            generate: ({ cwd }) => {
+              checkout = cwd;
+              const stateDir = `${cwd}/userdata`;
+              return (
+                stopped
+                  ? fs
+                      .makeDirectory(stateDir)
+                      .pipe(
+                        Effect.andThen(holdServerOwnershipLock(`${stateDir}/server-runtime.json`)),
+                        Effect.scoped,
+                      )
+                  : Effect.void
+              ).pipe(Effect.orDie, Effect.as({ stops: [] }));
+            },
+          }),
+        );
+        const service = Context.get(
+          context,
+          PullRequestReviewGuideService.PullRequestReviewGuideService,
+        );
+        const runs = yield* watchRuns;
+        yield* runs.generate(service, reference);
+        const result = yield* runs.settled(service, reference);
+        assert.notStrictEqual(result.run?._tag, "Failed", JSON.stringify(result.run));
+        assert.strictEqual(yield* fs.exists(`${checkout}/userdata/server-owner.sqlite`), stopped);
+        assert.strictEqual(yield* fs.exists(checkout.replace(/\/checkout$/, "")), stopped);
+        const listed = yield* git(repositories.workspace, ["worktree", "list", "--porcelain"]);
+        assert.strictEqual(listed.includes("/checkout"), stopped);
+      }),
   );
 
   it.effect("refuses generation when the verified remote disappeared despite a usable origin", () =>

@@ -35,7 +35,11 @@ import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 
-import { HOLDS_SERVER_FILES, makeHoldsServerFiles } from "../auth/serverInternalPaths.ts";
+import {
+  HOLDS_SERVER_FILES,
+  SERVER_FILES_KEPT,
+  makeHoldsServerFiles,
+} from "../auth/serverInternalPaths.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -175,6 +179,8 @@ export class TaskFolders extends Context.Service<
     readonly remove: (input: {
       readonly root: string;
       readonly force: boolean;
+      /** As for `GitRemoveWorktreeInput`. */
+      readonly automatic?: boolean;
       readonly forget: boolean;
       /** Anything but permitted leaves the project's teardown command out. */
       readonly projectCommands: ProjectCommandsNow;
@@ -857,11 +863,13 @@ const make = Effect.gen(function* () {
     checkout: TaskFolderCheckout,
     force: boolean,
     deleteBranch: string | undefined,
+    automatic = true,
   ) {
     yield* git.removeWorktree({
       cwd: checkout.repositoryPath,
       path: checkout.worktreePath,
       force,
+      automatic,
     });
     if (deleteBranch !== undefined) {
       yield* git
@@ -900,17 +908,20 @@ const make = Effect.gen(function* () {
     const removed: string[] = [];
     const kept: Array<TaskFolderRemoval["kept"][number]> = [];
     const forced = input.force && input.inspect === undefined;
+    const automatic = input.automatic === true || input.inspect !== undefined;
     const serverFolder = Effect.findFirst(
       [
         taskFolder.root,
         taskFolder.projectPath,
         ...taskFolder.repositories.map((repository) => repository.worktreePath),
       ],
-      (folder) => holdsServerFiles(folder, { force: forced }),
+      (folder) => holdsServerFiles(folder, { force: input.force && !automatic }),
     );
     // Before anything goes, the project's teardown included: the folder stays whole.
     const held = yield* serverFolder;
     if (Option.isSome(held)) {
+      if (input.automatic === true)
+        yield* Effect.logWarning(SERVER_FILES_KEPT, { path: held.value });
       kept.push({
         path: held.value,
         reason: HOLDS_SERVER_FILES,
@@ -919,7 +930,7 @@ const make = Effect.gen(function* () {
       return { removed, kept } satisfies TaskFolderRemoval;
     }
     const removeForced = (folder: string) =>
-      holdsServerFiles(folder, { force: true }).pipe(
+      holdsServerFiles(folder, { force: !automatic }).pipe(
         Effect.flatMap((holds) =>
           holds
             ? Effect.succeed(false)
@@ -1002,6 +1013,7 @@ const make = Effect.gen(function* () {
         checkout,
         force,
         input.keepBranchIn?.has(checkout.repositoryPath) ? undefined : input.deleteBranch,
+        automatic,
       ).pipe(
         Effect.as(true),
         Effect.tap(() => Effect.sync(() => removed.push(checkout.worktreePath))),
@@ -1330,6 +1342,19 @@ const make = Effect.gen(function* () {
                     input.startFromOrigin,
                     input.baseBranch,
                     recordBranch(repository.path),
+                  ).pipe(
+                    // A failed checkout that had to stay belongs to the record of what is left.
+                    Effect.onError(() => {
+                      const checkout = {
+                        repositoryPath: repository.path,
+                        worktreePath: mapped(empty, repository.path),
+                      };
+                      return Effect.map(
+                        holdsServerFiles(checkout.worktreePath, { force: false }),
+                        (stays) =>
+                          void (stays && created.push({ ...checkout, name: repository.name })),
+                      );
+                    }),
                   )
               ).pipe(
                 Effect.tap((worktree) =>
@@ -1374,6 +1399,7 @@ const make = Effect.gen(function* () {
                 current(),
                 {
                   force: true,
+                  automatic: true,
                   forget: true,
                   deleteBranch: branch,
                   keepBranchIn: hadBranch,
