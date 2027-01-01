@@ -1636,12 +1636,25 @@ export default function ChatView(props: ChatViewProps) {
   const [heldApprovalRequestIds, setHeldApprovalRequestIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  // Background agents' approvals are pinned in the composer's card, unless a typed question takes
+  // its place.
+  const cardApprovals =
+    activePendingUserInput === null
+      ? pendingApprovals
+      : pendingApprovals.filter((approval) => approval.background === undefined);
   // Lecturn: app tool approvals ask in the composer's card (the embed's card asks them all), so
   // only the others ask on their timeline rows.
   const timelineApprovals =
     embedPresentation === null
-      ? pendingApprovals.filter((approval) => approval.connectedAppTool === undefined)
+      ? pendingApprovals.filter(
+          (approval) =>
+            approval.connectedAppTool === undefined &&
+            (approval.background === undefined || activePendingUserInput !== null),
+        )
       : EMPTY_PENDING_APPROVALS;
+  const pinnedRequestIds = pendingApprovals.flatMap((approval) =>
+    approval.background === undefined ? [] : [approval.requestId],
+  );
   const onHeldRequestIdsChange = useStableCallback((requestIds: ReadonlySet<string>) => {
     setHeldApprovalRequestIds((current) => (shallow(current, requestIds) ? current : requestIds));
   });
@@ -4156,7 +4169,7 @@ export default function ChatView(props: ChatViewProps) {
                     activeThreadKey={activeThreadKey}
                     syncing={threadSyncPhase !== null}
                     detailLoading={threadDetailLoading}
-                    composerCardApprovals={pendingApprovals}
+                    composerCardApprovals={cardApprovals}
                     pendingApprovals={timelineApprovals}
                     heldApprovalRequestIds={heldApprovalRequestIds}
                     respondingRequestIds={respondingRequestIds}
@@ -4190,6 +4203,7 @@ export default function ChatView(props: ChatViewProps) {
                     awaitingRequestId={
                       activePendingApproval?.requestId ?? activePendingUserInput?.requestId ?? null
                     }
+                    pinnedRequestIds={pinnedRequestIds}
                     activeTurnStartedAt={activeWorkStartedAt}
                     providerStartingLabel={
                       providerStartingRun?.providerStartingLabelMsg

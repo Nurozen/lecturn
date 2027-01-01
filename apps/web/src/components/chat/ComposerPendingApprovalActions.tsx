@@ -5,7 +5,7 @@ import {
 } from "@lecturn/contracts";
 import { CONNECTED_APP_TOOL_OPTIONS } from "@lecturn/client-runtime/state/thread-requests";
 import { msg, useGT, useMessages } from "gt-react";
-import { memo } from "react";
+import { memo, useState } from "react";
 import { EllipsisIcon, TriangleAlertIcon } from "lucide-react";
 import { useEmbedPresentation } from "../../embed/EmbedPresentationContext";
 import { Button, InlineButton } from "../ui/button";
@@ -45,6 +45,9 @@ const DEFAULT_APPROVAL_OPTIONS = [
   },
 ] satisfies ReadonlyArray<ProviderApprovalOption>;
 
+/** A second click meant for the last request must not answer the one that took its place. */
+const NEW_REQUEST_GUARD_MS = 500;
+
 export const ComposerPendingApprovalActions = memo(function ComposerPendingApprovalActions({
   presentation = "composer",
   requestId,
@@ -58,6 +61,13 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
 }: ComposerPendingApprovalActionsProps) {
   const gt = useGT();
   const m = useMessages();
+  const [shown, setShown] = useState(() => ({ requestId, at: performance.now() }));
+  if (shown.requestId !== requestId) setShown(() => ({ requestId, at: performance.now() }));
+  const respond = (decision: ProviderApprovalDecision) => {
+    if (disabled || isResponding || !canRespond) return;
+    if (presentation === "composer" && performance.now() - shown.at < NEW_REQUEST_GUARD_MS) return;
+    void onRespondToApproval(requestId, decision);
+  };
   // Provider options carry server-authored labels; only the built-in lists are translated.
   const builtInOptions =
     options === DEFAULT_APPROVAL_OPTIONS || options === CONNECTED_APP_TOOL_OPTIONS;
@@ -80,11 +90,7 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
         const buttonProps = {
           disabled: disabled || isResponding || !canRespond,
           "aria-description": option.warning,
-          onClick: () => {
-            if (!disabled && !isResponding && canRespond) {
-              void onRespondToApproval(requestId, option.decision);
-            }
-          },
+          onClick: () => respond(option.decision),
         };
         const content = (
           <>
@@ -158,10 +164,7 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
                   key={option.decision}
                   disabled={disabled || isResponding || !canRespond}
                   aria-description={option.warning}
-                  onClick={() => {
-                    if (!disabled && !isResponding && canRespond)
-                      void onRespondToApproval(requestId, option.decision);
-                  }}
+                  onClick={() => respond(option.decision)}
                 >
                   {option.warning ? <TriangleAlertIcon className="size-3 text-warning" /> : null}
                   <span className="min-w-0 whitespace-normal wrap-break-word">

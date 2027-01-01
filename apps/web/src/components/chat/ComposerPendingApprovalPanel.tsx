@@ -2,9 +2,12 @@ import { msg, useGT, useMessages } from "gt-react";
 import type { ConnectedAppToolApprovalInfo } from "@lecturn/contracts";
 
 import {
+  askingAgentText,
   FULL_ACCESS_OVERRIDE_QUESTION,
   fullAccessOverrideExplanation,
+  PINNED_APPROVAL_NOTE,
 } from "@lecturn/client-runtime/state/thread-requests";
+import { ChevronRightIcon } from "lucide-react";
 import { memo } from "react";
 import { type PendingApproval } from "../../session-logic";
 import { InlineButton } from "../ui/button";
@@ -21,12 +24,43 @@ const NOT_RESUMABLE_DETAIL = msg(
 interface ComposerPendingApprovalPanelProps {
   approval: PendingApproval;
   pendingCount: number;
+  /** Which of the pending ones this is, from 1. */
+  position?: number | undefined;
+  /** Shows the next one; absent where they are answered in order. */
+  onNext?: (() => void) | undefined;
   className?: string;
+}
+
+function ApprovalPosition({
+  position,
+  pendingCount,
+  onNext,
+}: Required<Pick<ComposerPendingApprovalPanelProps, "position" | "pendingCount" | "onNext">>) {
+  const gt = useGT();
+  if (pendingCount <= 1) return null;
+  return (
+    <span className="ml-auto flex shrink-0 items-center gap-1 text-2xs text-muted-foreground tabular-nums">
+      {position ?? 1}/{pendingCount}
+      {onNext === undefined ? null : (
+        <InlineButton
+          tone="muted"
+          touchTarget="padded"
+          className="pointer-coarse:-my-3.5"
+          aria-label={gt("Next request")}
+          onClick={onNext}
+        >
+          <ChevronRightIcon aria-hidden className="size-3.5" />
+        </InlineButton>
+      )}
+    </span>
+  );
 }
 
 export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprovalPanel({
   approval,
   pendingCount,
+  position,
+  onNext,
   className,
 }: ComposerPendingApprovalPanelProps) {
   const gt = useGT();
@@ -37,6 +71,8 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
         approval={approval}
         tool={approval.connectedAppTool}
         pendingCount={pendingCount}
+        position={position}
+        onNext={onNext}
         className={className}
       />
     );
@@ -88,10 +124,13 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
             </PopoverPopup>
           </Popover>
         ) : null}
-        {pendingCount > 1 ? (
-          <span className="ml-auto shrink-0 tabular-nums">1/{pendingCount}</span>
-        ) : null}
+        <ApprovalPosition position={position} pendingCount={pendingCount} onNext={onNext} />
       </span>
+      {approval.background ? (
+        <span className="w-full min-w-0 text-2xs text-muted-foreground wrap-anywhere">
+          {askingAgentText(approval.background, resolveMessage)}
+        </span>
+      ) : null}
       <Detail
         aria-label={detailAriaLabel}
         className={cn(
@@ -99,6 +138,8 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
           approval.requestKind === "mcp-elicitation"
             ? "max-h-20 whitespace-pre-wrap font-sans wrap-break-word"
             : "max-h-40 whitespace-pre-wrap font-mono wrap-anywhere",
+          // Low, as it can stay open for hours; the cut line shows that there is more.
+          approval.background && "max-h-22",
         )}
         data-approval-detail="complete"
         tabIndex={0}
@@ -110,6 +151,11 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
       {approval.reason ? (
         <span className="w-full min-w-0 text-2xs text-muted-foreground wrap-break-word">
           {approval.reason}
+        </span>
+      ) : null}
+      {approval.background ? (
+        <span className="w-full min-w-0 text-2xs text-muted-foreground">
+          {resolveMessage(PINNED_APPROVAL_NOTE)}
         </span>
       ) : null}
     </span>
@@ -125,11 +171,15 @@ function ConnectedAppToolApproval({
   approval,
   tool,
   pendingCount,
+  position,
+  onNext,
   className,
 }: {
   approval: PendingApproval;
   tool: ConnectedAppToolApprovalInfo;
   pendingCount: number;
+  position: number | undefined;
+  onNext: (() => void) | undefined;
   className: string | undefined;
 }) {
   const gt = useGT();
@@ -155,11 +205,7 @@ function ConnectedAppToolApproval({
         >
           {label}
         </span>
-        {pendingCount > 1 ? (
-          <span className="ml-auto shrink-0 text-2xs text-muted-foreground tabular-nums">
-            1/{pendingCount}
-          </span>
-        ) : null}
+        <ApprovalPosition position={position} pendingCount={pendingCount} onNext={onNext} />
       </span>
       {notResumable ? (
         <span

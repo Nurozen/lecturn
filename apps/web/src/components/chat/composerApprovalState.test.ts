@@ -10,6 +10,7 @@ import {
   appApprovalTestId,
   approvalReplacesComposer,
   approvalSendBlockReason,
+  composerCardApprovals,
 } from "./composerApprovalState";
 
 const providerApproval: PendingApproval = {
@@ -62,6 +63,23 @@ describe("composer approval state", () => {
     expect(approvalSendBlockReason(approval, [approval, providerApproval], m)).toBe(
       APP_TOOL_APPROVAL_SEND_BLOCK_REASON,
     );
+  });
+
+  it("keeps pinned approvals behind what the card asks, and out of a typed question's place", () => {
+    const pinned = { ...providerApproval, background: { agentName: "Update the docs" } };
+    const app = appApproval(null, "static");
+    const shownApprovals = [pinned, providerApproval, app];
+    const card = (embedded: boolean, answeringQuestion: boolean) =>
+      composerCardApprovals({
+        activeApproval: providerApproval,
+        shownApprovals,
+        embedded,
+        answeringQuestion,
+      });
+    expect(card(false, false)).toEqual([app, pinned]);
+    expect(card(false, true)).toEqual([app]);
+    expect(card(true, false)).toEqual([providerApproval, app, pinned]);
+    expect(card(true, true)).toEqual([providerApproval, app]);
   });
 
   it("gives test ids to the app approval card's parts only", () => {

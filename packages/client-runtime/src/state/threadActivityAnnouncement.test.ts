@@ -47,6 +47,29 @@ describe("nextThreadAnnouncement", () => {
     ).toEqual(["Working", "Done"]);
   });
 
+  it("announces each pinned approval once, beside the turn's own status", () => {
+    const pinned = (snapshot: ThreadActivitySnapshot, ...pinnedRequestIds: string[]) => ({
+      ...snapshot,
+      pinnedRequestIds,
+    });
+    const done = idle(secondRun, "completed");
+    expect(
+      speak([
+        idle(firstRun, "completed"),
+        busy(),
+        pinned(busy(), "pinned-1"),
+        pinned(busy("approval"), "pinned-1"),
+        // The turn's own request is pinned once the turn is over.
+        pinned(done, "pinned-1", "request-1"),
+        pinned(done, "pinned-1"),
+        pinned(done, "pinned-1", "pinned-2"),
+        done,
+      ]),
+    ).toEqual(["Working", "Needs approval", "Needs approval", "Done", "Needs approval"]);
+    expect(speak([busy(), pinned(done, "pinned-1")])).toEqual(["Done. Needs approval"]);
+    expect(speak([pinned(done, "pinned-1")])).toEqual([]);
+  });
+
   it("says Working once when a send looks idle before its run appears", () => {
     expect(
       speak([idle(null, null), busy(), idle(null, null), busy(), idle(secondRun, "completed")]),

@@ -1199,6 +1199,12 @@ describe("sends and pending approvals", () => {
   const THREAD_REF = { environmentId: ENVIRONMENT_ID, threadId: THREAD_ID };
   const PROVIDER = RuntimeRequestId.make("provider-approval");
   const APP_TOOL = RuntimeRequestId.make("app-tool-approval");
+  const DOCS = RuntimeRequestId.make("docs-agent-approval");
+  const TESTS = RuntimeRequestId.make("tests-agent-approval");
+  const agentNames = new Map([
+    [DOCS, "Update the docs"],
+    [TESTS, "Fix the tests"],
+  ]);
   const REDIRECT_PLACEHOLDER = "Send a message to decline and redirect the agent";
   const DRAFT = "Try the other migration";
 
@@ -1221,7 +1227,17 @@ describe("sends and pending approvals", () => {
           },
         }
       : {}),
+    ...(agentNames.has(id) ? { background: { agentName: agentNames.get(id) } } : {}),
   });
+  const approvalItem = (id: RuntimeRequestId, second: number) =>
+    turnItem(`${id}-item`, second, RUN_2_ID, {
+      type: "approval_request",
+      status: "waiting",
+      completedAt: null,
+      requestId: id,
+      requestKind: "command",
+      prompt: `echo ${id}`,
+    });
 
   /** A plain thread with these approvals pending, oldest first, and the right panel open. */
   async function mountWithApprovals(
@@ -1230,8 +1246,21 @@ describe("sends and pending approvals", () => {
   ) {
     seedHomeThread();
     fixture.shell = { ...(fixture.shell as object), squire: undefined };
+    const turnItems = requests.map((id, index) => approvalItem(id, 10 + index));
+    fixture.items = [
+      ...fixture.items,
+      ...turnItems.map((item, index): OrchestrationV2ProjectedTurnItem => ({
+        position: fixture.items.length + index,
+        visibility: "local",
+        sourceThreadId: THREAD_ID,
+        sourceItemId: item.id,
+        item,
+      })),
+    ];
     fixture.projection = {
       ...(fixture.projection as object),
+      turnItems,
+      visibleTurnItems: fixture.items,
       runtimeRequests: requests.map((id, index) =>
         approvalRequest(id, 10 + index, supportsFeedback),
       ),
@@ -1351,7 +1380,7 @@ describe("sends and pending approvals", () => {
     await vi.waitFor(() => expect(send.disabled).toBe(false));
     expect(draft()).toBe(DRAFT);
 
-    // The turn ended, so the server stored the request without feedback.
+    // The turn failed, so the server stored the request without feedback.
     fixture.projection = {
       ...(fixture.projection as object),
       runtimeRequests: [approvalRequest(PROVIDER, 10)],
@@ -1377,6 +1406,117 @@ describe("sends and pending approvals", () => {
     sendAnnotationButton()!.click();
 
     await vi.waitFor(() => expect(respondToApproval).toHaveBeenCalledWith(PROVIDER, "decline"));
+  });
+
+  const card = () =>
+    document.querySelector<HTMLElement>("[data-chat-composer-top-drawer]")?.textContent ?? "";
+  const rows = () =>
+    [...document.querySelectorAll('[data-v2-item-type="approval_request"]')].map(
+      (row) => row.textContent ?? "",
+    );
+  const showNextRequest = () =>
+    document.querySelector<HTMLButtonElement>('button[aria-label="Next request"]')!.click();
+  /** Sends, and waits until the send took the text: no server takes it here, so it comes back. */
+  async function sendTakesText(send: HTMLButtonElement) {
+    const taken = Promise.withResolvers<void>();
+    const unsubscribe = useComposerDraftStore.subscribe((state) => {
+      if (!state.getComposerDraft(THREAD_REF)?.prompt) taken.resolve();
+    });
+    send.click();
+    await taken.promise;
+    unsubscribe();
+  }
+  /** Rerenders the open thread with what the server has now. */
+  const serverStores = (requests: ReadonlyArray<RuntimeRequestId>, path: string) => {
+    fixture.projection = {
+      ...(fixture.projection as object),
+      runtimeRequests: requests.map((id, index) => approvalRequest(id, 10 + index)),
+    };
+    useRightPanelStore.getState().openFile(THREAD_REF, path);
+  };
+
+  it("keeps background agents' approvals in the card and sends the text as a message", async () => {
+    const { screen, respondToApproval } = await mountWithApprovals([DOCS, TESTS]);
+    await using _screen = screen;
+    await vi.waitFor(() => expect(card()).toContain("echo docs-agent-approval"));
+    expect(card()).toContain('Asked by background agent "Update the docs"');
+    expect(card()).toContain("Messages you send leave this open");
+    expect(card()).toContain("1/2");
+    expect(rows()).toEqual([]);
+    expect(document.body.innerHTML).not.toContain(REDIRECT_PLACEHOLDER);
+
+    await sendTakesText(await sendButtonWithDraft());
+
+    expect(respondToApproval).not.toHaveBeenCalled();
+    expect(card()).toContain("echo docs-agent-approval");
+  });
+
+  it("declines only the request the turn waits for, whichever came first", async () => {
+    const { screen, respondToApproval } = await mountWithApprovals([DOCS, PROVIDER]);
+    await using _screen = screen;
+    await vi.waitFor(() =>
+      expect(document.body.innerHTML).toContain(
+        "Send a message to decline the request the agent is waiting on",
+      ),
+    );
+    expect(card()).toContain("echo docs-agent-approval");
+    expect(rows()).toEqual([expect.stringContaining("echo provider-approval")]);
+
+    await sendTakesText(await sendButtonWithDraft());
+
+    expect(respondToApproval.mock.calls).toEqual([[PROVIDER, "decline"]]);
+  });
+
+  it("pages through the card, and puts an app tool's approval first", async () => {
+    const { screen } = await mountWithApprovals([DOCS, TESTS]);
+    await using _screen = screen;
+    await vi.waitFor(() => expect(card()).toContain("echo docs-agent-approval"));
+
+    showNextRequest();
+    await vi.waitFor(() => expect(card()).toContain("echo tests-agent-approval"));
+    expect(card()).toContain("2/2");
+    showNextRequest();
+    await vi.waitFor(() => expect(card()).toContain("echo docs-agent-approval"));
+
+    showNextRequest();
+    serverStores([DOCS, TESTS, APP_TOOL], "src/app.ts");
+    await vi.waitFor(() => expect(card()).toContain("Approve rw_simulate"));
+    expect(card()).toContain("1/3");
+    expect((await sendButtonWithDraft()).disabled).toBe(true);
+
+    // Answered on another client.
+    serverStores([TESTS], "src/answered.ts");
+    await vi.waitFor(() => expect(card()).toContain("echo tests-agent-approval"));
+    expect(card()).not.toContain("1/");
+    serverStores([], "src/none.ts");
+    await vi.waitFor(() => expect(card()).toBe(""));
+  });
+
+  it("gives the card's place to a typed question and asks on the row meanwhile", async () => {
+    const { screen } = await mountWithApprovals([DOCS]);
+    await using _screen = screen;
+    await vi.waitFor(() => expect(card()).toContain("echo docs-agent-approval"));
+
+    fixture.userInputs = [
+      {
+        requestId: RuntimeRequestId.make("typed-question"),
+        createdAt: "2026-10-01T12:00:20.000Z",
+        responseCapability: "live",
+        dismissible: false,
+        questions: [
+          { id: "q", header: "Target", question: "Which branch?", options: [], multiSelect: false },
+        ],
+      },
+    ];
+    useRightPanelStore.getState().openFile(THREAD_REF, "src/question.ts");
+
+    await vi.waitFor(() => expect(card()).toContain("Which branch?"));
+    expect(card()).not.toContain("echo docs-agent-approval");
+    expect(rows()).toEqual([
+      expect.stringMatching(
+        /echo docs-agent-approval.*Asked by background agent "Update the docs"/,
+      ),
+    ]);
   });
 });
 

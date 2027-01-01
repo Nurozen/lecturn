@@ -93,7 +93,11 @@ the original warning. Claude can use a safe rewrite when the warning supplies on
 continues without the removal and tells you what it skipped.
 While a Claude approval is pending, type a text reply to decline that request and give feedback
 directly to the agent that asked, including a subagent. Other pending requests stay unanswered.
-Once the turn that asked has ended, a reply declines the open requests and goes to Claude instead.
+Once the turn that asked has failed, a reply declines the open requests and goes to Claude instead.
+
+When a background agent asks, or an agent's request outlives the turn that started it, the request
+stays pinned above the message box. Messages you send leave it open. It closes when you answer it,
+when the agent ends, when you press **Stop**, or after four hours without activity.
 
 Antigravity can still send native approval requests in **Full access**. It only offers remembered
 approvals for actions that support them.

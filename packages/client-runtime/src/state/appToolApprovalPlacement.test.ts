@@ -213,6 +213,7 @@ describe("withoutApprovalCardRows", () => {
   const asked = (asking: OrchestrationV2RuntimeRequest) => ({
     requestId: asking.id,
     ...(asking.connectedAppTool === undefined ? {} : { connectedAppTool: asking.connectedAppTool }),
+    background: asking.background,
   });
   const beside = (
     placed: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
@@ -248,6 +249,17 @@ describe("withoutApprovalCardRows", () => {
     expect(ids(beside(shown, [providerRequest], { hideProviderApprovals: true }))).toEqual([
       "call",
     ]);
+  });
+
+  it("leaves a pinned approval's row out until it is answered", () => {
+    const { connectedAppTool: _, ...providerRequest } = request("pinned");
+    const shown = rows([call("call", 1), approval("other", 2), approval("pinned", 3)]);
+    const other = { ...providerRequest, id: request("other").id };
+    expect(ids(beside(shown, [other, { ...providerRequest, background: {} }]))).toEqual([
+      "call",
+      "other",
+    ]);
+    expect(beside(shown, [other])).toBe(shown);
   });
 
   it("hands back the same rows when the card asks nothing they show", () => {

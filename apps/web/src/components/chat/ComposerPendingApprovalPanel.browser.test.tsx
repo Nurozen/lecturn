@@ -2,7 +2,7 @@ import "../../index.css";
 
 import { AppId, RuntimeRequestId } from "@lecturn/contracts";
 import { ShieldIcon } from "lucide-react";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { render as renderUi, type Screen } from "../../../test/render";
 
 import type { PendingApproval } from "../../session-logic";
@@ -146,5 +146,44 @@ describe("ComposerPendingApprovalPanel for a connected app's tool", () => {
     expect(
       container.querySelector('[data-app-tool-approval="true"]')?.getAttribute("aria-label"),
     ).toBe("Approve Flash window");
+  });
+});
+
+describe("ComposerPendingApprovalActions", () => {
+  it("ignores a click in the first half second of each request it shows", async () => {
+    await using _ = await setup();
+    let now = 10_000;
+    using _clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const answers: string[] = [];
+    const show = (requestId: string) =>
+      testScreen.rerender(
+        <ComposerPendingApprovalActions
+          requestId={RuntimeRequestId.make(requestId)}
+          canRespond
+          isResponding={false}
+          onRespondToApproval={async (id, decision) => answers.push(`${id} ${decision}`)}
+        />,
+      );
+    const approve = () =>
+      [...container.querySelectorAll("button")]
+        .find((button) => button.textContent === "Approve")!
+        .click();
+
+    await show("first");
+    now += 499;
+    approve();
+    expect(answers).toEqual([]);
+    now += 1;
+    approve();
+    expect(answers).toEqual(["first accept"]);
+
+    await show("second");
+    approve();
+    now += 499;
+    approve();
+    expect(answers).toEqual(["first accept"]);
+    now += 1;
+    approve();
+    expect(answers).toEqual(["first accept", "second accept"]);
   });
 });

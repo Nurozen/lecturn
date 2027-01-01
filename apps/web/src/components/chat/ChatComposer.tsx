@@ -63,6 +63,7 @@ import {
 } from "@lecturn/contracts";
 import type { EnvironmentConnectionPresentation } from "@lecturn/client-runtime/connection";
 import { settlePromise, squashAtomCommandFailure } from "@lecturn/client-runtime/state/runtime";
+import { DECLINES_WAITING_REQUEST_HINT } from "@lecturn/client-runtime/state/thread-requests";
 import * as Schema from "effect/Schema";
 import { formatComposerModelMention } from "@lecturn/client-runtime/composer-model-mentions";
 import { isPasteAsTextShortcut } from "@lecturn/client-runtime/text-paste";
@@ -259,6 +260,7 @@ import {
   appApprovalTestId,
   approvalReplacesComposer,
   approvalSendBlockReason,
+  composerCardApprovals,
 } from "./composerApprovalState";
 import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
 import { resolveComposerMenuActiveItemId } from "./composerMenuHighlight";
@@ -728,17 +730,32 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const shownPendingApprovals = pendingApprovals.filter(
     (approval) => !heldRequestIds.has(approval.requestId),
   );
-  // Lecturn: provider approvals ask on their timeline row; an app tool approval keeps its card
-  // above a live composer, and the embed's narrow pane asks every approval in that card.
-  const composerCardApprovals = composerEmbedded
-    ? shownPendingApprovals
-    : shownPendingApprovals.filter((approval) => approval.connectedAppTool !== undefined);
-  const composerCardApproval = composerEmbedded
-    ? activePendingApproval
-    : (composerCardApprovals[0] ?? null);
-  const composerCardApprovalCount = composerEmbedded
-    ? pendingApprovals.length
-    : composerCardApprovals.length;
+  // A send answers these; the pinned approvals of background agents stay open.
+  const answeredBySend = shownPendingApprovals.filter(
+    (approval) => approval.background === undefined,
+  );
+  const cardApprovals = composerCardApprovals({
+    activeApproval: activePendingApproval,
+    shownApprovals: shownPendingApprovals,
+    embedded: composerEmbedded,
+    answeringQuestion: incomingPendingUserInputs.length > 0,
+  });
+  const firstCardApproval = cardApprovals[0] ?? null;
+  // Paging lasts until another approval comes first, such as one that holds the turn.
+  const [pagedApproval, setPagedApproval] = useState<{
+    readonly first: RuntimeRequestId;
+    readonly shown: RuntimeRequestId;
+  } | null>(null);
+  const cardApprovalIndex =
+    pagedApproval === null || pagedApproval.first !== firstCardApproval?.requestId
+      ? 0
+      : Math.max(
+          0,
+          cardApprovals.findIndex((approval) => approval.requestId === pagedApproval.shown),
+        );
+  const composerCardApproval = cardApprovals[cardApprovalIndex] ?? null;
+  const nextCardApproval = cardApprovals[(cardApprovalIndex + 1) % cardApprovals.length];
+  const pinnedCardApproval = composerCardApproval?.background !== undefined;
   const holdingUserInput = incomingPendingUserInputs[0]
     ? heldRequestIds.has(incomingPendingUserInputs[0].requestId)
     : false;
@@ -967,8 +984,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           ? gt("Attach the interrupted file again or remove it")
           : gt("Attach the interrupted files again or remove them")
         : // A plain send waits for its uploads. Answers and approval redirects need them first.
-          questionAttachmentTarget ||
-            pendingApprovals.some((approval) => !heldRequestIds.has(approval.requestId))
+          questionAttachmentTarget || answeredBySend.length > 0
           ? attachmentUploadBlockReason(
               {
                 imageIds: [...composerImages, ...composerFiles].map((attachment) => attachment.id),
@@ -1128,11 +1144,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     selectedModel,
     m,
   );
-  const approvalBlockReason = approvalSendBlockReason(
-    composerCardApproval,
-    shownPendingApprovals,
-    m,
-  );
+  const approvalBlockReason = approvalSendBlockReason(firstCardApproval, shownPendingApprovals, m);
   const sendDisabledReason =
     externalSendDisabledReason ??
     approvalBlockReason ??
@@ -1373,11 +1385,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const isComposerApprovalState = approvalReplacesComposer(activePendingApproval);
   // A send declines the approvals shown here to redirect the agent, so it steers the waiting
   // turn instead of queueing behind it. Approvals the typing guard holds stay unseen and pending.
-  const followUpBehavior = pendingApprovals.some(
-    (approval) => !heldRequestIds.has(approval.requestId),
-  )
-    ? "steer"
-    : settings.followUpBehavior;
+  const followUpBehavior = answeredBySend.length > 0 ? "steer" : settings.followUpBehavior;
   const composerSuggestionsVisible = composerMenuOpen;
   const composerSuggestionListVisible = composerSuggestionsVisible && composerMenuItems.length > 0;
   const activePendingUserInput = pendingUserInputs[0] ?? null;
@@ -2780,7 +2788,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     expandMobileComposer: expandMobileComposerStable,
   });
   const hasBlockingComposerTopDrawer =
-    composerCardApproval !== null || pendingUserInputs.length > 0;
+    (composerCardApproval !== null && !pinnedCardApproval) || pendingUserInputs.length > 0;
   const composerControlsCollapsed = isComposerCollapsedMobile;
   // The collapsed mobile web composer keeps a second controls row inside the card.
   const showInlineRestingControls = isComposerCollapsedMobile;
@@ -3683,9 +3691,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       },
       getSendContext: () => ({
         answeringPendingUserInput: activePendingProgress !== null,
-        shownPendingApprovalIds: pendingApprovals
-          .map((approval) => approval.requestId)
-          .filter((requestId) => !heldRequestIds.has(requestId)),
+        shownPendingApprovalIds: answeredBySend.map((approval) => approval.requestId),
         prompt: promptRef.current,
         images: composerImagesRef.current,
         files: composerFilesRef.current,
@@ -3741,8 +3747,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       isEditingQueuedMessage,
       composerCursor,
       activePendingProgress,
-      pendingApprovals,
-      heldRequestIds,
+      answeredBySend,
       composerTerminalContexts,
       insertComposerDraftTerminalContext,
       setComposerDraftReplyTo,
@@ -3964,7 +3969,19 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     <ComposerBanner.Content>
                       <ComposerPendingApprovalPanel
                         approval={composerCardApproval}
-                        pendingCount={composerCardApprovalCount}
+                        pendingCount={cardApprovals.length}
+                        position={cardApprovalIndex + 1}
+                        onNext={
+                          // Without a pinned one among them, they are answered in order.
+                          nextCardApproval !== undefined &&
+                          cardApprovals.some((approval) => approval.background !== undefined)
+                            ? () =>
+                                setPagedApproval({
+                                  first: cardApprovals[0]!.requestId,
+                                  shown: nextCardApproval.requestId,
+                                })
+                            : undefined
+                        }
                       />
                     </ComposerBanner.Content>
                     <ComposerBanner.Actions>
@@ -3974,7 +3991,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                         isResponding={respondingRequestIds.includes(composerCardApproval.requestId)}
                         options={composerCardApproval.options}
                         moreTestId={appApprovalTestId(composerCardApproval, "more")}
-                        onStopTurn={canInterrupt ? handleInterruptPrimaryActionStable : undefined}
+                        onStopTurn={
+                          canInterrupt && !pinnedCardApproval
+                            ? handleInterruptPrimaryActionStable
+                            : undefined
+                        }
                         canRespond={composerCardApproval.responseCapability === "live"}
                         onRespondToApproval={onRespondToApproval}
                       />
@@ -4237,9 +4258,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     placeholder={
                       isComposerApprovalState
                         ? (approvalBlockReason ??
-                          (activePendingApproval?.supportsFeedback
-                            ? gt("Send feedback to decline this request")
-                            : gt("Send a message to decline and redirect the agent")))
+                          (pinnedCardApproval
+                            ? m(DECLINES_WAITING_REQUEST_HINT)
+                            : activePendingApproval?.supportsFeedback
+                              ? gt("Send feedback to decline this request")
+                              : gt("Send a message to decline and redirect the agent")))
                         : activePendingProgress
                           ? isChoiceOnlyPendingQuestion
                             ? gt("Choose an option above")

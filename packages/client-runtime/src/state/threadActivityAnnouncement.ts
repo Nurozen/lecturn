@@ -19,6 +19,8 @@ export interface ThreadActivitySnapshot {
   readonly status: ThreadActivityStatus;
   /** The pending approval or question, when there is one. */
   readonly requestId: string | null;
+  /** Pinned approvals, which no turn waits for; the status goes on without them. */
+  readonly pinnedRequestIds?: ReadonlyArray<string> | undefined;
   readonly runId: RunId | null;
   readonly runStatus: OrchestrationV2RunStatus | null;
 }
@@ -97,16 +99,41 @@ export function announcedRun(
   return run === null ? null : { runId: run.id, status: run.status };
 }
 
+interface ThreadAnnouncement {
+  readonly memory: ThreadAnnouncementMemory;
+  readonly announcement: string | null;
+}
+
 /**
- * Decides what a screen reader hears when the open thread's turn changes state.
- * The first snapshot of a thread is a silent baseline, so opening or switching
- * threads never replays what already happened.
+ * Decides what a screen reader hears when the open thread's turn changes state or an approval is
+ * pinned. The first snapshot of a thread is a silent baseline, so opening or switching threads
+ * never replays what already happened.
  */
 export function nextThreadAnnouncement(
   previous: ThreadAnnouncementMemory | null,
   next: ThreadActivitySnapshot,
   resolve: MFunctionType = mFallback,
-): { readonly memory: ThreadAnnouncementMemory; readonly announcement: string | null } {
+): ThreadAnnouncement {
+  const turn = nextTurnAnnouncement(previous, next, resolve);
+  if (previous === null) return turn;
+  const { pinnedRequestIds: known = [], requestId } = previous.snapshot;
+  // One that is pinned as its turn ends was announced while the turn waited for it.
+  const asked = next.pinnedRequestIds?.some((id) => id !== requestId && !known.includes(id));
+  if (!asked) return turn;
+  const text = resolve(THREAD_STATUS_TEXT.approval);
+  const { announcement } = turn;
+  return {
+    ...turn,
+    announcement:
+      announcement === null || announcement === text ? text : `${announcement}. ${text}`,
+  };
+}
+
+function nextTurnAnnouncement(
+  previous: ThreadAnnouncementMemory | null,
+  next: ThreadActivitySnapshot,
+  resolve: MFunctionType,
+): ThreadAnnouncement {
   const idle = next.status === "idle";
   // A run still starting up while the thread looks idle (a queued message,
   // a resume) is the next turn's, not a leftover from the last one.

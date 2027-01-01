@@ -3,7 +3,7 @@ import { withoutApprovalCardRows } from "@lecturn/client-runtime/state/app-tool-
 import { useEmbedPresentation } from "../../embed/EmbedPresentationContext";
 import type { PendingApproval, TimelineEntry } from "../../session-logic";
 
-type ShownApproval = Pick<PendingApproval, "requestId" | "connectedAppTool">;
+type ShownApproval = Pick<PendingApproval, "requestId" | "connectedAppTool" | "background">;
 
 const turnItemOf = (entry: TimelineEntry) =>
   entry.kind === "work" ? entry.entry.structuredPayload : undefined;
