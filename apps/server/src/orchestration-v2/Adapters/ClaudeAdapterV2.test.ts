@@ -10190,6 +10190,55 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           }).pipe(Effect.scoped, Effect.provide(restartLayer)),
       );
 
+      /** Ends the turn while the card of a question asked in it is still being built. */
+      const askWhileTurnEnds = Effect.fnUntraced(function* (command: string, by?: typeof byClaude) {
+        const ids = yield* IdAllocator.IdAllocatorV2;
+        const reached = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const opened = yield* openHarness().pipe(
+          Effect.provideService(IdAllocator.IdAllocatorV2, {
+            ...ids,
+            allocate: {
+              ...ids.allocate,
+              runtimeRequest: (input) =>
+                Deferred.succeed(reached, undefined).pipe(
+                  Effect.andThen(Deferred.await(release)),
+                  Effect.andThen(ids.allocate.runtimeRequest(input)),
+                ),
+            },
+          }),
+        );
+        const turn = yield* opened.startTurn();
+        yield* opened.harness.offerAndWait(agentStarted());
+        const answer = yield* opened.ask(command, by);
+        yield* Deferred.await(reached);
+        yield* turn.finish;
+        yield* Deferred.succeed(release, undefined);
+        const request = (yield* opened.takeRequest(answer)).runtimeRequest;
+        yield* opened.harness.until(() => opened.card(request.id) !== undefined);
+        assert.isNull(request.providerTurnId);
+        return { opened, turn, answer, request };
+      });
+
+      it.effect("reaches Claude once when the turn ended while an agent's card was built", () =>
+        Effect.gen(function* () {
+          const { opened, turn, answer } = yield* askWhileTurnEnds("touch agent.txt");
+          const [request] = yield* storeEvents(opened, [turn]);
+          yield* typeMessage(opened, [request!]);
+          assert.equal(yield* refusal(answer), "User declined tool execution.");
+          assert.equal(timesSent(opened), 1);
+        }).pipe(Effect.scoped, Effect.provide(restartLayer)),
+      );
+
+      it.effect("is the reason Claude gets when the turn ended while its own card was built", () =>
+        Effect.gen(function* () {
+          const { opened, answer, request } = yield* askWhileTurnEnds("touch main.txt", byClaude);
+          yield* typeMessage(opened, [request]);
+          assert.include(yield* refusal(answer), TEXT);
+          assert.equal(timesSent(opened), 0);
+        }).pipe(Effect.scoped, Effect.provide(restartLayer)),
+      );
+
       it.effect("is the reason an agent gets while a turn runs", () =>
         Effect.gen(function* () {
           const opened = yield* openHarness();
