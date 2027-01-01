@@ -698,14 +698,16 @@ export const make = Effect.gen(function* () {
       );
     }
     yield* Effect.tryPromise({
-      // A symlink swapped in after the check is not followed. Windows lacks O_NOFOLLOW.
+      // A symlink swapped in after the check is not followed, and a pipe without a reader fails at
+      // once. Windows lacks both flags.
       try: () =>
         NodeFSP.writeFile(realTargetPath, contents, {
           flag:
             NodeFS.constants.O_WRONLY |
             NodeFS.constants.O_CREAT |
             (creates ? NodeFS.constants.O_EXCL : NodeFS.constants.O_TRUNC) |
-            (NodeFS.constants.O_NOFOLLOW ?? 0),
+            (NodeFS.constants.O_NOFOLLOW ?? 0) |
+            (NodeFS.constants.O_NONBLOCK ?? 0),
         }),
       catch: (cause) =>
         creates && (cause as NodeJS.ErrnoException).code === "EEXIST"

@@ -47,6 +47,16 @@ const beforeNextWrite = Effect.fn("beforeNextWrite")(function* (
   });
 });
 
+const makeFifo = (fifoPath: string) =>
+  Effect.promise(
+    () =>
+      new Promise<void>((resolve, reject) =>
+        NodeChildProcess.execFile("mkfifo", [fifoPath], (error) =>
+          error ? reject(error) : resolve(),
+        ),
+      ),
+  );
+
 const injectShortReads = Effect.fn("injectShortReads")(function* (target: string) {
   const native = yield* Effect.promise(() => vi.importActual<typeof NodeFSP>("node:fs/promises"));
   const open = vi.mocked(NodeFSP.open).mockImplementation(async (path, flags, mode) => {
@@ -428,14 +438,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           const cwd = yield* makeTempDir;
           const outsideDir = yield* makeTempDir;
           const fifoPath = path.join(outsideDir, "pipe");
-          yield* Effect.promise(
-            () =>
-              new Promise<void>((resolve, reject) =>
-                NodeChildProcess.execFile("mkfifo", [fifoPath], (error) =>
-                  error ? reject(error) : resolve(),
-                ),
-              ),
-          );
+          yield* makeFifo(fifoPath);
 
           const error = yield* workspaceFileSystem
             .readFile({ cwd, relativePath: fifoPath })
@@ -960,6 +963,33 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           );
           expect(yield* file.onDisk).toBe("first\n");
         }),
+      );
+
+      it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+        "fails on a pipe that nobody reads instead of waiting for a reader",
+        () =>
+          Effect.gen(function* () {
+            const file = yield* setup("old\n");
+            const fifoPath = `${file.absolutePath}.pipe`;
+            yield* makeFifo(fifoPath);
+            const started = yield* Deferred.make<void>();
+            yield* beforeNextWrite(async () => {
+              Deferred.doneUnsafe(started, Effect.void);
+            });
+            const save = yield* Effect.forkChild(
+              Effect.exit(file.save("mine\n", undefined, "docs/note.md.pipe")),
+            );
+            yield* Deferred.await(started);
+            yield* file.save("other\n", undefined, "docs/other.md");
+            // Lets a save that does wait finish, so that this test fails and does not hang.
+            yield* Effect.acquireRelease(
+              Effect.promise(() =>
+                NodeFSP.open(fifoPath, NodeFSP.constants.O_RDONLY | NodeFSP.constants.O_NONBLOCK),
+              ),
+              (reader) => Effect.promise(() => reader.close()),
+            );
+            expect((yield* Fiber.join(save))._tag).toBe("Failure");
+          }),
       );
 
       it.effect(
