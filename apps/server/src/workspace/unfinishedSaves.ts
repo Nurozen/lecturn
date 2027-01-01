@@ -79,7 +79,6 @@ function isHalfSaved(now: Buffer, old: Buffer, next: Buffer): boolean {
 /** What is there when the undo stopped part way too: at each place the old or the new byte. */
 const isHalfUndone = (now: Buffer, old: Buffer, next: Buffer) =>
   now.length >= Math.min(old.length, next.length) &&
-  now.length <= Math.max(old.length, next.length) &&
   now.every((byte, at) => byte === old[at] || byte === next[at]);
 
 /** `readFile` goes on from where the handle stands. */
@@ -132,7 +131,7 @@ async function writeCopy(folder: string, file: FileSnapshot, next: Buffer): Prom
   const { filePath, inode, bytes } = file;
   await NodeFSP.mkdir(folder, { recursive: true, mode: 0o700 });
   await makePrivate(folder);
-  // Keeps the copies out of searches when a workspace lies around this folder.
+  // Keeps the copies out of commits when a repository lies around this folder.
   await NodeFSP.writeFile(NodePath.join(folder, ".gitignore"), "*\n");
   const copyPath = NodePath.join(folder, `${copyKey(filePath)}-${NodeCrypto.randomUUID()}`);
   const sizes = { oldBytes: bytes.length, newBytes: next.length };
@@ -165,6 +164,7 @@ export async function replaceFile(
   file: FileSnapshot,
   next: Buffer,
   refuseChanged: boolean,
+  checkPath: () => Promise<void>,
 ): Promise<Replacement> {
   let copyPath: string;
   try {
@@ -177,6 +177,8 @@ export async function replaceFile(
     // Opened only now, so a change made while the copy was written is seen.
     return await withFile(file.filePath, O_RDWR, async (handle): Promise<Replacement> => {
       const current = await handle.readFile();
+      // The folders above can have changed while the copy was written.
+      await checkPath();
       if (refuseChanged && !current.equals(file.bytes)) return { outcome: "changed", current };
       try {
         await overwrite(handle, next);

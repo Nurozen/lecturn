@@ -750,6 +750,197 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
       }),
     );
 
+    describe("the server's own files", () => {
+      /** A workspace around the state folder, with `folder` standing for its secrets folder. */
+      const makeStateWorkspace = Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const path = yield* Path.Path;
+        const cwd = path.dirname(config.stateDir);
+        yield* writeTextFile(config.secretsDir, "example.bin", "example\n");
+        yield* writeTextFile(config.stateDir, "statev2.sqlite", "example\n");
+        yield* writeTextFile(config.stateDir, "unfinished-saves/example.bin", "example\n");
+        return { config, cwd, secrets: path.relative(cwd, config.secretsDir) };
+      });
+      const expectRefused = (error: unknown) => {
+        expect(error).toBeInstanceOf(WorkspacePaths.WorkspacePathOutsideRootError);
+        expect(error).not.toHaveProperty("currentVersion");
+      };
+
+      it.effect.each([undefined, "0".repeat(64), PROJECT_FILE_ABSENT_VERSION])(
+        "are neither replaced nor created by a save based on version %s",
+        (expectedVersion) =>
+          Effect.gen(function* () {
+            const service = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+            const fs = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const { config, cwd, secrets } = yield* makeStateWorkspace;
+            const state = path.basename(config.stateDir);
+            const links = yield* fs.makeTempDirectoryScoped({ directory: cwd });
+            const linkNames: Array<string> = [];
+            if (symlinksSupported) {
+              yield* fs.symlink(path.join(config.secretsDir, "example.bin"), `${links}/file`);
+              yield* fs.symlink(config.secretsDir, `${links}/folder`);
+              yield* fs.symlink(config.stateDir, `${links}/state`);
+              linkNames.push(
+                "file",
+                "folder/example.bin",
+                "folder/new.bin",
+                "state/secrets/new.bin",
+              );
+            }
+            const ignoresCase = yield* fs.exists(config.secretsDir.toUpperCase());
+            const relativePaths = [
+              `${secrets}/example.bin`,
+              `${secrets}/new.bin`,
+              `${secrets}/new/deep.bin`,
+              `${state}/unfinished-saves/example.bin`,
+              `${state}/unfinished-saves/new/deep.bin`,
+              `${state}/statev2.sqlite`,
+              `${state}/statev2.sqlite-new`,
+              `${state}/statev2.SQLITE-new`,
+              ...linkNames.map((name) => `${path.basename(links)}/${name}`),
+              ...(ignoresCase ? [`${state}/SECRETS/example.bin`, `${state}/SECRETS/new.bin`] : []),
+            ];
+            const before = (yield* fs.readDirectory(cwd, { recursive: true })).toSorted();
+            for (const relativePath of relativePaths) {
+              expectRefused(
+                yield* service
+                  .writeFile({ cwd, relativePath, contents: "changed", expectedVersion })
+                  .pipe(Effect.flip),
+              );
+            }
+            expect((yield* fs.readDirectory(cwd, { recursive: true })).toSorted()).toEqual(before);
+            for (const file of [
+              `${config.secretsDir}/example.bin`,
+              `${config.stateDir}/statev2.sqlite`,
+              `${config.stateDir}/unfinished-saves/example.bin`,
+            ]) {
+              expect(yield* fs.readFileString(file)).toBe("example\n");
+            }
+          }),
+      );
+
+      it.effect.each([
+        ["before the save", 0],
+        ...(symlinksSupported
+          ? ([
+              ["when the file is read", 1],
+              ["when the copy is written", 2],
+              ["when the file is opened for the write", 3],
+            ] as const)
+          : []),
+      ] as const)("are never copied, and stay as they are: a link made %s", ([, moment]) =>
+        Effect.gen(function* () {
+          const service = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+          const fs = yield* FileSystem.FileSystem;
+          const { config, cwd: around, secrets } = yield* makeStateWorkspace;
+          const copiesFolder = `${config.stateDir}/unfinished-saves`;
+          const native = yield* Effect.promise(() =>
+            vi.importActual<typeof NodeFSP>("node:fs/promises"),
+          );
+          const copies = fs
+            .readDirectory(copiesFolder)
+            .pipe(Effect.map((names) => names.filter((name) => name !== ".gitignore").toSorted()));
+          for (const isChecked of [false, true]) {
+            const own = yield* makeTempDir;
+            const relativePath = "folder/example.bin";
+            yield* writeTextFile(own, relativePath, "mine\n");
+            const { version } = yield* service.readFile({ cwd: own, relativePath });
+            const expectedVersion = isChecked ? version : undefined;
+            const before = yield* copies;
+            const copied: Array<string> = [];
+            let opens = 0;
+            const open = vi.mocked(NodeFSP.open).mockImplementation(async (path, flags, mode) => {
+              opens += 1;
+              if (opens === moment) {
+                await native.rename(`${own}/folder`, `${own}/moved`);
+                await native.symlink(config.secretsDir, `${own}/folder`);
+              }
+              const handle = await native.open(path, flags, mode);
+              if (!String(path).startsWith(copiesFolder)) return handle;
+              const write = handle.write.bind(handle) as (...args: Array<unknown>) => unknown;
+              return Object.defineProperty(handle, "write", {
+                value: (bytes: Buffer, ...rest: Array<unknown>) => {
+                  copied.push(bytes.toString());
+                  return write(bytes, ...rest);
+                },
+              });
+            });
+            yield* Effect.addFinalizer(() =>
+              Effect.sync(() => open.mockImplementation(native.open)),
+            );
+            const input =
+              moment === 0
+                ? { cwd: around, relativePath: `${secrets}/example.bin` }
+                : { cwd: own, relativePath };
+            expectRefused(
+              yield* service
+                .writeFile({ ...input, contents: "changed", expectedVersion })
+                .pipe(Effect.flip),
+            );
+            open.mockImplementation(native.open);
+
+            expect(opens).toBeGreaterThanOrEqual(moment);
+            expect(copied.join("")).not.toContain("example\n");
+            expect(yield* copies).toEqual(before);
+            expect(yield* fs.readFileString(`${config.secretsDir}/example.bin`)).toBe("example\n");
+            if (moment > 0) {
+              expect(yield* fs.readFileString(`${own}/moved/example.bin`)).toBe("mine\n");
+            }
+          }
+        }),
+      );
+
+      it.effect.skipIf(!symlinksSupported)(
+        "stay as they are when a folder becomes a link during the save",
+        () =>
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const { config } = yield* makeStateWorkspace;
+            const cwd = yield* makeTempDir;
+            const swap = fs
+              .remove(`${cwd}/folder`, { recursive: true })
+              .pipe(Effect.andThen(fs.symlink(config.secretsDir, `${cwd}/folder`)));
+            const native = yield* Effect.promise(() =>
+              vi.importActual<typeof NodeFSP>("node:fs/promises"),
+            );
+            const service = yield* WorkspaceFileSystem.make.pipe(
+              Effect.provideService(FileSystem.FileSystem, {
+                ...fs,
+                makeDirectory: (...args) => fs.makeDirectory(...args).pipe(Effect.andThen(swap)),
+              }),
+              Effect.provide(layerKnownWorkspacesTest),
+            );
+            const save = (name: string, expectedVersion?: string) =>
+              service
+                .writeFile({
+                  cwd,
+                  relativePath: `folder/${name}`,
+                  contents: "changed",
+                  expectedVersion,
+                })
+                .pipe(Effect.flip);
+
+            for (const name of ["example.bin", "new.bin"]) {
+              expectRefused(yield* save(name));
+              yield* fs.remove(`${cwd}/folder`);
+              yield* fs.makeDirectory(`${cwd}/folder`);
+
+              vi.mocked(NodeFSP.open).mockImplementationOnce(async (...open) => {
+                await native.rmdir(`${cwd}/folder`);
+                await native.symlink(config.secretsDir, `${cwd}/folder`);
+                return native.open(...open);
+              });
+              expectRefused(yield* save(name, "0".repeat(64)));
+              yield* fs.remove(`${cwd}/folder`);
+            }
+
+            expect(yield* fs.readDirectory(config.secretsDir)).toEqual(["example.bin"]);
+            expect(yield* fs.readFileString(`${config.secretsDir}/example.bin`)).toBe("example\n");
+          }),
+      );
+    });
+
     it.effect("rejects writes by absolute path", () =>
       Effect.gen(function* () {
         const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
@@ -1387,6 +1578,26 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         }),
       );
 
+      it.effect("leaves a file alone that is among the server's own files today", () =>
+        Effect.gen(function* () {
+          const file = yield* setup();
+          const path = yield* Path.Path;
+          const config = yield* ServerConfig.ServerConfig;
+          yield* file.kill();
+          const [copy] = yield* file.copies;
+          const settled = yield* watchSettling(file.copiesFolder);
+          yield* startServer.pipe(
+            Effect.provideService(ServerConfig.ServerConfig, {
+              ...config,
+              secretsDir: path.dirname(file.target),
+            }),
+          );
+          yield* settled;
+          expect(yield* file.onDisk).toBe(HALF);
+          expect(yield* file.copies).toEqual([copy]);
+        }),
+      );
+
       it.effect("puts back a text of more than 64 MB", () =>
         Effect.gen(function* () {
           const old = Buffer.alloc(65 * 1024 * 1024, "old text\n").toString();
@@ -1905,14 +2116,12 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
             }),
           ];
           const names = listings.flatMap((listing) => listing.entries.map((entry) => entry.path));
-          expect(names.filter((name) => /unfinished-saves\/[0-9a-f]/.test(name))).toEqual([]);
+          expect(names.filter((name) => name.includes("unfinished-saves"))).toEqual([]);
           for (const input of [
             { cwd, directoryPath: "unfinished-saves" },
             { cwd: file.copiesFolder, directoryPath: "" },
           ]) {
-            expect(yield* entries.list(input).pipe(Effect.flip)).toMatchObject({
-              _tag: "WorkspaceEntriesReadDirectoryError",
-            });
+            expect((yield* entries.list(input)).entries).toEqual([]);
           }
           if (symlinksSupported) {
             yield* fileSystem.symlink(file.copiesFolder, path.join(file.cwd, "link"));

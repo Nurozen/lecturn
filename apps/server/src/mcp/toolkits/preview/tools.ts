@@ -23,6 +23,7 @@ import {
 } from "@lecturn/contracts";
 import * as Schema from "effect/Schema";
 import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -175,7 +176,7 @@ const PreviewActTool = browserTool(
       PreviewActionResult,
     ]),
     failure: PreviewToolFailure,
-    dependencies,
+    dependencies: [...dependencies, Path.Path, ServerConfig.ServerConfig],
   }).annotate(Tool.Title, "Act in preview page"),
 );
 

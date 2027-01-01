@@ -186,11 +186,10 @@ export const make = Effect.gen(function* () {
   const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
   const isServerInternalPath = yield* makeIsServerInternalPath;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
   const writeLocks = yield* KeyedLock.make<string>();
-  const copiesFolder = path.join(
-    (yield* ServerConfig.ServerConfig).stateDir,
-    UNFINISHED_SAVES_FOLDER,
-  );
+  const { stateDir } = yield* ServerConfig.ServerConfig;
+  const copiesFolder = path.join(stateDir, UNFINISHED_SAVES_FOLDER);
   const copies = yield* Effect.promise(() => UnfinishedSaves.listCopies(copiesFolder));
   /** Files that a stopped save may have left half written, by `copyKey`. */
   const unsettled = new Map<string, Deferred.Deferred<void>>();
@@ -202,6 +201,9 @@ export const make = Effect.gen(function* () {
     function* (copyPath: string, key: string) {
       const copy = yield* tryStoppedSave(() => UnfinishedSaves.readCopy(copyPath));
       if (!copy) return yield* tryStoppedSave(() => NodeFSP.rm(copyPath, { force: true }));
+      if (yield* isServerInternalPath(copy.filePath)) {
+        return yield* new StoppedSaveError({ cause: new Error("The file is the server's own.") });
+      }
       const settle = (write: boolean) =>
         tryStoppedSave(() => UnfinishedSaves.settleCopy(copy, write));
       // Looks without the lock first, as a folder that hangs must not hold up a save.
@@ -683,6 +685,14 @@ export const make = Effect.gen(function* () {
     target: Effect.Success<ReturnType<typeof resolveWriteTarget>>,
   ) {
     const realTargetPath = target.realTargetPath;
+    const refuseServerFile = Effect.gen(function* () {
+      if (!(yield* isServerInternalPath(realTargetPath))) return;
+      return yield* new WorkspacePaths.WorkspacePathOutsideRootError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+      });
+    });
+    yield* refuseServerFile;
     const failed = (cause: unknown, serverDiskUnwritable?: boolean) =>
       new WorkspaceFileSystemOperationError({
         workspaceRoot: input.cwd,
@@ -722,6 +732,7 @@ export const make = Effect.gen(function* () {
         currentVersion === undefined ||
         (currentVersion !== input.expectedVersion && currentVersion !== version)
       ) {
+        yield* refuseServerFile;
         return yield* changed(currentVersion);
       }
     }
@@ -740,6 +751,8 @@ export const make = Effect.gen(function* () {
         ),
       );
     }
+    // Checked again, as the folders above may have changed since.
+    yield* refuseServerFile;
     // From here on this save decides what the file has, also against a late put-back.
     unsettled.delete(UnfinishedSaves.copyKey(realTargetPath));
     // Node finishes a write that nobody waits for anymore, so the lock is held until then.
@@ -747,22 +760,23 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         if (existing) {
           const result = yield* Effect.promise(() =>
-            UnfinishedSaves.replaceFile(copiesFolder, existing, contents, isChecked),
+            UnfinishedSaves.replaceFile(copiesFolder, existing, contents, isChecked, () =>
+              runPromise(refuseServerFile),
+            ),
           );
+          if (result.outcome === "failed" && result.keptCopy) {
+            yield* Effect.logWarning("A save failed, and so did putting the old text back.", {
+              file: realTargetPath,
+              copyWithBothTexts: result.keptCopy,
+            });
+          }
+          if (result.outcome !== "replaced") yield* refuseServerFile;
           if (result.outcome === "changed") return yield* changed(versionOf(result.current));
           if (result.outcome === "not-copied") {
             const { code } = result.cause as NodeJS.ErrnoException;
             return yield* failed(result.cause, SERVER_DISK_CODES.includes(code) || undefined);
           }
-          if (result.outcome === "failed") {
-            if (result.keptCopy) {
-              yield* Effect.logWarning("A save failed, and so did putting the old text back.", {
-                file: realTargetPath,
-                copyWithBothTexts: result.keptCopy,
-              });
-            }
-            return yield* failed(result.cause);
-          }
+          if (result.outcome === "failed") return yield* failed(result.cause);
         } else if (isAbsent) {
           yield* Effect.tryPromise({
             try: () => UnfinishedSaves.createFile(realTargetPath, contents),

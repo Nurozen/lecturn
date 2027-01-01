@@ -20,10 +20,14 @@ import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
+import * as ServerConfig from "../config.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspaceSearchIndex from "./WorkspaceSearchIndex.ts";
 
-const testLayer = VcsProcess.layer.pipe(Layer.provideMerge(NodeServices.layer));
+const testLayer = Layer.mergeAll(
+  VcsProcess.layer,
+  ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-search-index-test-" }),
+).pipe(Layer.provideMerge(NodeServices.layer));
 
 afterEach(() => {
   vi.restoreAllMocks();

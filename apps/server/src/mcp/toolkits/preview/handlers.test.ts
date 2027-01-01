@@ -27,6 +27,19 @@ import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
 import { claimPreviewRecording, layerStandard } from "./handlers.ts";
 import { PreviewStandardToolkit } from "./tools.ts";
 
+const previewScope: McpInvocationContext.McpInvocationScope = {
+  environmentId: EnvironmentId.make("environment-1"),
+  requestNamespace: "provider-session-1",
+  thread: {
+    threadId: ThreadId.make("thread-1"),
+    providerSessionId: "provider-session-1",
+    providerInstanceId: ProviderInstanceId.make("codex"),
+  },
+  client: undefined,
+  capabilities: new Set(["preview"] as const),
+  issuedAt: 1,
+};
+
 it.effect("preview_open navigates the opened tab to a dev server in one tool call", () =>
   Effect.gen(function* () {
     const scope = yield* McpInvocationContext.McpInvocationContext;
@@ -82,22 +95,50 @@ it.effect("preview_open navigates the opened tab to a dev server in one tool cal
     expect(requests[1]?.tabId).toBe(tabId);
     expect(requests[1]?.tabIdExplicit).toBe(true);
   }).pipe(
-    Effect.provideService(McpInvocationContext.McpInvocationContext, {
-      environmentId: EnvironmentId.make("environment-1"),
-      requestNamespace: "provider-session-1",
-      thread: {
-        threadId: ThreadId.make("thread-1"),
-        providerSessionId: "provider-session-1",
-        providerInstanceId: ProviderInstanceId.make("codex"),
-      },
-      client: undefined,
-      capabilities: new Set(["preview"] as const),
-      issuedAt: 1,
-    }),
+    Effect.provideService(McpInvocationContext.McpInvocationContext, previewScope),
     Effect.provide(
       Layer.mergeAll(PreviewAutomationBroker.layer, liveThreadsLayer).pipe(
         Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       ),
+    ),
+  ),
+);
+
+it.effect("preview_act uploads neither the server's own files nor a folder that holds them", () =>
+  Effect.gen(function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const secret = path.join(config.secretsDir, "example.bin");
+    const other = path.join(config.baseDir, "report", "report.txt");
+    const copy = path.join(config.stateDir, "unfinished-saves", "example.bin");
+    for (const file of [secret, copy, other]) {
+      yield* fileSystem.makeDirectory(path.dirname(file), { recursive: true });
+      yield* fileSystem.writeFileString(file, "example");
+    }
+    const toolkit = yield* PreviewStandardToolkit.pipe(
+      Effect.provide(McpToolAccess.HandlersLayer.layer(layerStandard)),
+    );
+    const upload = (...paths: ReadonlyArray<string>) =>
+      toolkit
+        .handle("preview_act", { action: "upload", paths })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.flip);
+    const refused = [secret, copy, config.secretsDir, path.dirname(copy), config.baseDir];
+    for (const paths of [...refused.map((file) => [file]), [other, secret]]) {
+      expect(yield* upload(...paths)).toMatchObject({ code: "invalid_request" });
+    }
+    // No browser is connected here, which an upload that may go on finds out.
+    for (const paths of [[other], [path.dirname(other)]]) {
+      expect(yield* upload(...paths)).not.toMatchObject({ code: "invalid_request" });
+    }
+  }).pipe(
+    Effect.provideService(McpInvocationContext.McpInvocationContext, previewScope),
+    Effect.provide(
+      Layer.mergeAll(
+        PreviewAutomationBroker.layer,
+        liveThreadsLayer,
+        ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-preview-upload-" }),
+      ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
     ),
   ),
 );
