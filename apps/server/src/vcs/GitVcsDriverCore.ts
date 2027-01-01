@@ -64,6 +64,7 @@ import {
   parseRemoteRefWithRemoteNames,
 } from "../git/remoteRefs.ts";
 import { StaveRootsProvider } from "../stave/StaveRoots.ts";
+import { makeClientFiles } from "../assets/MediaFile.ts";
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
 import * as ServerConfig from "../config.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
@@ -1097,6 +1098,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const commandSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const { worktreesDir, worktreeCheckoutCacheDir } = yield* ServerConfig.ServerConfig;
   const isServerInternalPath = yield* makeIsServerInternalPath;
+  const clientFiles = yield* makeClientFiles;
   const digest = yield* Digest.Digest;
   const random = yield* SecureRandom.SecureRandom;
   const hostPlatform = yield* HostProcess.Platform;
@@ -5410,20 +5412,23 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     if (info.type !== "File") {
       return yield* fileError("fs.stat", `Diff path '${input.newPath}' is not a file.`);
     }
-    if (info.size > BigInt(REVIEW_DIFF_FILE_MAX_OUTPUT_BYTES)) {
-      return yield* fileError(
-        "fs.stat",
-        `Diff file '${input.newPath}' exceeds the 1 MB expansion limit.`,
-      );
-    }
-
-    const bytes = yield* fileSystem
-      .readFile(realTarget)
-      .pipe(
-        Effect.mapError((cause) =>
-          fileError("fs.readFile", `Could not read diff file '${input.newPath}'.`, cause),
-        ),
-      );
+    const unreadable = (cause: unknown) =>
+      fileError("fs.readFile", `Could not read diff file '${input.newPath}'.`, cause);
+    const bytes = yield* Effect.scoped(
+      Effect.gen(function* () {
+        const file = yield* clientFiles.open(realTarget).pipe(Effect.mapError(unreadable));
+        if (file === null) {
+          return yield* fileError("fs.realPath", `Diff file '${input.newPath}' is not available.`);
+        }
+        if (file.info.size > BigInt(REVIEW_DIFF_FILE_MAX_OUTPUT_BYTES)) {
+          return yield* fileError(
+            "fs.stat",
+            `Diff file '${input.newPath}' exceeds the 1 MB expansion limit.`,
+          );
+        }
+        return yield* Effect.tryPromise({ try: () => file.handle.readFile(), catch: unreadable });
+      }),
+    );
     if (bytes.includes(0)) {
       return yield* fileError("fs.readFile", `Cannot expand binary file '${input.newPath}'.`);
     }
