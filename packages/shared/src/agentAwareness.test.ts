@@ -9,9 +9,70 @@ import type {
 import { ProviderInstanceId, RuntimeRequestId, SquireId } from "@lecturn/contracts";
 import * as DateTime from "effect/DateTime";
 
-import { projectThreadAwarenessV2 } from "./agentAwareness.ts";
+import { projectThreadAwarenessV2, subagentAwaitsUser } from "./agentAwareness.ts";
 
 const NOW = "2026-05-22T12:00:00.000Z";
+
+describe("subagentAwaitsUser", () => {
+  const awaits = (
+    kind: NonNullable<OrchestrationV2ThreadShell["pendingRuntimeRequest"]>["kind"] | null,
+    overrides: Partial<Parameters<typeof subagentAwaitsUser>[0]> & {
+      readonly userOnly?: boolean;
+    } = {},
+  ) => {
+    const { userOnly, ...thread } = overrides;
+    return subagentAwaitsUser({
+      activityRunStatus: null,
+      creationSource: "mcp",
+      lineage: {
+        rootThreadId: "parent" as ThreadId,
+        parentThreadId: "parent" as ThreadId,
+        relationshipToParent: "subagent",
+      },
+      pendingRuntimeRequest:
+        kind === null
+          ? null
+          : {
+              id: RuntimeRequestId.make("ask"),
+              kind,
+              createdAt: DateTime.makeUnsafe(NOW),
+              ...(userOnly === undefined ? {} : { userOnly }),
+            },
+      ...thread,
+    });
+  };
+
+  it.each([
+    ["running", "running"],
+    ["ended", null],
+  ] as const)("counts an approval of a child whose run is %s", (_, activityRunStatus) => {
+    for (const kind of ["command", "file-change", "permission", "mcp-elicitation"] as const) {
+      expect(awaits(kind, { activityRunStatus })).toBe(true);
+    }
+    expect(awaits(null, { activityRunStatus })).toBe(false);
+    expect(awaits("auth_refresh", { activityRunStatus })).toBe(false);
+    expect(awaits("user_input", { activityRunStatus })).toBe(false);
+  });
+
+  it("keeps an old user-only card of an ended run quiet", () => {
+    expect(awaits("user_input", { userOnly: true, activityRunStatus: "running" })).toBe(true);
+    expect(awaits("user_input", { userOnly: true })).toBe(false);
+  });
+
+  it("does not count a side chat or a provider-native subagent", () => {
+    expect(
+      awaits("command", {
+        lineage: {
+          rootThreadId: "parent" as ThreadId,
+          parentThreadId: "parent" as ThreadId,
+          relationshipToParent: "fork",
+          sideChat: true,
+        },
+      }),
+    ).toBe(false);
+    expect(awaits("command", { creationSource: "provider" })).toBe(false);
+  });
+});
 
 const project = {
   title: "lecturn",

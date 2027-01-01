@@ -111,7 +111,8 @@ export function resolveListedAncestorThreadRef(
 }
 
 /** Provider-native
-    subagents ask on their parent, so they are skipped. */
+    subagents ask on their parent, so they are skipped. An approval counts after the
+    child's run has ended too: a background agent can still ask, and only the user can answer. */
 function subagentRequest(thread: OrchestrationV2ThreadShell): PendingSubagentRequest | null {
   const kind = thread.pendingRuntimeRequest?.kind;
   if (
@@ -119,7 +120,7 @@ function subagentRequest(thread: OrchestrationV2ThreadShell): PendingSubagentReq
     kind === "auth_refresh" ||
     (thread.lineage.relationshipToParent !== "subagent" && thread.delegatedFrom === undefined) ||
     isProviderNativeSubagentThread(thread) ||
-    !isChildRunLive(thread)
+    (kind === "user_input" && !isChildRunLive(thread))
   ) {
     return null;
   }

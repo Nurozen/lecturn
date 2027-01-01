@@ -410,15 +410,18 @@ function sessionScopedArtifactThreadId(
         ? (event.providerThread.appThreadId ?? undefined)
         : undefined;
     case "runtime_request.updated":
-      return event.runtimeRequest.providerTurnId === null ? event.threadId : undefined;
+      return event.sessionScoped === true || event.runtimeRequest.providerTurnId === null
+        ? event.threadId
+        : undefined;
     case "node.updated":
-      return event.node.runId === null && event.node.runtimeRequestId !== null
+      return (event.sessionScoped === true || event.node.runId === null) &&
+        event.node.runtimeRequestId !== null
         ? event.node.threadId
         : undefined;
     case "turn_item.updated":
       if (event.turnItem.type === "command_execution")
         return event.sessionScoped === true ? event.turnItem.threadId : undefined;
-      return event.turnItem.runId === null &&
+      return (event.sessionScoped === true || event.turnItem.runId === null) &&
         (event.turnItem.type === "approval_request" || event.turnItem.type === "user_input_request")
         ? event.turnItem.threadId
         : undefined;

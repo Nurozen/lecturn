@@ -56,8 +56,9 @@ export function subagentAwaitsUser(
     (kind !== "user_input" || thread.pendingRuntimeRequest?.userOnly === true) &&
     thread.lineage.relationshipToParent === "subagent" &&
     !isProviderNativeSubagentThread(thread) &&
-    // The activity run stays set when a follow-up is queued behind a blocked run.
-    thread.activityRunStatus != null
+    // An approval can outlive the run that asked. The activity run stays set when a
+    // follow-up is queued behind a blocked run.
+    (kind !== "user_input" || thread.activityRunStatus != null)
   );
 }
 

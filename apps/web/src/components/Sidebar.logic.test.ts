@@ -562,6 +562,14 @@ describe("resolveThreadStatusPill", () => {
     },
   };
 
+  it("shows an open approval while another run is active", () => {
+    const asking = { ...baseThread, hasPendingApprovals: true };
+    expect(resolveThreadStatusPill({ thread: asking })).toMatchObject({
+      label: "Pending Approval",
+      pulse: false,
+    });
+  });
+
   it("shows an active thread wait without a pulse and resumes Working when it ends", () => {
     const blocked = { ...baseThread, blockedOnThreadWait: true };
     expect(resolveSidebarThreadStatus(blocked)).toBe("waiting");
