@@ -23,6 +23,7 @@ import {
   type SourceControlRepositoryLookupInput,
 } from "@lecturn/contracts";
 
+import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
 import * as ServerConfig from "../config.ts";
 import { expandHomePath } from "@lecturn/provider-core/server/pathExpansion";
 import * as SourceControlRateLimit from "@lecturn/source-control-core/server/SourceControlRateLimit";
@@ -202,6 +203,7 @@ function selectRemoteUrl(
 /** @public */
 export const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
+  const isServerInternalPath = yield* makeIsServerInternalPath;
   const fileSystem = yield* FileSystem.FileSystem;
   const git = yield* GitVcsDriver.GitVcsDriver;
   const path = yield* Path.Path;
@@ -260,6 +262,13 @@ export const make = Effect.gen(function* () {
   const prepareDestination = Effect.fn("SourceControlRepositoryService.prepareDestination")(
     function* (destinationPath: string) {
       const normalizedDestination = yield* normalizeDestinationPath(destinationPath);
+      if (yield* isServerInternalPath(normalizedDestination)) {
+        return yield* new SourceControlRepositoryError({
+          operation: "cloneRepository",
+          provider: SourceControlProviderKind.make("unknown"),
+          detail: "Choose a destination path outside Lecturn's own files.",
+        });
+      }
       if (yield* fileSystem.exists(normalizedDestination)) {
         const entries = yield* fileSystem
           .readDirectory(normalizedDestination, { recursive: false })

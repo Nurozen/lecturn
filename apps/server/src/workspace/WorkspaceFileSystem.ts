@@ -651,6 +651,14 @@ export const make = Effect.gen(function* () {
     target: Effect.Success<ReturnType<typeof resolveWriteTarget>>,
   ) {
     const realTargetPath = target.realTargetPath;
+    const refuseServerFile = Effect.gen(function* () {
+      if (!(yield* isServerInternalPath(realTargetPath))) return;
+      return yield* new WorkspacePaths.WorkspacePathOutsideRootError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+      });
+    });
+    yield* refuseServerFile;
     const replacesFile = yield* fileSystem
       .exists(realTargetPath)
       .pipe(Effect.orElseSucceed(() => false));
@@ -678,6 +686,7 @@ export const make = Effect.gen(function* () {
         currentVersion === undefined ||
         (currentVersion !== input.expectedVersion && currentVersion !== version)
       ) {
+        yield* refuseServerFile;
         return yield* changed(currentVersion);
       }
       creates = currentVersion === PROJECT_FILE_ABSENT_VERSION;
@@ -697,6 +706,8 @@ export const make = Effect.gen(function* () {
         ),
       );
     }
+    // Checked again, as the folders above may have changed since.
+    yield* refuseServerFile;
     yield* Effect.tryPromise({
       // A symlink swapped in after the check is not followed, and a pipe without a reader fails at
       // once. Windows lacks both flags.
