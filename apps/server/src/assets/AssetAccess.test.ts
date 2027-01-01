@@ -3,6 +3,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
 import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 import {
   AssetAccessError,
   AssetCreateUrlInput,
@@ -32,6 +33,7 @@ import * as WorkspacePreviewRevisions from "./WorkspacePreviewRevisions.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import { makeFakeWslHost } from "../testUtils/fakeWsl.ts";
+import { replaceOpenFile, unescapeLogged } from "../testUtils/openFiles.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as LecturnProjectFileLoader from "../project/LecturnProjectFileLoader.ts";
@@ -914,8 +916,7 @@ describe("AssetAccess", () => {
             yield* Effect.gen(function* () {
               const asset = yield* resolve;
               if (asset?.kind !== "file") throw new Error("Expected a file.");
-              yield* fs.writeFileString(`${file}.next`, "other");
-              yield* fs.rename(`${file}.next`, file);
+              yield* Effect.promise(() => replaceOpenFile(NodeFSP, file, "other"));
               const response = HttpServerResponse.toWeb(
                 yield* assetFileResponse(asset, range, undefined, method),
               );
@@ -959,7 +960,7 @@ describe("AssetAccess", () => {
         );
         expect(asset).toBeNull();
         expect(logged).toHaveLength(1);
-        expect(logged[0]).toContain(file);
+        expect(unescapeLogged(logged[0])).toContain(NodePath.normalize(file));
         expect(logged[0]).toContain("unsure");
         const error = yield* issueAssetUrl({
           resource: { _tag: "media-file", threadId: ThreadId.make("thread-1"), path: file },

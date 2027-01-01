@@ -1,11 +1,14 @@
 // @effect-diagnostics nodeBuiltinImport:off - the tests change folders between the file calls.
-import type * as NodeFS from "node:fs";
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { symlinksSupported } from "@lecturn/shared/testing/symlinks";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import { vi } from "vite-plus/test";
 
@@ -14,6 +17,7 @@ import {
   type ServerInternalFileError,
 } from "../auth/serverInternalPaths.ts";
 import * as ServerConfig from "../config.ts";
+import { isSamePath, replaceOpenFile } from "../testUtils/openFiles.ts";
 import { makeClientFiles } from "./MediaFile.ts";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -30,6 +34,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 const layerTest = ServerConfig.ServerConfig.layerTest(process.cwd(), {
   prefix: "lecturn-media-file-",
 }).pipe(Layer.provideMerge(NodeServices.layer));
+
+/** The path by which Windows shares its own disks with administrators. */
+const toSharedPath = (path: string) => path.replace(/^([a-z]):/iu, "\\\\localhost\\$1$");
+const isDiskShared =
+  /^[a-z]:/iu.test(NodeOS.tmpdir()) && NodeFS.existsSync(toSharedPath(NodeOS.tmpdir()));
 
 /** A folder with a file of the same name as one of the server's own, and the calls to watch. */
 const setup = Effect.gen(function* () {
@@ -62,12 +71,14 @@ const setup = Effect.gen(function* () {
     }),
   );
   let isLink = false;
+  let links = 0;
   const setLink = async (next: boolean) => {
     if (next === isLink) return;
     isLink = next;
     if (next) {
       await native.rename(`${root}/folder`, `${root}/moved`);
       await native.symlink(secretsDir, `${root}/folder`);
+      links += 1;
     } else {
       await native.unlink(`${root}/folder`);
       await native.rename(`${root}/moved`, `${root}/folder`);
@@ -77,14 +88,18 @@ const setup = Effect.gen(function* () {
   return {
     native,
     root,
-    file: `${root}/folder/a.png`,
-    secret: `${yield* Effect.promise(() => native.realpath(secretsDir))}/a.png`,
+    // Spelled as the callers do, who pass real paths. Another spelling is not opened.
+    file: NodePath.join(root, "folder", "a.png"),
+    secret: NodePath.join(yield* Effect.promise(() => native.realpath(secretsDir)), "a.png"),
+    hard: NodePath.join(root, "hard.png"),
     secretsDir,
     another: Effect.promise(async () => {
       await native.writeFile(`${root}/another.png`, "mine");
       return `${root}/another.png`;
     }),
     setLink,
+    /** How often the folder was a link. */
+    links: () => links,
     expectClosed,
     files: yield* makeClientFiles,
     internal: yield* makeServerInternalFiles,
@@ -109,8 +124,8 @@ const setNumbers = (native: typeof NodeFSP, change: (stat: Numbers, path: string
 describe("makeClientFiles", () => {
   it.effect("opens files of a disk without numbers, but none of the server's own there", () =>
     Effect.gen(function* () {
-      const { files, native, file, root, secret, expectClosed } = yield* setup;
-      yield* Effect.promise(() => native.link(secret, `${root}/hard.png`));
+      const { files, native, file, hard, root, secret, expectClosed } = yield* setup;
+      yield* Effect.promise(() => native.link(secret, hard));
       const inode = (yield* Effect.promise(() => native.stat(secret, { bigint: true }))).ino;
       let isServerThere = false;
       const change = (stat: Numbers) => {
@@ -138,10 +153,10 @@ describe("makeClientFiles", () => {
         );
       expect(yield* isOpened(file)).toBe(true);
       expect(yield* isOpened(file, { device: "77", inode: "0" })).toBe(true);
-      expect(yield* isOpened(`${root}/hard.png`)).toBe(false);
+      expect(yield* isOpened(hard)).toBe(false);
       isServerThere = true;
       expect(yield* isOpened(file)).toBe(false);
-      expect(yield* isOpened(`${root}/hard.png`)).toBe(false);
+      expect(yield* isOpened(hard)).toBe(false);
       expectClosed();
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
@@ -158,13 +173,25 @@ describe("makeClientFiles", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect.skipIf(!isDiskShared)("opens a file by its network path, but not a secret", () =>
+    Effect.gen(function* () {
+      const { files, file, secret } = yield* setup;
+      const fs = yield* FileSystem.FileSystem;
+      const open = (path: string) =>
+        fs.realPath(toSharedPath(path)).pipe(Effect.flatMap(files.open), Effect.scoped);
+      expect(yield* open(file)).not.toBeNull();
+      expect(yield* open(secret)).toBeNull();
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("refuses one of the server's own files by its path and as a hard link", () =>
     Effect.gen(function* () {
-      const { files, native, root, secret, expectClosed } = yield* setup;
-      yield* Effect.promise(() => native.link(secret, `${root}/hard.png`));
+      const { files, native, file, hard, secret, expectClosed } = yield* setup;
+      yield* Effect.promise(() => native.link(secret, hard));
       for (const open of [files.open, files.openStored]) {
+        expect(yield* open(file).pipe(Effect.scoped)).not.toBeNull();
         expect(yield* open(secret).pipe(Effect.scoped)).toBeNull();
-        expect(yield* open(`${root}/hard.png`).pipe(Effect.scoped)).toBeNull();
+        expect(yield* open(hard).pipe(Effect.scoped)).toBeNull();
       }
       expectClosed();
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
@@ -181,7 +208,9 @@ describe("makeClientFiles", () => {
       : [],
   )("refuses a file whose folder is a link $name", ({ link }) =>
     Effect.gen(function* () {
-      const { files, file, native, setLink, expectClosed } = yield* setup;
+      const { files, file, native, setLink, links, expectClosed } = yield* setup;
+      // Without a link it is opened, so what follows is not about its spelling.
+      expect(yield* files.open(file).pipe(Effect.scoped)).not.toBeNull();
       let looks = 0;
       vi.mocked(NodeFSP.lstat).mockImplementation((async (
         path: string,
@@ -203,6 +232,7 @@ describe("makeClientFiles", () => {
       });
       expect(yield* files.open(file).pipe(Effect.scoped)).toBeNull();
       expect(looks).toBeGreaterThan(0);
+      expect(links()).toBeGreaterThan(0);
       expectClosed();
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
@@ -213,9 +243,7 @@ describe("makeClientFiles", () => {
       const open = vi.mocked(NodeFSP.open).getMockImplementation()!;
       let opens = 0;
       const replaced = async (path: unknown) => {
-        if (path !== file) return;
-        await native.writeFile(`${file}.next`, "theirs");
-        await native.rename(`${file}.next`, file);
+        if (path === file) await replaceOpenFile(native, file, "theirs");
       };
       // Once inside of the open, and once after it, when the server's own files are looked at.
       vi.mocked(NodeFSP.open).mockImplementation(async (path, ...args) => {
@@ -279,10 +307,6 @@ describe("makeServerInternalFiles", () => {
       }
     });
   });
-  const replace = async (native: typeof NodeFSP, file: string) => {
-    await native.writeFile(`${file}.tmp`, "next");
-    await native.rename(`${file}.tmp`, file);
-  };
   it.effect("refuses a hard link to a secret, and a secret that is a link itself", () =>
     Effect.gen(function* () {
       const test = yield* setup;
@@ -309,7 +333,7 @@ describe("makeServerInternalFiles", () => {
         for (const isReplaced of [false, true]) {
           yield* Effect.promise(() => setLink(true));
           const reason = yield* verdict(test, file, async () => {
-            if (isReplaced) await replace(native, secret);
+            if (isReplaced) await replaceOpenFile(native, secret, "next", root);
             if (after !== "stays") await setLink(false);
             if (after === "gone") await native.rename(`${root}/folder`, `${root}/away`);
           });
@@ -332,7 +356,7 @@ describe("makeServerInternalFiles", () => {
         looks = 0;
         vi.mocked(NodeFSP.readdir).mockImplementation((async (folder: string, options: never) => {
           const names = (await native.readdir(folder, options)) as unknown as Array<string>;
-          return `${folder}/a.png` === secret && (looks++ === 0 || isAlways)
+          return isSamePath(`${folder}/a.png`, secret) && (looks++ === 0 || isAlways)
             ? [...names, passing.slice(folder.length + 1)]
             : names;
         }) as never);

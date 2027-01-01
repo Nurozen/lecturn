@@ -20,6 +20,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
 import { makeFakeWslHost } from "../testUtils/fakeWsl.ts";
+import { isSamePath, replaceOpenFile, unescapeLogged } from "../testUtils/openFiles.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as KnownWorkspaces from "./KnownWorkspaces.ts";
@@ -86,7 +87,7 @@ const stopNextWrite = Effect.fn("stopNextWrite")(function* (
   };
   const open = vi.mocked(NodeFSP.open).mockImplementation(async (path, flags, mode) => {
     const handle = await native.open(path, flags, mode);
-    if (path !== target || !opensForWriting(flags)) return handle;
+    if (!isSamePath(path, target) || !opensForWriting(flags)) return handle;
     const write = handle.write.bind(handle) as (
       ...args: ReadonlyArray<unknown>
     ) => Promise<{ bytesWritten: number }>;
@@ -105,7 +106,7 @@ const stopNextWrite = Effect.fn("stopNextWrite")(function* (
   const writeFile = vi
     .mocked(NodeFSP.writeFile)
     .mockImplementation(async (path, data, writeOptions) => {
-      if (path !== target) return native.writeFile(path, data, writeOptions);
+      if (!isSamePath(path, target)) return native.writeFile(path, data, writeOptions);
       const { flag } = writeOptions as { readonly flag: number };
       const handle = await native.open(target, flag);
       await handle.write(data as Buffer, 0, bytes, 0);
@@ -839,7 +840,8 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           const service = yield* WorkspaceFileSystem.WorkspaceFileSystem;
           const fs = yield* FileSystem.FileSystem;
           const { config, cwd: around, secrets } = yield* makeStateWorkspace;
-          const copiesFolder = `${config.stateDir}/unfinished-saves`;
+          const { join } = yield* Path.Path;
+          const copiesFolder = join(config.stateDir, "unfinished-saves");
           const native = yield* Effect.promise(() =>
             vi.importActual<typeof NodeFSP>("node:fs/promises"),
           );
@@ -887,6 +889,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
 
             expect(opens).toBeGreaterThanOrEqual(moment);
             expect(copied.join("")).not.toContain("example\n");
+            if (moment === 3) expect(copied.join("")).toContain("mine\n");
             expect(yield* copies).toEqual(before);
             expect(yield* fs.readFileString(`${config.secretsDir}/example.bin`)).toBe("example\n");
             if (moment > 0) {
@@ -913,17 +916,21 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         const native = yield* Effect.promise(() =>
           vi.importActual<typeof NodeFSP>("node:fs/promises"),
         );
+        const { basename, dirname } = yield* Path.Path;
+        const isInFolder = (file: string) => basename(dirname(file)) === "folder";
         let opens = 0;
+        let links = 0;
         const handles: Array<NodeFSP.FileHandle> = [];
         const open = vi.mocked(NodeFSP.open).mockImplementation(async (path, flags, mode) => {
           const plain =
             plainFlags && typeof flags === "number"
               ? (flags & ~0x20000000) | NodeFSP.constants.O_NOFOLLOW
               : flags;
-          const isHooked = String(path).includes("/folder/") && ++opens === nth;
+          const isHooked = isInFolder(String(path)) && ++opens === nth;
           if (isHooked) {
             await native.rename(`${cwd}/folder`, `${cwd}/moved`);
             await native.symlink(secretsDir, `${cwd}/folder`);
+            links += 1;
           }
           try {
             const handle = await native.open(path, plain, mode);
@@ -936,9 +943,10 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         });
         yield* Effect.addFinalizer(() => Effect.sync(() => open.mockImplementation(native.open)));
         return {
-          opens: () => opens,
           end: Effect.sync(() => {
             open.mockImplementation(native.open);
+            // Otherwise the test says nothing about links.
+            expect(links).toBe(1);
             expect(handles.map((handle) => handle.fd)).toEqual(handles.map(() => -1));
           }),
         };
@@ -1009,7 +1017,6 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
                 .pipe(Effect.flip);
               yield* hook.end;
 
-              expect(hook.opens()).toBeGreaterThanOrEqual(nth);
               if (after === "stays") expectRefused(error);
               expect(JSON.stringify(error)).not.toContain(secretVersion);
               const [names, copies] = yield* listOwn;
@@ -1056,6 +1063,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         (isBack) =>
           Effect.gen(function* () {
             const fs = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
             const { config } = yield* makeStateWorkspace;
             const cwd = yield* makeTempDir;
             yield* fs.makeDirectory(`${cwd}/folder`);
@@ -1082,7 +1090,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
               .pipe(Effect.flip);
             // The empty folders stay: what made them cannot be told.
             const names = yield* fs.readDirectory(config.secretsDir, { recursive: true });
-            expect(names.toSorted()).toEqual(["deep", "deep/er", "example.bin"]);
+            expect(names.toSorted()).toEqual(["deep", path.join("deep", "er"), "example.bin"]);
           }),
       );
 
@@ -1190,6 +1198,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
       type Stats = { dev: bigint; ino: bigint; nlink: bigint };
       const setup = Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
         const config = yield* ServerConfig.ServerConfig;
         const native = yield* Effect.promise(() =>
           vi.importActual<typeof NodeFSP>("node:fs/promises"),
@@ -1256,6 +1265,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         });
         return {
           fs,
+          path,
           native,
           cwd,
           secretsDir,
@@ -1293,7 +1303,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
               expect(yield* test.fs.readFileString(`${test.cwd}/${name}`)).toBe("");
               expect(test.logged).toHaveLength(1);
               expect(test.logged[0]).toContain("left");
-              expect(test.logged[0]).toContain(name);
+              expect(unescapeLogged(test.logged[0])).toContain(test.path.normalize(name));
               test.logged.length = 0;
             }
             yield* test.fs.remove(test.secretsDir, { recursive: true });
@@ -1322,9 +1332,8 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
             // The server puts its own file there when the list has the other one.
             vi.mocked(NodeFSP.stat).mockImplementation((async (path: string, options: never) => {
               const stat = await native.stat(path, options);
-              if (!isDatabase && path === `${own}/${name}`) {
-                await native.writeFile(`${own}/next`, `server ${name}`);
-                await native.rename(`${own}/next`, path);
+              if (!isDatabase && isSamePath(path, `${own}/${name}`)) {
+                await replaceOpenFile(native, path, `server ${name}`, cwd);
               }
               return stat;
             }) as never);
@@ -1394,8 +1403,14 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
             const folder = `${cwd}/folder`;
             const file = `${folder}/key-a.bin`;
             yield* Effect.promise(() => native.mkdir(folder));
+            let refusedMove: unknown;
             const whileLinked = async <A>(use: () => Promise<A>) => {
-              await native.rename(folder, `${cwd}/moved`);
+              try {
+                await native.rename(folder, `${cwd}/moved`);
+              } catch (error) {
+                refusedMove = error;
+                return use();
+              }
               await native.symlink(secretsDir, folder);
               try {
                 return await use();
@@ -1407,18 +1422,26 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
             let looks = 0;
             vi.mocked(NodeFSP.lstat).mockImplementation((async (path: string, options: never) => {
               const look = () => native.lstat(path, options);
-              const isFirst = path === file && options !== undefined && ++looks === 1;
+              const isFirst = isSamePath(path, file) && options !== undefined && ++looks === 1;
               return isFirst ? whileLinked(look) : look();
             }) as never);
             vi.mocked(NodeFSP.rm).mockImplementation(async (path, options) => {
               const remove = () => native.rm(path, options);
-              return path === file ? whileLinked(remove) : remove();
+              return isSamePath(path, file) ? whileLinked(remove) : remove();
             });
             const answer = yield* save("folder/key-a.bin").pipe(Effect.catch(Effect.succeed));
             expect(looks).toBeGreaterThan(0);
             expect(yield* expectOwnFiles).toEqual(["key-a.bin", "key-b.bin", "same.txt"]);
+            const text = yield* Effect.promise(() => native.readFile(file, "utf8"));
+            if (HostProcess.Platform.defaultValue() === "win32") {
+              // Windows itself moves no folder with an open file in it, so the save is an ordinary one.
+              expect(refusedMove).toMatchObject({ code: "EPERM" });
+              expect(text).toBe("changed");
+              return;
+            }
+            expect(refusedMove).toBeUndefined();
             expectFailed(answer);
-            expect(yield* Effect.promise(() => native.readFile(file, "utf8"))).toBe("");
+            expect(text).toBe("");
             expect(logged).toHaveLength(1);
             expect(logged[0]).toContain(file);
           }),
@@ -1443,7 +1466,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         "answers as a file that could not be used, and logs why: %s",
         (why) =>
           Effect.gen(function* () {
-            const { fs, native, cwd, setStats, read, save, logged } = yield* setup;
+            const { fs, path, native, cwd, setStats, read, save, logged } = yield* setup;
             yield* writeTextFile(cwd, "note.txt", "mine");
             const { version } = yield* read("note.txt");
             if (why === "numbers") {
@@ -1456,7 +1479,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
                 folder: string,
                 ...rest: []
               ) => {
-                if (folder.endsWith("/secrets")) throw withCode("EACCES");
+                if (path.basename(folder) === "secrets") throw withCode("EACCES");
                 return native.readdir(folder, ...rest);
               }) as never);
             }
@@ -1486,9 +1509,8 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         let opens = 0;
         vi.mocked(NodeFSP.open).mockImplementation(async (path, flags, mode) => {
           const handle = await native.open(path, flags, mode);
-          if (path === file && isNow(++opens, flags)) {
-            await native.writeFile(`${file}.next`, "theirs");
-            await native.rename(`${file}.next`, file);
+          if (isSamePath(path, file) && isNow(++opens, flags)) {
+            await replaceOpenFile(native, file, "theirs");
           }
           return handle;
         });
@@ -1588,15 +1610,19 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           const copies = `${yield* fs.realPath(stateDir)}/unfinished-saves`;
           const names = Array.from({ length: 40 }, (_, at) => `many-${at}.txt`);
           for (const name of names) yield* fs.writeFileString(`${cwd}/${name}`, "mine");
+          let looks = 0;
           // The copies of other saves are always gone when they are looked at.
           vi.mocked(NodeFSP.readdir).mockImplementation((async (folder: string, options: never) => {
             const found = await native.readdir(folder, options);
-            return folder === copies ? [...found, "another"] : found;
+            if (!isSamePath(folder, copies)) return found;
+            looks += 1;
+            return [...found, "another"];
           }) as never);
           yield* Effect.forEach(names, (name) => save(name), { concurrency: 20 });
           for (const name of names) {
             expect(yield* fs.readFileString(`${cwd}/${name}`)).toBe("changed");
           }
+          expect(looks).toBeGreaterThan(0);
           expect(logged).toEqual([]);
         }),
       );

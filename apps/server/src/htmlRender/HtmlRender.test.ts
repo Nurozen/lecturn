@@ -27,6 +27,7 @@ import * as HtmlRender from "./HtmlRender.ts";
 import { HtmlRenderBrowserError } from "./headlessChrome.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import * as PreviewBrowserHost from "../preview/PreviewBrowserHost.ts";
+import { replaceOpenFile } from "../testUtils/openFiles.ts";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeFSP>();
@@ -279,7 +280,8 @@ describe("HtmlRender", () => {
       yield* fileSystem.makeDirectory(secretsDir, { recursive: true });
       const secrets = yield* fileSystem.realPath(secretsDir);
       const directory = yield* fileSystem.makeTempDirectoryScoped();
-      const images = [1, 2, 3].map((name) => `${directory}/${name}.png`);
+      const path = yield* Path.Path;
+      const images = [1, 2, 3].map((name) => path.join(directory, `${name}.png`));
       for (const image of images) yield* fileSystem.writeFile(image, PNG_BYTES);
       const htmlRender = yield* HtmlRender.HtmlRender;
       vi.mocked(NodeFSP.readdir).mockClear();
@@ -297,12 +299,10 @@ describe("HtmlRender", () => {
         vi.importActual<typeof NodeFSP>("node:fs/promises"),
       );
       const directory = yield* fileSystem.realPath(yield* fileSystem.makeTempDirectoryScoped());
-      const image = `${directory}/shot.png`;
+      const { join } = yield* Path.Path;
+      const image = join(directory, "shot.png");
       yield* fileSystem.writeFile(image, PNG_BYTES);
-      const replace = async () => {
-        await native.writeFile(`${image}.next`, Uint8Array.of(...PNG_BYTES, 7));
-        await native.rename(`${image}.next`, image);
-      };
+      const replace = () => replaceOpenFile(native, image, Uint8Array.of(...PNG_BYTES, 7));
       // Another image takes its place right before the read, by name or through an open file.
       let opens = 0;
       const open = vi.mocked(NodeFSP.open).mockImplementation(async (path, ...args) => {
@@ -326,6 +326,7 @@ describe("HtmlRender", () => {
         ),
         Effect.flip,
       );
+      expect(opens).toBeGreaterThanOrEqual(2);
       expect(error._tag === "HtmlRenderImagesNotFoundError" && error.paths).toEqual([image]);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
