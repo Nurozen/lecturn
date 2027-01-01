@@ -35,6 +35,7 @@ import * as HostProcess from "@lecturn/shared/HostProcess";
 import { PROJECT_FAVICON_EXTENSIONS, isProjectFaviconPath } from "@lecturn/shared/projectFavicon";
 import { scoreSubsequenceMatch } from "@lecturn/shared/searchRanking";
 
+import { makeServerInternalPaths } from "../auth/serverInternalPaths.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { type IgnoreDecision, type IgnoreFile, parseIgnoreFile } from "./IgnorePatterns.ts";
 
@@ -417,6 +418,7 @@ const scanDirectory = Effect.fn("WorkspaceSearchIndex.scanDirectory")(function* 
   cwd: string,
   root: string,
   directory: string,
+  isInternal: (realPath: string) => boolean,
 ) {
   // Effect's readDirectory returns bare names; one lstat per child would cost far more.
   const children = yield* Effect.promise(() =>
@@ -437,22 +439,24 @@ const scanDirectory = Effect.fn("WorkspaceSearchIndex.scanDirectory")(function* 
     const entryPath = joinEntryPath(directory, child.name);
     linkPaths.push(entryPath);
     const absolutePath = path.join(cwd, entryPath);
-    const target = yield* Effect.all([
-      fileSystem.realPath(absolutePath),
+    const [target, info] = yield* Effect.all([
+      // Native realpath returns the on-disk letter case.
+      Effect.promise(() => NodeFSP.realpath(absolutePath).catch(() => undefined)),
       fileSystem.stat(absolutePath),
-    ]).pipe(Effect.orElseSucceed(() => undefined));
-    if (!target) continue;
-    const relative = path.relative(root, target[0]);
+    ]).pipe(Effect.orElseSucceed(() => [undefined, undefined] as const));
+    if (!target || !info) continue;
+    const relative = path.relative(root, target);
     if (
+      isInternal(target) ||
       relative === ".." ||
       relative.startsWith(`..${path.sep}`) ||
       path.isAbsolute(relative) ||
       relative.split(path.sep).includes(".git") ||
-      (target[1].type !== "Directory" && target[1].type !== "File")
+      (info.type !== "Directory" && info.type !== "File")
     ) {
       continue;
     }
-    links.push({ path: entryPath, kind: target[1].type === "Directory" ? "directory" : "file" });
+    links.push({ path: entryPath, kind: info.type === "Directory" ? "directory" : "file" });
   }
   return { directory, links, linkPaths, isRepository, ignoreFile } satisfies ScannedDirectory;
 });
@@ -645,6 +649,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
   // so content searches do not wait for it; git grep answers until it is ready.
   let contentIndexPending = variant === "content";
   const vcsProcess = yield* VcsProcess.VcsProcess;
+  const internalPaths = yield* makeServerInternalPaths;
 
   /** The nearest `.ignore` with a pattern matching `relativePath` itself decides. */
   const makeIgnoreFileDecider = () => {
@@ -734,6 +739,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
   const runGitGrep = Effect.fn("WorkspaceSearchIndex.runGitGrep")(function* (
     pattern: string,
     options: {
+      readonly cwd: string;
       readonly regexMode: boolean;
       readonly ignoreCase: boolean;
       readonly maxMatchesPerFile: number;
@@ -769,7 +775,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
           "-e",
           pattern,
         ],
-        cwd,
+        cwd: options.cwd,
         allowNonZeroExit: true,
         // Defender scanning fff's warmup reads slows git too; a late answer beats a failure.
         timeoutMs: 30_000,
@@ -796,12 +802,32 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     });
   };
 
+  /**
+   * For hits that are already found: looks up where each file leads, once per search. A path can
+   * lead elsewhere than at the scan, and Git may know a folder by another letter case.
+   */
+  const makeInternalFileFilter = Effect.fn("WorkspaceSearchIndex.makeInternalFileFilter")(
+    function* (folder: string) {
+      const { isInternal } = yield* internalPaths.resolve();
+      const decisions = new Map<string, boolean>();
+      return Effect.fnUntraced(function* (relativePath: string) {
+        const known = decisions.get(relativePath);
+        if (known !== undefined) return known;
+        const decision = isInternal(yield* internalPaths.realPath(path.join(folder, relativePath)));
+        decisions.set(relativePath, decision);
+        return decision;
+      });
+    },
+  );
+
   // fff's grep before its content index is ready opens every file itself, as slowly as the build.
   // None when git cannot search this folder (not a repository, git missing, no PCRE for a regex).
   const searchContentsWithGit = Effect.fn("WorkspaceSearchIndex.searchContentsWithGit")(function* (
     input: Omit<ProjectSearchContentsInput, "cwd">,
   ): Effect.fn.Return<Option.Option<ProjectSearchContentsResult>> {
     const options = {
+      // Git and the lookups below share one folder, also when `cwd` is a link that changes.
+      cwd: yield* internalPaths.realPath(cwd),
       ignoreCase: !input.caseSensitive,
       maxMatchesPerFile: CONTENT_SEARCH_MAX_MATCHES_PER_FILE,
       onlyMatching: false,
@@ -851,15 +877,19 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       : new RegExp(escapeRegExp(input.query), input.caseSensitive ? "gu" : "giu");
 
     const isExcludedByIgnoreFiles = makeIgnoreFileFilter();
+    const records = parseGitGrepRecords(result.value.stdout, 3, result.value.stdoutTruncated);
+    const isInternalFile = yield* makeInternalFileFilter(options.cwd);
+    yield* Effect.forEach(
+      new Set(records.slice(0, input.limit + 1).map(([relativePath]) => relativePath!)),
+      isInternalFile,
+      { concurrency: "unbounded", discard: true },
+    );
     const matches: Array<ProjectSearchContentsResult["matches"][number]> = [];
     let rangesCutOff = false;
-    for (const record of parseGitGrepRecords(
-      result.value.stdout,
-      3,
-      result.value.stdoutTruncated,
-    )) {
+    for (const record of records) {
       const [relativePath, lineNumber, rawLine] = record as [string, string, string];
       if (yield* isExcludedByIgnoreFiles(relativePath)) continue;
+      if (yield* isInternalFile(relativePath)) continue;
       const key = `${relativePath}\0${lineNumber}`;
       // Lines past the cut-off of a truncated ranges run have no ranges; stop there instead.
       if (rangesTruncated && !regexMatches.has(key)) {
@@ -930,7 +960,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     return result.value;
   });
 
-  const root = yield* fileSystem.realPath(cwd).pipe(Effect.orElseSucceed(() => cwd));
+  const root = yield* internalPaths.realPath(cwd);
 
   const listIndexedDirectories = Effect.fn("WorkspaceSearchIndex.listIndexedDirectories")(
     function* () {
@@ -1011,9 +1041,10 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
   const scanSymlinkEntries = Effect.fn("WorkspaceSearchIndex.scanSymlinkEntries")(function* () {
     const indexComplete = !(yield* isScanning);
     const directories = yield* listIndexedDirectories();
+    const { isInternal } = yield* internalPaths.resolve();
     const scanned = yield* Effect.forEach(
       ["", ...directories],
-      (directory) => scanDirectory(fileSystem, path, cwd, root, directory),
+      (directory) => scanDirectory(fileSystem, path, cwd, root, directory, isInternal),
       { concurrency: SYMLINK_SCAN_CONCURRENCY },
     );
     const candidates = scanned.flatMap((directory) => directory.links);
@@ -1125,6 +1156,25 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     );
     return done;
   });
+  /** Undefined when no name in the index can be internal. */
+  const makeInternalNameFilter = Effect.fn("WorkspaceSearchIndex.makeInternalNameFilter")(
+    function* (linkPaths: ReadonlySet<string>) {
+      const { isInternal, holdsInternal } = yield* internalPaths.resolve();
+      // The index keeps its names when a link in `cwd` is set to another folder.
+      const roots = [...new Set([root, yield* internalPaths.realPath(cwd)])].filter(
+        (folder) => isInternal(folder) || holdsInternal(folder),
+      );
+      if (roots.length === 0 && linkPaths.size === 0) return undefined;
+      return (relativePath: string) => {
+        const name = trimDirectorySeparator(toPosixPath(relativePath, hostIsWindows));
+        // fff's watcher also indexes what is below a folder link; the scan does not go there.
+        return (
+          isIgnoredPath(linkPaths, parentPathOf(name) ?? "", hostIsWindows) ||
+          roots.some((folder) => isInternal(path.join(folder, name)))
+        );
+      };
+    },
+  );
   const listSymlinkEntries = Effect.fn("WorkspaceSearchIndex.listSymlinkEntries")(function* () {
     if (
       lastSymlinkScanExpiresAt !== undefined &&
@@ -1144,12 +1194,15 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     }
     if (result === undefined)
       return yield* Effect.die("The symlink scan finished without a result.");
+    const isInternalName = yield* makeInternalNameFilter(result.linkPaths);
     return {
       // Git's ignore rules hide a link the same way searchVisible hides the files it indexes.
       entries: result.entries.filter(
-        (entry) => !isIgnoredPath(ignoredPaths, entry.path, hostIsWindows),
+        (entry) =>
+          !isIgnoredPath(ignoredPaths, entry.path, hostIsWindows) && !isInternalName?.(entry.path),
       ),
       linkPaths: result.linkPaths,
+      isInternalName,
     };
   });
 
@@ -1160,19 +1213,28 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     operation: "directorySearch" | "fileSearch" | "mixedSearch",
     execute: (pageSize: number) => Promise<Result<SearchPage<I> & Metadata>>,
     pathOf: (item: I) => string,
+    isInternalName: ((relativePath: string) => boolean) | undefined,
   ): Effect.fn.Return<SearchPage<I> & Metadata, WorkspaceSearchIndexSearchFailed> {
-    let size = pageSize;
+    // Room for the entries left out of a full list, so that it is not read twice.
+    let size =
+      isInternalName && pageSize === WORKSPACE_INDEX_PAGE_SIZE ? pageSize + 1_000 : pageSize;
     while (true) {
       const fetchSize = size;
       const result = yield* runSearch(query, fetchSize, operation, () => execute(fetchSize));
-      if (ignoredPaths.size === 0) return result;
-      const items = result.items.filter(
-        (item) => !isIgnoredPath(ignoredPaths, pathOf(item), hostIsWindows),
-      );
+      if (ignoredPaths.size === 0 && !isInternalName) return result;
+      let maxPageSize = WORKSPACE_INDEX_PAGE_SIZE;
+      const items = result.items.filter((item) => {
+        if (!isInternalName?.(pathOf(item))) {
+          return !isIgnoredPath(ignoredPaths, pathOf(item), hostIsWindows);
+        }
+        // A full list stays full.
+        maxPageSize += 1;
+        return false;
+      });
       if (
         items.length >= pageSize ||
         result.items.length >= result.totalMatched ||
-        fetchSize >= WORKSPACE_INDEX_PAGE_SIZE
+        fetchSize >= maxPageSize
       ) {
         return {
           ...result,
@@ -1180,7 +1242,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
           totalMatched: result.totalMatched - (result.items.length - items.length),
         };
       }
-      size = Math.min(WORKSPACE_INDEX_PAGE_SIZE, fetchSize * 4);
+      size = Math.min(maxPageSize, fetchSize * 4);
     }
   });
 
@@ -1222,15 +1284,16 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
   const list: WorkspaceSearchIndex["Service"]["list"] = Effect.fn("WorkspaceSearchIndex.list")(
     function* () {
       const incompleteBeforeQuery = yield* hasIncompleteInitialScan();
+      const symlinks = yield* listSymlinkEntries();
       const result = yield* searchVisible(
         "",
         WORKSPACE_INDEX_PAGE_SIZE,
         "mixedSearch",
         (pageSize) => finder.mixedSearchAsync("", { pageSize }),
         mixedItemPath,
+        symlinks.isInternalName,
       );
       const mapped = mapMixedSearchResult(result, WORKSPACE_INDEX_MAX_ENTRIES, hostIsWindows);
-      const symlinks = yield* listSymlinkEntries();
       // fff's watcher can index a link the scan rejected; only accepted links are listed.
       const indexed = mapped.entries.filter((entry) => !symlinks.linkPaths.has(entry.path));
       const sortedEntries = withDirectoryAncestors([...indexed, ...symlinks.entries]).toSorted(
@@ -1251,7 +1314,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     kind: ProjectEntryKind | undefined,
     imageOnly: boolean | undefined,
   ) {
-    const { entries: allSymlinks, linkPaths } = yield* listSymlinkEntries();
+    const { entries: allSymlinks, linkPaths, isInternalName } = yield* listSymlinkEntries();
     const symlinks = allSymlinks.filter((entry) =>
       imageOnly
         ? entry.kind === "file" && isProjectFaviconPath(entry.path)
@@ -1270,6 +1333,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
           "fileSearch",
           (fetchSize) => finder.fileSearchAsync(fileQuery, { pageSize: fetchSize }),
           (item: FileItem) => item.relativePath,
+          isInternalName,
         );
       // Adding a constraint changes fff's lone-path parse; offset pages can skip tied matches.
       if (imageOnly && isLoneFuzzyPath(query)) {
@@ -1302,6 +1366,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
         "directorySearch",
         (size) => finder.directorySearchAsync(query, { pageSize: size }),
         (item) => item.relativePath,
+        isInternalName,
       );
       return merge(mapDirectorySearchResult(result, indexLimit, hostIsWindows));
     }
@@ -1311,6 +1376,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       "mixedSearch",
       (size) => finder.mixedSearchAsync(query, { pageSize: size }),
       mixedItemPath,
+      isInternalName,
     );
     return merge(mapMixedSearchResult(result, indexLimit, hostIsWindows));
   });
@@ -1364,6 +1430,11 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     let nextCursor: GrepCursor | null = null;
     let regexFallbackError: string | undefined;
     let retryLiterally = false;
+    const isInternalFile = yield* makeInternalFileFilter(cwd);
+    // One more match than asked for tells whether more files than the server's own are left.
+    const { holdsInternal } = yield* internalPaths.resolve();
+    const realCwd = yield* internalPaths.realPath(cwd);
+    let wanted = holdsInternal(realCwd) ? input.limit + 1 : input.limit;
 
     do {
       const remainingTimeBudgetMs = Math.max(1, Math.ceil(deadline - performance.now()));
@@ -1385,8 +1456,18 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
         continue;
       }
 
+      // Together the lookups take a third of the time.
+      yield* Effect.forEach(
+        new Set(result.items.map((match) => match.relativePath)),
+        isInternalFile,
+        { concurrency: "unbounded", discard: true },
+      );
       for (const match of result.items) {
         if (isIgnoredPath(ignoredPaths, match.relativePath, hostIsWindows)) continue;
+        if (yield* isInternalFile(match.relativePath)) {
+          wanted = input.limit + 1;
+          continue;
+        }
         const matchRanges = (
           wholeWordPrefilter
             ? findWordRanges(match.lineContent, input.query, input.caseSensitive)
@@ -1405,7 +1486,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       regexFallbackError ??= result.regexFallbackError;
     } while (
       retryLiterally ||
-      (matches.length < input.limit && nextCursor !== null && performance.now() < deadline)
+      (matches.length < wanted && nextCursor !== null && performance.now() < deadline)
     );
 
     return {

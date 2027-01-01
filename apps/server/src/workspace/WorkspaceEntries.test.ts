@@ -3,11 +3,13 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { FileFinder } from "@ff-labs/fff-node";
 import { it, afterEach, describe, expect } from "@effect/vitest";
+import { symlinksSupported } from "@lecturn/shared/testing/symlinks";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import type * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
@@ -1193,4 +1195,551 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
       }),
     );
   });
+});
+
+const WORD = "MADEUPWORD";
+
+describe("the server's own files", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** Runs `test` with a server whose home is `home` below the folder it is given. */
+  const withHome = <A, E>(
+    home: string,
+    test: (
+      base: string,
+    ) => Effect.Effect<
+      A,
+      E,
+      | WorkspaceEntries.WorkspaceEntries
+      | ServerConfig.ServerConfig
+      | VcsProcess.VcsProcess
+      | FileSystem.FileSystem
+      | Path.Path
+      | Scope.Scope
+    >,
+  ) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const base = yield* fileSystem.realPath(
+        yield* fileSystem.makeTempDirectoryScoped({ prefix: "lecturn-workspace-entries-" }),
+      );
+      return yield* Effect.gen(function* () {
+        const { secretsDir, stateDir } = yield* ServerConfig.ServerConfig;
+        yield* writeTextFile(secretsDir, "example-key.bin", `${WORD} key\n`);
+        yield* writeTextFile(secretsDir, "example-key.png", `${WORD} key\n`);
+        yield* writeTextFile(stateDir, "unfinished-saves/example-key.bin", `${WORD} key\n`);
+        yield* writeTextFile(stateDir, "unfinished-saves/example-key.png", `${WORD} key\n`);
+        yield* writeTextFile(stateDir, "example-key.sqlite", `${WORD} key\n`);
+        yield* writeTextFile(stateDir, "example-note.txt", `${WORD} note\n`);
+        yield* writeTextFile(base, "src/example-note.txt", `${WORD} note\n`);
+        yield* writeTextFile(base, "src/example-note.png", `${WORD} note\n`);
+        return yield* test(base);
+      }).pipe(
+        Effect.provide(
+          WorkspaceEntries.layer.pipe(
+            Layer.provide(WorkspacePaths.layer),
+            Layer.provideMerge(VcsProcess.layer),
+            Layer.provideMerge(ServerConfig.ServerConfig.layerTest(base, path.join(base, home))),
+          ),
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+
+  /** Every kind of result for one workspace, as the paths and lines a client sees. */
+  const collect = Effect.fn("collect")(function* (
+    cwd: string,
+    folders: ReadonlyArray<string>,
+    searches: ReadonlyArray<string> = ["example"],
+  ) {
+    const entries = yield* WorkspaceEntries.WorkspaceEntries;
+    const content = (useRegex: boolean) =>
+      entries
+        .searchContents({
+          cwd,
+          query: WORD,
+          limit: 50,
+          caseSensitive: false,
+          wholeWord: false,
+          useRegex,
+        })
+        .pipe(Effect.map(({ matches }) => matches.map((match) => match.path)));
+    const names = (found: { readonly entries: ReadonlyArray<{ readonly path: string }> }) =>
+      found.entries.map((entry) => entry.path);
+    return {
+      contents: yield* content(false),
+      contentsByRegex: yield* content(true),
+      names: (yield* Effect.forEach(searches, (query) =>
+        Effect.all([
+          entries.search({ cwd, query, limit: 50 }),
+          entries.search({ cwd, query, limit: 50, kind: "file" }),
+          entries.search({ cwd, query, limit: 50, kind: "directory" }),
+          entries.search({ cwd, query, limit: 50, imageOnly: true }),
+        ]),
+      ))
+        .flat()
+        .flatMap(names),
+      list: names(yield* entries.list({ cwd })),
+      folders: (yield* Effect.forEach(folders, (directoryPath) =>
+        entries.list({ cwd, directoryPath }),
+      )).flatMap(names),
+      ignored: (yield* entries.listIgnoredFiles({ cwd })).files.map((file) => file.path),
+      browsed: (yield* entries.browse({ partialPath: `${cwd}/` })).entries.map(({ name }) => name),
+    };
+  });
+  const isInternalName = (name: string) =>
+    /example-key|secrets$|unfinished-saves$|\.sqlite/.test(name);
+
+  it.live.each([
+    { name: "a plain folder", home: "home" },
+    { name: "a plain folder with a hidden home", home: ".home" },
+    { name: "a repository", home: "home", git: true },
+    { name: "a repository that ignores it", home: "home", git: true, gitignore: "home/\n" },
+    {
+      name: "a repository where .ignore brings it back",
+      home: "home",
+      git: true,
+      gitignore: "home/\n",
+      ignore: "!home/\n!home/**\n",
+    },
+    {
+      name: "a repository that ignores each file",
+      home: "home",
+      git: true,
+      gitignore: "*.bin\n*.sqlite\n",
+    },
+  ])("are left out of every result for $name", ({ home, git: isRepository, gitignore, ignore }) =>
+    withHome(home, (cwd) =>
+      Effect.gen(function* () {
+        if (isRepository) yield* git(cwd, ["init", "-q"]);
+        if (gitignore) yield* writeTextFile(cwd, ".gitignore", gitignore);
+        if (ignore) yield* writeTextFile(cwd, ".ignore", ignore);
+        const found = yield* collect(
+          cwd,
+          [
+            "",
+            home,
+            `${home}/userdata`,
+            `${home}/userdata/secrets`,
+            `${home}/userdata/unfinished-saves`,
+            "src",
+          ],
+          ["example", "secrets", "key", "secrets/example-key.bin", "unfinished-saves/example-key"],
+        );
+        for (const [kind, result] of Object.entries(found)) {
+          expect([kind, result.filter(isInternalName)]).toEqual([kind, []]);
+        }
+        expect(found.contents).toContain("src/example-note.txt");
+        expect(found.contentsByRegex).toContain("src/example-note.txt");
+        expect(found.names).toContain("src/example-note.png");
+        expect(found.list).toContain("src/example-note.txt");
+        expect(found.folders).toEqual(
+          expect.arrayContaining([
+            `${home}/userdata`,
+            `${home}/userdata/example-note.txt`,
+            "src/example-note.txt",
+          ]),
+        );
+      }),
+    ),
+  );
+
+  it.live("are left out of a workspace that is their folder or lies inside it", () =>
+    withHome("home", () =>
+      Effect.gen(function* () {
+        const { secretsDir, stateDir } = yield* ServerConfig.ServerConfig;
+        yield* writeTextFile(secretsDir, "inner/example-key.txt", WORD);
+        for (const cwd of [secretsDir, `${secretsDir}/inner`, `${stateDir}/unfinished-saves`]) {
+          const found = yield* collect(cwd, [""]);
+          expect(Object.values(found).flat()).toEqual([]);
+        }
+        const state = yield* collect(stateDir, ["", "secrets"]);
+        expect(Object.values(state).flat().filter(isInternalName)).toEqual([]);
+        expect(state.list).toContain("example-note.txt");
+        expect(state.contents).toEqual(["example-note.txt"]);
+
+        // Git lists an ignored file only where the folder also holds other files.
+        yield* git(stateDir, ["init", "-q"]);
+        yield* writeTextFile(stateDir, ".gitignore", "*.sqlite\n*.log\n");
+        yield* writeTextFile(stateDir, "example.log", "text");
+        const { files } = yield* (yield* WorkspaceEntries.WorkspaceEntries).listIgnoredFiles({
+          cwd: stateDir,
+        });
+        expect(files.map((file) => file.path)).toEqual(["example.log"]);
+      }),
+    ),
+  );
+
+  it.live.skipIf(!symlinksSupported)("are left out behind links and in another letter case", () =>
+    withHome("home", (base) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const { secretsDir, stateDir } = yield* ServerConfig.ServerConfig;
+        // The state folder is outside this workspace, with links to it inside.
+        const cwd = `${base}/src`;
+        yield* fileSystem.symlink(`${secretsDir}/example-key.bin`, `${cwd}/file-link`);
+        yield* fileSystem.symlink(secretsDir, `${cwd}/folder-link`);
+        yield* fileSystem.symlink(stateDir, `${cwd}/state-link`);
+        const outside = yield* collect(cwd, [""], ["link", "example"]);
+        expect(Object.values(outside).flat()).not.toContain("file-link");
+        expect(Object.values(outside).flat()).not.toContain("folder-link");
+
+        // Here the links lead to folders of the workspace itself.
+        yield* fileSystem.symlink(base, `${base}/../around-${base.split("/").at(-1)}`);
+        const linked = `${base}/../around-${base.split("/").at(-1)}`;
+        yield* Effect.addFinalizer(() => fileSystem.remove(linked).pipe(Effect.ignore));
+        const ignoresCase = yield* fileSystem.exists(`${base}/HOME`);
+        for (const workspace of [base, linked, ...(ignoresCase ? [base.toUpperCase()] : [])]) {
+          const found = yield* collect(
+            workspace,
+            [
+              "src",
+              "src/state-link",
+              "src/state-link/secrets",
+              "src/folder-link",
+              ...(ignoresCase ? ["HOME/userdata", "HOME/USERDATA/SECRETS"] : []),
+            ],
+            ["link", "example"],
+          );
+          const all = Object.values(found).flat();
+          expect(all.filter(isInternalName)).toEqual([]);
+          expect(all.filter((name) => /(file|folder)-link$/.test(name))).toEqual([]);
+          expect(found.names).toContain("src/state-link");
+          expect(found.folders).toContain("src/state-link/example-note.txt");
+        }
+      }),
+    ),
+  );
+
+  it.live("are left out when Git knows their folder by another letter case", () =>
+    withHome("home", (cwd) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        if (!(yield* fileSystem.exists(`${cwd}/HOME`))) return;
+        yield* git(cwd, ["init", "-q"]);
+        yield* git(cwd, ["config", "core.ignorecase", "false"]);
+        const blob = yield* git(cwd, [
+          "hash-object",
+          "-w",
+          "home/userdata/secrets/example-key.bin",
+        ]);
+        yield* git(cwd, [
+          "update-index",
+          "--add",
+          "--cacheinfo",
+          `100644,${blob},HOME/userdata/secrets/example-key.bin`,
+        ]);
+        const found = yield* collect(cwd, [""]);
+        expect(Object.values(found).flat().filter(isInternalName)).toEqual([]);
+      }),
+    ),
+  );
+
+  it.live("count towards neither the limit nor truncated", () =>
+    withHome("home", (cwd) =>
+      Effect.gen(function* () {
+        const entries = yield* WorkspaceEntries.WorkspaceEntries;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const { secretsDir, stateDir } = yield* ServerConfig.ServerConfig;
+        yield* fileSystem.remove(`${stateDir}/example-note.txt`);
+        yield* fileSystem.remove(`${cwd}/src/example-note.png`);
+        yield* writeTextFile(cwd, "src/example-note.md", `${WORD} note\n`);
+        for (let index = 0; index < 300; index += 1) {
+          yield* writeTextFile(secretsDir, `example-note-${index}.txt`, `${WORD} note\n`);
+        }
+        const contents = (limit: number) =>
+          entries.searchContents({
+            cwd,
+            query: `${WORD} note`,
+            limit,
+            caseSensitive: true,
+            wholeWord: false,
+            useRegex: false,
+          });
+        const names = (limit: number) =>
+          entries.search({ cwd, query: "example-note", limit, kind: "file" });
+        for (const find of [contents, names]) {
+          // Two files match outside the state folder.
+          const one: { readonly truncated: boolean } = yield* find(1);
+          const two: { readonly truncated: boolean } = yield* find(2);
+          expect([one.truncated, two.truncated]).toEqual([true, false]);
+        }
+        expect((yield* contents(2)).matches).toHaveLength(2);
+        expect((yield* names(2)).entries).toHaveLength(2);
+      }),
+    ),
+  );
+
+  it.live("are left out when the state folder comes after the index", () =>
+    withHome("home", (cwd) =>
+      Effect.gen(function* () {
+        const entries = yield* WorkspaceEntries.WorkspaceEntries;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const { baseDir } = yield* ServerConfig.ServerConfig;
+        yield* fileSystem.rename(baseDir, `${cwd}/before`);
+        const before = yield* collect(cwd, []);
+        expect(before.list).toContain("before/userdata/secrets/example-key.bin");
+
+        yield* fileSystem.rename(`${cwd}/before`, baseDir);
+        yield* entries.refresh(cwd);
+        const after = yield* collect(cwd, ["home/userdata"]);
+        expect(Object.values(after).flat().filter(isInternalName)).toEqual([]);
+        expect(after.list).toContain("home/userdata/example-note.txt");
+      }),
+    ),
+  );
+
+  it.live("are left out of matches in a nested worktree", () =>
+    withHome("home", (cwd) =>
+      Effect.gen(function* () {
+        yield* git(cwd, ["init", "-q"]);
+        yield* writeTextFile(cwd, ".gitignore", "nested/\nhome/\n");
+        yield* git(cwd, ["add", ".gitignore"]);
+        yield* git(cwd, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "first"]);
+        yield* git(cwd, ["worktree", "add", "-q", "nested/one"]);
+        const fileSystem = yield* FileSystem.FileSystem;
+        const { secretsDir } = yield* ServerConfig.ServerConfig;
+        yield* writeTextFile(cwd, "nested/one/notes/plain.txt", "text");
+        yield* fileSystem.symlink(secretsDir, `${cwd}/nested/one/linked`);
+        const find = (query: string) => searchWorkspaceEntries({ cwd, query, limit: 10 });
+        expect((yield* find("notes/plain.txt")).entries).toEqual([
+          { path: "nested/one/notes/plain.txt", kind: "file" },
+        ]);
+        expect((yield* find("linked/example-key.bin")).entries).toEqual([]);
+      }),
+    ),
+  );
+
+  it.live("are left out behind a link that is newer than the scan", () =>
+    withHome("home", (base) =>
+      Effect.gen(function* () {
+        const entries = yield* WorkspaceEntries.WorkspaceEntries;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const { secretsDir } = yield* ServerConfig.ServerConfig;
+        const cwd = `${base}/src`;
+        const create = FileFinder.create.bind(FileFinder);
+        vi.spyOn(FileFinder, "create").mockImplementation((options) => {
+          const created = create(options);
+          if (!created.ok) return created;
+          const grep = created.value.grepAsync.bind(created.value);
+          // As fff's watcher does for a link made later: a hit under the link's own name.
+          created.value.grepAsync = async (...args) => {
+            const result = await grep(...args);
+            if (!result.ok) return result;
+            const items = result.value.items.flatMap((item) => [
+              { ...item, relativePath: "late-link", lineContent: `${WORD} key` },
+              item,
+            ]);
+            return { ok: true, value: { ...result.value, items } };
+          };
+          return created;
+        });
+        yield* fileSystem.symlink(`${secretsDir}/example-key.bin`, `${cwd}/late-link`);
+        const { matches } = yield* entries.searchContents({
+          cwd,
+          query: WORD,
+          limit: 50,
+          caseSensitive: true,
+          wholeWord: false,
+          useRegex: false,
+        });
+        expect(matches.map((match) => match.path)).toEqual(["example-note.txt"]);
+      }),
+    ),
+  );
+
+  /** The real path lookups of a content search with hits in 40 files. */
+  const lookups = Effect.fn("lookups")(function* (cwd: string) {
+    const entries = yield* WorkspaceEntries.WorkspaceEntries;
+    for (let index = 0; index < 40; index += 1) {
+      yield* writeTextFile(cwd, `many/file-${index}.txt`, `${WORD} note\n`);
+    }
+    const realpath = vi.spyOn(NodeFSP, "realpath");
+    realpath.mockClear();
+    const { matches } = yield* entries.searchContents({
+      cwd,
+      query: WORD,
+      limit: 100,
+      caseSensitive: true,
+      wholeWord: false,
+      useRegex: false,
+    });
+    expect(matches.length).toBeGreaterThan(40);
+    return realpath.mock.calls.filter(([file]) => String(file).includes("/many/")).length;
+  });
+
+  /** Keeps the content index from being ready, as Git answers until then. */
+  const letGitAnswer = () => {
+    const create = FileFinder.create.bind(FileFinder);
+    vi.spyOn(FileFinder, "create").mockImplementation((options) => {
+      const created = create(options);
+      if (created.ok) {
+        created.value.getScanProgressAsync = async () => ({ ok: false, error: "not ready" });
+      }
+      return created;
+    });
+  };
+
+  it.live("cost an indexed content search one lookup per file", () =>
+    withHome("home", (base) =>
+      Effect.gen(function* () {
+        yield* writeTextFile(base, "src/many/file-0.txt", "text");
+        yield* writeTextFile(base, "src/many/two-lines.txt", `${WORD}\n${WORD}\n`);
+        expect(yield* lookups(`${base}/src`)).toBe(41);
+      }),
+    ),
+  );
+
+  it.live.skipIf(!symlinksSupported)(
+    "are left out when an indexed folder or file becomes a link",
+    () =>
+      withHome("home", (base) =>
+        Effect.gen(function* () {
+          const entries = yield* WorkspaceEntries.WorkspaceEntries;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const { secretsDir } = yield* ServerConfig.ServerConfig;
+          const cwd = `${base}/src`;
+          yield* writeTextFile(secretsDir, "example-key.txt", WORD);
+          yield* writeTextFile(cwd, "folder/example-key.txt", WORD);
+          yield* writeTextFile(cwd, "file", WORD);
+          const find = entries
+            .searchContents({
+              cwd,
+              query: WORD,
+              limit: 50,
+              caseSensitive: true,
+              wholeWord: false,
+              useRegex: false,
+            })
+            .pipe(Effect.map(({ matches }) => matches.map((match) => match.path)));
+          expect(yield* find).toHaveLength(3);
+
+          yield* fileSystem.rename(`${cwd}/folder`, `${base}/moved`);
+          yield* fileSystem.symlink(secretsDir, `${cwd}/folder`);
+          yield* fileSystem.remove(`${cwd}/file`);
+          yield* fileSystem.symlink(`${secretsDir}/example-key.bin`, `${cwd}/file`);
+          expect(yield* find).toEqual(["example-note.txt"]);
+        }),
+      ),
+  );
+
+  it.live.skipIf(!symlinksSupported)(
+    "are left out of a Git content search when a tracked folder or file becomes a link",
+    () =>
+      withHome("home", (base) =>
+        Effect.gen(function* () {
+          letGitAnswer();
+          const entries = yield* WorkspaceEntries.WorkspaceEntries;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const { secretsDir } = yield* ServerConfig.ServerConfig;
+          const cwd = `${base}/src`;
+          yield* writeTextFile(secretsDir, "example-key.txt", WORD);
+          yield* writeTextFile(cwd, "folder/example-key.txt", WORD);
+          yield* writeTextFile(cwd, "file.txt", WORD);
+          yield* git(cwd, ["init", "-q"]);
+          yield* git(cwd, ["add", "."]);
+          yield* git(cwd, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "first"]);
+          const find = entries
+            .searchContents({
+              cwd,
+              query: WORD,
+              limit: 50,
+              caseSensitive: true,
+              wholeWord: false,
+              useRegex: false,
+            })
+            .pipe(Effect.map(({ matches }) => matches.map((match) => match.path)));
+          const ordinary = (yield* find).filter((file) => file.startsWith("example-note"));
+          expect(yield* find).toEqual(
+            expect.arrayContaining([...ordinary, "file.txt", "folder/example-key.txt"]),
+          );
+
+          yield* fileSystem.rename(`${cwd}/folder`, `${base}/moved`);
+          yield* fileSystem.symlink(secretsDir, `${cwd}/folder`);
+          yield* fileSystem.remove(`${cwd}/file.txt`);
+          yield* fileSystem.symlink(`${secretsDir}/example-key.txt`, `${cwd}/file.txt`);
+          expect(ordinary).toContain("example-note.txt");
+          expect(yield* find).toEqual(ordinary);
+        }),
+      ),
+  );
+
+  /** A Git content search where `change` happens once Git has its lines, before it answers. */
+  const searchDuring = Effect.fn("searchDuring")(function* (
+    cwd: string,
+    change: Effect.Effect<void, PlatformError.PlatformError>,
+  ) {
+    letGitAnswer();
+    const entries = yield* WorkspaceEntries.WorkspaceEntries;
+    const vcsProcess = yield* VcsProcess.VcsProcess;
+    const answers: Array<string> = [];
+    const run = vcsProcess.run.bind(vcsProcess);
+    vi.spyOn(vcsProcess, "run").mockImplementation((input) => {
+      const answer = run(input);
+      if (!input.args.includes("grep")) return answer;
+      return answer.pipe(
+        Effect.tap(({ stdout }) => {
+          answers.push(stdout);
+          return Effect.orDie(change);
+        }),
+      );
+    });
+    const { matches } = yield* entries.searchContents({
+      cwd,
+      query: WORD,
+      limit: 50,
+      caseSensitive: true,
+      wholeWord: false,
+      useRegex: false,
+    });
+    return { answers, matches };
+  });
+  const line = `${WORD} behind the link`;
+
+  it.live.skipIf(!symlinksSupported)(
+    "are left out when a folder becomes a link during a Git content search",
+    () =>
+      withHome("home", (base) =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const { secretsDir } = yield* ServerConfig.ServerConfig;
+          const cwd = `${base}/src`;
+          yield* writeTextFile(secretsDir, "example-key.txt", line);
+          yield* writeTextFile(cwd, "folder/example-key.txt", line);
+          yield* git(cwd, ["init", "-q"]);
+          const { answers, matches } = yield* searchDuring(
+            cwd,
+            fileSystem
+              .rename(`${cwd}/folder`, `${base}/moved`)
+              .pipe(Effect.andThen(fileSystem.symlink(secretsDir, `${cwd}/folder`))),
+          );
+          expect(answers).toEqual([expect.stringContaining(line)]);
+          expect(matches.map((match) => match.path)).toContain("example-note.txt");
+          expect(matches.map((match) => match.lineContent)).not.toContain(line);
+        }),
+      ),
+  );
+
+  it.live.skipIf(!symlinksSupported)(
+    "are left out when the workspace link is set elsewhere during a Git content search",
+    () =>
+      withHome("home", (base) =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const { secretsDir, stateDir } = yield* ServerConfig.ServerConfig;
+          const cwd = `${base}/workspace`;
+          yield* writeTextFile(secretsDir, "example-key.txt", line);
+          yield* git(stateDir, ["init", "-q"]);
+          yield* fileSystem.symlink(stateDir, cwd);
+          const { answers, matches } = yield* searchDuring(
+            cwd,
+            fileSystem.remove(cwd).pipe(Effect.andThen(fileSystem.symlink(`${base}/src`, cwd))),
+          );
+          expect(answers).toEqual([expect.stringContaining(line)]);
+          expect(matches.map((match) => match.path)).toEqual(["example-note.txt"]);
+        }),
+      ),
+  );
 });

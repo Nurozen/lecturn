@@ -879,6 +879,7 @@
   "824399675009e523": "El entorno de origen no está conectado.",
   "0be82b1ce2054608": "Ese entorno ejecuta una versión anterior de Lecturn. Actualízalo y vuelve a vincularlo.",
   "c67f4c995f7463d0": "La carpeta de hilos sin proyecto aún no ha llegado a este dispositivo. Inténtalo de nuevo.",
+  "b2ccbf3d965a2331": "El archivo no se guardó porque el disco donde el servidor guarda sus propios datos está lleno o es de solo lectura.",
   "e55530f4783b9162": "Restáuralo desde Nuevo proyecto → Stave para iniciar un hilo.",
   "29d8f46d9cf75b32": "Sin proyecto",
   "0c4f94983b71ebde": "{count, plural, one {¿Quitar el checkout \"{label}\" y eliminar su {count} hilo?} other {¿Quitar el checkout \"{label}\" y eliminar sus {count} hilos?}}",

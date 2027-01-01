@@ -858,12 +858,16 @@ describe("AssetAccess", () => {
       yield* fs.makeDirectory(config.secretsDir, { recursive: true });
       yield* fs.writeFile(stateFile, new Uint8Array(32).fill(7));
       yield* fs.writeFileString(config.dbPath, "SQLite format 3");
+      const copy = path.join(config.stateDir, "unfinished-saves", "example.bin");
+      yield* fs.makeDirectory(path.dirname(copy), { recursive: true });
+      yield* fs.writeFile(copy, new Uint8Array(32).fill(7));
       const root = yield* fs.makeTempDirectoryScoped({ prefix: "lecturn-media-state-" });
       const alias = path.join(root, "alias");
       yield* fs.symlink(stateFile, alias);
       const threadId = ThreadId.make("thread-1");
       for (const resource of [
         { _tag: "media-file", threadId, path: stateFile, disposition: "attachment" },
+        { _tag: "media-file", threadId, path: copy, disposition: "attachment" },
         { _tag: "media-file", threadId, path: alias, disposition: "attachment" },
         {
           _tag: "media-file",

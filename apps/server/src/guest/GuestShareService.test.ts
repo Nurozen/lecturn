@@ -22,6 +22,7 @@ import {
   ThreadId,
   TurnItemId,
 } from "@lecturn/contracts";
+import { symlinksSupported } from "@lecturn/shared/testing/symlinks";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -1823,67 +1824,67 @@ it.effect("serves an image on the host only when an agent reply the guest sees s
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
+/** A shared thread whose agent reply shows `images`, and its guest's session. */
+const sharedWithImage = Effect.fn(function* (id: ThreadId, images: ReadonlyArray<string>) {
+  const eventSink = yield* EventSink.EventSinkV2;
+  const now = yield* DateTime.now;
+  const { orchestrator, guestShares, credential } = yield* shareThreadFor(id);
+  yield* orchestrator.dispatch({
+    type: "message.dispatch",
+    commandId: CommandId.make(`message:${id}`),
+    threadId: id,
+    messageId: MessageId.make(`message:${id}`),
+    text: "Show me",
+    attachments: [],
+    dispatchMode: { type: "defer_start" },
+    createdBy: "user",
+    creationSource: "web",
+  });
+  const runId = (yield* orchestrator.getThreadRecords(id, ["runs"])).runs[0]!.id;
+  yield* eventSink.write({
+    events: [
+      {
+        id: EventId.make(`event:reply:${id}`),
+        type: "turn-item.updated",
+        threadId: id,
+        driver: ProviderDriverKind.make("codex"),
+        providerInstanceId: instanceId,
+        occurredAt: now,
+        payload: {
+          id: TurnItemId.make(`item:reply:${id}`),
+          threadId: id,
+          runId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          title: null,
+          status: "completed",
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          type: "assistant_message",
+          messageId: MessageId.make(`item:reply:${id}`),
+          text: images.map((image) => `![Shot](${image})`).join(" "),
+          streaming: false,
+        },
+      },
+    ],
+  });
+  const { token } = yield* guestShares.redeem({ credential, name: "Sam" });
+  return { guestShares, token };
+});
+
 it.effect("keeps a connected guest's images while other shares come and go", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const directory = yield* fileSystem.makeTempDirectoryScoped();
     const shot = `${directory}/shot.png`;
     yield* fileSystem.writeFile(shot, PNG);
-    const eventSink = yield* EventSink.EventSinkV2;
-    const now = yield* DateTime.now;
-    /** A shared thread whose agent reply shows the screenshot, and its guest's session. */
-    const sharedWithImage = Effect.fn(function* (id: ThreadId) {
-      const { orchestrator, guestShares, credential } = yield* shareThreadFor(id);
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make(`message:${id}`),
-        threadId: id,
-        messageId: MessageId.make(`message:${id}`),
-        text: "Show me",
-        attachments: [],
-        dispatchMode: { type: "defer_start" },
-        createdBy: "user",
-        creationSource: "web",
-      });
-      const runId = (yield* orchestrator.getThreadRecords(id, ["runs"])).runs[0]!.id;
-      yield* eventSink.write({
-        events: [
-          {
-            id: EventId.make(`event:reply:${id}`),
-            type: "turn-item.updated",
-            threadId: id,
-            driver: ProviderDriverKind.make("codex"),
-            providerInstanceId: instanceId,
-            occurredAt: now,
-            payload: {
-              id: TurnItemId.make(`item:reply:${id}`),
-              threadId: id,
-              runId,
-              nodeId: null,
-              providerThreadId: null,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
-              ordinal: 1,
-              title: null,
-              status: "completed",
-              startedAt: now,
-              completedAt: now,
-              updatedAt: now,
-              type: "assistant_message",
-              messageId: MessageId.make(`item:reply:${id}`),
-              text: `![Shot](${shot})`,
-              streaming: false,
-            },
-          },
-        ],
-      });
-      const { token } = yield* guestShares.redeem({ credential, name: "Sam" });
-      return { guestShares, token };
-    });
-
     // This guest's page stays open while more guests than the record keeps open and close theirs.
-    const { guestShares, token } = yield* sharedWithImage(threadId);
+    const { guestShares, token } = yield* sharedWithImage(threadId, [shot]);
     const opened = yield* Deferred.make<void>();
     yield* Stream.runForEach(yield* guestShares.stream(token), () =>
       Deferred.succeed(opened, undefined),
@@ -1891,7 +1892,7 @@ it.effect("keeps a connected guest's images while other shares come and go", () 
     yield* Deferred.await(opened);
     const closedTokens: Array<string> = [];
     for (let index = 0; index < 65; index++) {
-      const other = yield* sharedWithImage(ThreadId.make(`thread:other-${index}`));
+      const other = yield* sharedWithImage(ThreadId.make(`thread:other-${index}`), [shot]);
       const events = yield* guestShares.stream(other.token);
       // The first is built but never read, as for a HEAD request; the rest open and close.
       if (index > 0) yield* Stream.runDrain(Stream.take(events, 2));
@@ -1912,5 +1913,42 @@ it.effect("keeps a connected guest's images while other shares come and go", () 
     assert.equal((yield* Effect.flip(guestShares.media(next.token, shot))).reason, "unavailable");
     yield* Stream.runDrain(Stream.take(yield* guestShares.stream(next.token), 2));
     assert.equal((yield* guestShares.media(next.token, shot)).mimeType, "image/png");
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("shows a guest no image that is one of the server's own files", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const { secretsDir, stateDir } = yield* ServerConfig.ServerConfig;
+    const shown = [`${stateDir}/shot.png`];
+    const hidden = [
+      `${secretsDir}/shot.png`,
+      `${stateDir}/unfinished-saves/shot.png`,
+      `${stateDir}/shot.sqlite.png`,
+    ];
+    yield* fileSystem.makeDirectory(secretsDir, { recursive: true });
+    yield* fileSystem.makeDirectory(`${stateDir}/unfinished-saves`, { recursive: true });
+    for (const image of [...shown, ...hidden]) yield* fileSystem.writeFile(image, PNG);
+    if (yield* fileSystem.exists(secretsDir.toUpperCase())) {
+      hidden.push(`${stateDir}/SECRETS/shot.png`, `${stateDir}/shot.SQLITE.png`);
+    }
+    if (symlinksSupported) {
+      const links = yield* fileSystem.makeTempDirectoryScoped();
+      yield* fileSystem.symlink(`${secretsDir}/shot.png`, `${links}/link.png`);
+      yield* fileSystem.symlink(secretsDir, `${links}/folder`);
+      yield* fileSystem.symlink(`${stateDir}/shot.png`, `${links}/ordinary.png`);
+      hidden.push(`${links}/link.png`, `${links}/folder/shot.png`);
+      shown.push(`${links}/ordinary.png`);
+    }
+
+    const { guestShares, token } = yield* sharedWithImage(threadId, [...shown, ...hidden]);
+    yield* Stream.runDrain(Stream.take(yield* guestShares.stream(token), 2));
+    for (const image of shown) {
+      assert.equal((yield* guestShares.media(token, image)).mimeType, "image/png");
+    }
+    for (const image of hidden) {
+      const error = yield* guestShares.media(token, image).pipe(Effect.flip);
+      assert.equal(error.reason, "unavailable");
+    }
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );

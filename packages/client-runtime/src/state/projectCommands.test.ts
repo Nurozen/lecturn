@@ -6,6 +6,7 @@ import {
   ProjectReadFileError,
   ProjectReadFileInput,
   ProjectReadFileResult,
+  ProjectWriteFileError,
   ThreadId,
   type AuthSessionState,
   type ScopedProjectRef,
@@ -26,6 +27,7 @@ import { AVAILABLE_CONNECTION_STATE, BearerConnectionTarget } from "../connectio
 
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import { errorDisplayMessage, errorI18nMessage } from "../errors/translatable.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import type { EnvironmentProject } from "./models.ts";
 import { createProjectEnvironmentAtoms } from "./projectCommands.ts";
@@ -54,6 +56,7 @@ const makeHarness = Effect.fn("TestProjectCommands.makeHarness")(function* () {
     missing: false,
     contents: "old",
   };
+  const writeResponse: { error?: ProjectWriteFileError } = {};
   const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
     target: new BearerConnectionTarget({
       environmentId: ENVIRONMENT_ID,
@@ -86,9 +89,10 @@ const makeHarness = Effect.fn("TestProjectCommands.makeHarness")(function* () {
               );
             }),
           [WS_METHODS.projectsWriteFile]: () =>
-            Effect.sync(() => {
+            Effect.suspend(() => {
+              if (writeResponse.error) return Effect.fail(writeResponse.error);
               file.byteLength = 10;
-              return { relativePath: "foo" };
+              return Effect.succeed({ relativePath: "foo" });
             }),
           [WS_METHODS.filesystemGetMetadata]: (input: { paths: string[] }) =>
             Effect.sync(() => {
@@ -151,7 +155,40 @@ const makeHarness = Effect.fn("TestProjectCommands.makeHarness")(function* () {
   const openScratch = Effect.exit(
     commands.openScratch.run(registry, { environmentId: ENVIRONMENT_ID, input: {} }),
   );
-  return { registry, storedProject, openScratch, commands, metadataRequests, readResponse };
+  return {
+    registry,
+    storedProject,
+    openScratch,
+    commands,
+    metadataRequests,
+    readResponse,
+    writeResponse,
+  };
+});
+
+describe("writeFile", () => {
+  it.effect("marks only the refusal over the server's own disk for translation", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      const input = { cwd: "/repo", relativePath: "foo", contents: "new" };
+      const refusedWith = Effect.fnUntraced(function* (serverDiskUnwritable?: boolean) {
+        h.writeResponse.error = new ProjectWriteFileError({
+          cwd: "/repo",
+          relativePath: "foo",
+          failure: "operation_failed",
+          serverDiskUnwritable,
+        });
+        return yield* h.commands.writeFile
+          .run(h.registry, { environmentId: ENVIRONMENT_ID, input })
+          .pipe(Effect.flip);
+      });
+      const error = yield* refusedWith(true);
+      expect(errorI18nMessage(error)).toHaveLength(1);
+      // The marked text stands for `message`, so its English has to be the same.
+      expect(errorDisplayMessage(error)).toBe(h.writeResponse.error?.message);
+      expect(errorI18nMessage(yield* refusedWith())).toBeUndefined();
+    }),
+  );
 });
 
 describe("readFile", () => {

@@ -1,5 +1,5 @@
 import { msg } from "gt-i18n";
-import { type MarkedText, markedTextEnglish } from "../errors/translatable.ts";
+import { type MarkedText, markedTextEnglish, withI18nMessage } from "../errors/translatable.ts";
 import {
   type EnvironmentId,
   ProjectId,
@@ -261,6 +261,16 @@ export function createProjectEnvironmentAtoms<R, E>(
         requestGuarded(WS_METHODS.projectsWriteFile, input).pipe(
           Effect.tap((result) =>
             Effect.forEach(writtenFilePaths(input, result), fileMetadata.invalidate),
+          ),
+          Effect.mapError((error) =>
+            error._tag === "ProjectWriteFileError" && error.serverDiskUnwritable
+              ? withI18nMessage(
+                  error,
+                  msg(
+                    "The file was not saved, because the disk where the server keeps its own data is full or read-only.",
+                  ),
+                )
+              : error,
           ),
         ),
       onSuccess: ({ environmentId, input }, registry, result) =>
