@@ -9440,8 +9440,26 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
       );
 
+      it.effect("nothing goes when its folder comes back during the removal", () =>
+        Effect.gen(function* () {
+          const { cwd, worktreePath, driver, during, gitEntry } = yield* makeChangingRemoval();
+          const before = [readFolderState(worktreePath), gitEntry()];
+          NodeFS.renameSync(worktreePath, `${worktreePath}-off`);
+          during.missed = Effect.sync(() => NodeFS.renameSync(`${worktreePath}-off`, worktreePath));
+
+          const error = yield* Effect.flip(
+            driver.removeWorktree({ cwd, path: worktreePath, force: true }),
+          );
+
+          assert.include(error.detail, "is there again");
+          assert.deepEqual([readFolderState(worktreePath), gitEntry()], before);
+        }),
+      );
+
       it.effect.each(
-        symlinksSupported ? (["cannot be looked up", "is missing for a moment"] as const) : [],
+        symlinksSupported
+          ? (["cannot be looked up", "is missing for a moment", "leads nowhere"] as const)
+          : [],
       )("nothing goes when its path %s", (what) =>
         Effect.gen(function* () {
           const { cwd, root, worktreePath, driver, during, gitEntry } =
@@ -9460,14 +9478,26 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             );
           } else {
             during.resolving = Effect.sync(() => NodeFS.unlinkSync(alias));
-            during.missed = link;
+            if (what === "is missing for a moment") during.missed = link;
+            else
+              during.resolving = Effect.sync(() => {
+                NodeFS.unlinkSync(alias);
+                NodeFS.symlinkSync(NodePath.join(root, "nowhere"), alias);
+              });
           }
 
-          const result = yield* Effect.exit(
+          const error = yield* Effect.flip(
             driver.removeWorktree({ cwd, path: alias, force: true }),
           );
 
-          assert.equal(Exit.isSuccess(result), what === "is missing for a moment");
+          assert.include(
+            error.detail,
+            {
+              "cannot be looked up": "cannot resolve",
+              "is missing for a moment": "is there again",
+              "leads nowhere": "connect the disk or delete the link",
+            }[what],
+          );
           assert.deepEqual([readFolderState(worktreePath), gitEntry()], before);
         }),
       );
@@ -9764,33 +9794,70 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       );
     });
 
-    it.effect("prunes stale registrations when removing an already-gone worktree", () =>
-      Effect.gen(function* () {
+    describe("a worktree whose folder is missing", () => {
+      /** Two worktrees on a disk that is off; `other` has a staged file. */
+      const makeMissing = Effect.fn("makeMissing")(function* (
+        what: "plain" | "relative" | "linked" = "plain",
+      ) {
         const cwd = yield* makeTmpDir();
         const { initialBranch } = yield* initRepoWithCommit(cwd);
-        const pathService = yield* Path.Path;
+        if (what === "relative") yield* git(cwd, ["config", "worktree.useRelativePaths", "true"]);
         const fileSystem = yield* FileSystem.FileSystem;
-        const worktreesRoot = yield* makeTmpDir("git-worktrees-");
-        const stalePath = pathService.join(worktreesRoot, "stale");
+        const root = yield* fileSystem.realPath(yield* makeTmpDir("git-worktrees-"));
+        const disk = NodePath.join(root, "disk");
+        NodeFS.mkdirSync(disk);
+        const folder = what === "linked" ? NodePath.join(root, "link") : disk;
+        if (what === "linked") NodeFS.symlinkSync("disk", folder);
         const driver = yield* GitVcsDriver.GitVcsDriver;
+        const [task, other] = [NodePath.join(folder, "ta\u0308sk"), NodePath.join(folder, "other")];
+        for (const [path, newRefName] of [
+          [task, "feature/task"],
+          [other, "feature/other"],
+        ] as const)
+          yield* driver.createWorktree({ cwd, path, refName: initialBranch, newRefName });
+        yield* writeTextFile(other, "staged.txt", "staged");
+        yield* git(other, ["add", "staged.txt"]);
+        NodeFS.renameSync(disk, `${disk}-off`);
+        const entries = () => readFolderState(NodePath.join(cwd, ".git", "worktrees"));
+        const diskOn = Effect.sync(() => NodeFS.renameSync(`${disk}-off`, disk));
+        return { cwd, task, other, driver, entries, diskOn };
+      });
+      const list = (cwd: string) => git(cwd, ["worktree", "list", "--porcelain"]);
 
-        yield* driver.createWorktree({
-          cwd,
-          path: stalePath,
-          refName: initialBranch,
-          newRefName: "feature/stale",
-        });
-        yield* fileSystem.remove(stalePath, { recursive: true });
+      it.effect.each([
+        ...(["plain", "relative"] as const),
+        ...(symlinksSupported ? (["linked"] as const) : []),
+      ])("loses its own entry and leaves the others theirs: %s", (what) =>
+        Effect.gen(function* () {
+          const { cwd, task, other, driver, entries, diskOn } = yield* makeMissing(what);
+          const before = entries();
 
-        yield* driver.removeWorktree({
-          cwd,
-          path: pathService.join(worktreesRoot, "never-registered"),
-        });
+          yield* driver.removeWorktree({ cwd, path: NodePath.join(other, "..", "unknown") });
+          assert.deepEqual(entries(), before);
+          yield* driver.removeWorktree({ cwd, path: task });
 
-        const registered = yield* git(cwd, ["worktree", "list", "--porcelain"]);
-        assert.notInclude(registered, "stale");
-      }),
-    );
+          const listed = yield* list(cwd);
+          assert.notInclude(listed, "feature/task");
+          assert.include(listed, "feature/other");
+          yield* diskOn;
+          assert.equal((yield* git(other, ["status", "--porcelain"])).trim(), "A  staged.txt");
+        }),
+      );
+
+      it.effect("keeps a locked entry and refuses like Git", () =>
+        Effect.gen(function* () {
+          const { cwd, task, driver, entries } = yield* makeMissing();
+          yield* git(cwd, ["worktree", "lock", "--reason", "on a disk", task]);
+          const before = entries();
+
+          for (const force of [false, true]) {
+            const error = yield* Effect.flip(driver.removeWorktree({ cwd, path: task, force }));
+            assert.include(error.detail, "cannot remove a locked working tree, lock reason: on a");
+          }
+          assert.deepEqual(entries(), before);
+        }),
+      );
+    });
   });
 
   describe("remote operations", () => {

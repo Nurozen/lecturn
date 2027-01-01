@@ -1031,11 +1031,11 @@ const make = Effect.gen(function* () {
     }
     const removeOne = Effect.fnUntraced(function* (checkout: TaskFolderCheckout) {
       if (!(yield* exists(checkout.worktreePath))) {
-        // Before layout, a missing checkout is one Git never made. A prune then could delete a
-        // concurrent `git worktree add`'s folder before Git locks it.
+        // Before layout, a missing checkout is one Git never made. Dropping its entry then could
+        // take that of a concurrent `git worktree add` before Git locks it.
         if (laidOut) {
           yield* git
-            .pruneWorktrees({ cwd: checkout.repositoryPath })
+            .pruneWorktrees({ cwd: checkout.repositoryPath, path: checkout.worktreePath })
             .pipe(Effect.ignoreCause({ log: true }));
         }
         return true;

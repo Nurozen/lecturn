@@ -1359,49 +1359,63 @@ describe("a worktree with the server's own files", () => {
       ),
   );
 
-  it.live("says that ignored files are gone when a server starts after they went", () =>
-    runWithStateIn("unused", () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const config = yield* ServerConfig.ServerConfig;
-        yield* fs.makeDirectory(config.worktreesDir, { recursive: true });
-        yield* fs.makeDirectory(config.stateDir, { recursive: true });
-        const path = `${yield* fs.realPath(config.worktreesDir)}/feature`;
-        const stateDir = `${path}/.lecturn/dev`;
-        const scope = yield* Effect.scope;
-        let starts = false;
-        const { service, setThreads, setPolicy } = yield* cleanupFixture().pipe(
-          Effect.provideService(FileSystem.FileSystem, {
-            ...fs,
-            realPath: (target) =>
-              Effect.gen(function* () {
-                if (starts && target === path && !(yield* fs.exists(`${path}/dist`))) {
-                  starts = false;
-                  yield* fs.makeDirectory(stateDir, { recursive: true });
-                  yield* holdServerOwnershipLock(`${stateDir}/server-runtime.json`).pipe(
-                    Effect.provideService(Scope.Scope, scope),
-                    Effect.orDie,
-                  );
-                }
-                return yield* fs.realPath(target);
-              }),
-          }),
-        );
-        yield* fs.makeDirectory(`${path}/dist`);
-        yield* fs.writeFileString(`${path}/dist/out.js`, "built");
-        starts = true;
-        setPolicy("tracked-changes");
-        setThreads([shell({ branch: "feature", worktreePath: path })]);
+  it.live.each(["a server starts in it", "the folder goes"] as const)(
+    "reports what is left when, after the ignored files went, %s",
+    (what) =>
+      runWithStateIn("unused", () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const config = yield* ServerConfig.ServerConfig;
+          yield* fs.makeDirectory(config.worktreesDir, { recursive: true });
+          yield* fs.makeDirectory(config.stateDir, { recursive: true });
+          const path = `${yield* fs.realPath(config.worktreesDir)}/feature`;
+          const stateDir = `${path}/.lecturn/dev`;
+          const scope = yield* Effect.scope;
+          let starts = false;
+          const { service, command, repo, setThreads, setPolicy } = yield* cleanupFixture().pipe(
+            Effect.provideService(FileSystem.FileSystem, {
+              ...fs,
+              realPath: (target) =>
+                Effect.gen(function* () {
+                  if (starts && target === path && !(yield* fs.exists(`${path}/dist`))) {
+                    starts = false;
+                    if (what === "the folder goes") {
+                      yield* fs.rename(path, `${path}-gone`);
+                      return yield* fs.realPath(target);
+                    }
+                    yield* fs.makeDirectory(stateDir, { recursive: true });
+                    yield* holdServerOwnershipLock(`${stateDir}/server-runtime.json`).pipe(
+                      Effect.provideService(Scope.Scope, scope),
+                      Effect.orDie,
+                    );
+                  }
+                  return yield* fs.realPath(target);
+                }),
+            }),
+          );
+          yield* fs.makeDirectory(`${path}/dist`);
+          yield* fs.writeFileString(`${path}/dist/out.js`, "built");
+          starts = true;
+          setPolicy("tracked-changes");
+          setThreads([shell({ branch: "feature", worktreePath: path })]);
 
-        const report = yield* service.runNow;
+          const report = yield* service.runNow;
 
-        expect(report.entries.find((entry) => entry.path === path)).toMatchObject({
-          outcome: "kept",
-          reason: "Holds Lecturn's own files, and part of it was already removed",
-        });
-        expect(yield* fs.exists(`${path}/tracked.txt`)).toBe(true);
-      }),
-    ),
+          const result = report.entries.find((entry) => entry.path === path);
+          if (what === "the folder goes") {
+            expect(result?.outcome).toBe("removed");
+            expect(yield* fs.exists(`${path}-gone`)).toBe(true);
+            const { stdout } = yield* command(repo, ["worktree", "list", "--porcelain"]);
+            expect(stdout).not.toContain("/feature");
+            return;
+          }
+          expect(result).toMatchObject({
+            outcome: "kept",
+            reason: "Holds Lecturn's own files, and part of it was already removed",
+          });
+          expect(yield* fs.exists(`${path}/tracked.txt`)).toBe(true);
+        }),
+      ),
   );
 
   it.live("keeps a task folder whole", () =>

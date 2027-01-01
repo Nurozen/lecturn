@@ -1037,6 +1037,35 @@ it.live.each(
   ),
 );
 
+it.live("leaves Git's entry of another missing worktree when a checkout is already gone", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, run, repository } = yield* fixture;
+      const shop = path.join(tmp, "shop");
+      const api = yield* repository("shop/api");
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(api);
+      const { taskFolder } = yield* create("feature");
+      const other = path.join(tmp, "other");
+      yield* run(api, "worktree", "add", "-q", "-b", "other", other);
+      yield* fileSystem.rename(other, `${other}-off`);
+      yield* fileSystem.remove(path.join(taskFolder.root, "api"), { recursive: true });
+
+      const { kept } = yield* (yield* TaskFolders.TaskFolders).remove({
+        root: taskFolder.root,
+        force: true,
+        forget: true,
+        projectCommands: "permitted",
+      });
+
+      assert.deepEqual(kept, []);
+      const listed = yield* run(api, "worktree", "list", "--porcelain");
+      assert.notInclude(listed, taskFolder.root);
+      assert.include(listed, other);
+    }),
+  ),
+);
+
 it.live.skipIf(!symlinksSupported)(
   "removes a task folder whose worktrees folder was moved and linked",
   () =>

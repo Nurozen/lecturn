@@ -498,8 +498,10 @@ export class GitVcsDriver extends Context.Service<
     readonly removeWorktree: (
       input: GitRemoveWorktreeInput,
     ) => Effect.Effect<void, GitCommandError>;
+    /** Drops Git's entries of missing worktrees: every one, or only the one of `path`. */
     readonly pruneWorktrees: (input: {
       readonly cwd: string;
+      readonly path?: string;
     }) => Effect.Effect<void, GitCommandError>;
     readonly listWorktreePaths: (cwd: string) => Effect.Effect<string[], GitCommandError>;
     readonly deleteLocalBranch: (
