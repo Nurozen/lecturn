@@ -260,20 +260,13 @@ const takesFeedback = (request: OrchestrationV2RuntimeRequest) =>
   request.responseCapability.type === "live" &&
   request.responseCapability.supportsFeedback === true;
 
-/** Whether an open approval must be marked once its turn completed: only an agent can still wait. */
+/** Whether an open approval that its completed turn kept must be marked: only an agent still waits. */
 const isUnmarkedApproval = ({ kind, status, background }: OrchestrationV2RuntimeRequest) =>
   status === "pending" &&
   background === undefined &&
   kind !== "user_input" &&
   kind !== "dynamic_tool_call" &&
   kind !== "auth_refresh";
-const afterTurn = (
-  request: OrchestrationV2RuntimeRequest,
-  mark: boolean,
-): OrchestrationV2RuntimeRequest => ({
-  ...withoutFeedback(request),
-  ...(mark && isUnmarkedApproval(request) ? { background: {} } : {}),
-});
 
 /** The question an event shows to the user, or null for every other event. */
 const openedQuestion = ({ event, threadId }: ProviderEventIngestInput) => {
@@ -436,7 +429,10 @@ export const layer: Layer.Layer<
                 type: "runtime-request.updated",
                 threadId,
                 nodeId: request.nodeId,
-                payload: afterTurn(request, outlives(request)),
+                payload: {
+                  ...withoutFeedback(request),
+                  ...(outlives(request) && isUnmarkedApproval(request) ? { background: {} } : {}),
+                },
               }),
             );
             return events.length === 0 ? [] : yield* eventSink.write({ events });
@@ -788,21 +784,18 @@ export const layer: Layer.Layer<
               const { runtimeRequest } = input.event;
               const threadId = input.event.threadId ?? input.threadId;
               const { providerTurns } =
-                (takesFeedback(runtimeRequest) || isUnmarkedApproval(runtimeRequest)) &&
-                runtimeRequest.providerTurnId !== null
+                takesFeedback(runtimeRequest) && runtimeRequest.providerTurnId !== null
                   ? yield* projections.getThreadRecords(threadId, ["providerTurns"], {
                       providerTurnIds: [runtimeRequest.providerTurnId],
                     })
                   : { providerTurns: [] };
-              const ended = providerTurns.find(hasEnded);
               return [
                 yield* makeDomainEvent(input, {
                   type: "runtime-request.updated",
                   threadId,
-                  payload:
-                    ended === undefined
-                      ? runtimeRequest
-                      : afterTurn(runtimeRequest, ended.status === "completed"),
+                  payload: providerTurns.some(hasEnded)
+                    ? withoutFeedback(runtimeRequest)
+                    : runtimeRequest,
                   nodeId: runtimeRequest.nodeId,
                 }),
               ];

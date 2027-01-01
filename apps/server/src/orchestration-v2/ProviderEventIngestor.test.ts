@@ -1967,17 +1967,15 @@ layer("ProviderEventIngestorV2", (it) => {
     (["command", "mcp-elicitation", "user_input"] as const).flatMap((kind) =>
       turnEnds.map((status) => [kind, status] as const),
     ),
-  )("marks a %s question stored after its turn only when that turn %s", ([kind, status]) =>
+  )("leaves a %s question without a mark when it is stored after its turn %s", ([kind, status]) =>
     Effect.gen(function* () {
       const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
       const { question, ingest, turnEnded } = yield* lateOpening(kind);
       const asked = question("late");
       yield* ingest(ingestor, turnEnded(status));
       yield* Effect.forEach(asked.opening, (event) => ingest(ingestor, event));
-      assert.deepEqual(
-        yield* asked.background,
-        status === "completed" && kind !== "user_input" ? {} : undefined,
-      );
+      assert.isUndefined(yield* asked.background, "only the provider knows that an agent asks");
+      assert.deepEqual(yield* asked.stored, stillAsked);
     }),
   );
 

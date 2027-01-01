@@ -2725,6 +2725,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         nativeRequestId: native.id,
       });
       const nodeId = idAllocator.derive.approvalNode({ requestId });
+      const running = [...threads.values()].some(({ active }) => active === turn);
       const request: OrchestrationV2RuntimeRequest = {
         id: requestId,
         nodeId,
@@ -2735,6 +2736,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         responseCapability: { type: "live", providerSessionId: input.providerSessionId },
         createdAt: now,
         resolvedAt: null,
+        // Only a background child still asks for a turn that has ended.
+        ...(body.type === "approval_request" && !running ? { background: {} } : {}),
       };
       const node: OrchestrationV2ExecutionNode = {
         id: nodeId,
