@@ -3,7 +3,10 @@ import {
   type ProviderApprovalOption,
   type RuntimeRequestId,
 } from "@lecturn/contracts";
-import { CONNECTED_APP_TOOL_OPTIONS } from "@lecturn/client-runtime/state/thread-requests";
+import {
+  CONNECTED_APP_TOOL_OPTIONS,
+  NEW_REQUEST_GUARD_MS,
+} from "@lecturn/client-runtime/state/thread-requests";
 import { msg, useGT, useMessages } from "gt-react";
 import { memo, useState } from "react";
 import { EllipsisIcon, TriangleAlertIcon } from "lucide-react";
@@ -44,9 +47,6 @@ const DEFAULT_APPROVAL_OPTIONS = [
     label: msg("Approve", { $context: "verb, response to an approval request" }),
   },
 ] satisfies ReadonlyArray<ProviderApprovalOption>;
-
-/** A second click meant for the last request must not answer the one that took its place. */
-const NEW_REQUEST_GUARD_MS = 500;
 
 export const ComposerPendingApprovalActions = memo(function ComposerPendingApprovalActions({
   presentation = "composer",

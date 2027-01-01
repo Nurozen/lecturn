@@ -116,9 +116,10 @@ export function nextThreadAnnouncement(
 ): ThreadAnnouncement {
   const turn = nextTurnAnnouncement(previous, next, resolve);
   if (previous === null) return turn;
-  const { pinnedRequestIds: known = [], requestId } = previous.snapshot;
+  const { pinnedRequestIds: known = [], requestId, status } = previous.snapshot;
   // One that is pinned as its turn ends was announced while the turn waited for it.
-  const asked = next.pinnedRequestIds?.some((id) => id !== requestId && !known.includes(id));
+  const announced = status === "approval" ? requestId : null;
+  const asked = next.pinnedRequestIds?.some((id) => id !== announced && !known.includes(id));
   if (!asked) return turn;
   const text = resolve(THREAD_STATUS_TEXT.approval);
   const { announcement } = turn;

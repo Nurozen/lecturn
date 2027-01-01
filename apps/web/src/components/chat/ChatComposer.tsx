@@ -63,7 +63,12 @@ import {
 } from "@lecturn/contracts";
 import type { EnvironmentConnectionPresentation } from "@lecturn/client-runtime/connection";
 import { settlePromise, squashAtomCommandFailure } from "@lecturn/client-runtime/state/runtime";
-import { DECLINES_WAITING_REQUEST_HINT } from "@lecturn/client-runtime/state/thread-requests";
+import {
+  type ApprovalCardPage,
+  approvalCardQueue,
+  DECLINES_WAITING_REQUEST_HINT,
+  shownCardApproval,
+} from "@lecturn/client-runtime/state/thread-requests";
 import * as Schema from "effect/Schema";
 import { formatComposerModelMention } from "@lecturn/client-runtime/composer-model-mentions";
 import { isPasteAsTextShortcut } from "@lecturn/client-runtime/text-paste";
@@ -260,7 +265,6 @@ import {
   appApprovalTestId,
   approvalReplacesComposer,
   approvalSendBlockReason,
-  composerCardApprovals,
 } from "./composerApprovalState";
 import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
 import { resolveComposerMenuActiveItemId } from "./composerMenuHighlight";
@@ -734,27 +738,20 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const answeredBySend = shownPendingApprovals.filter(
     (approval) => approval.background === undefined,
   );
-  const cardApprovals = composerCardApprovals({
+  // Lecturn: provider approvals ask on their timeline row, except in the embed's narrow pane.
+  const cardApprovals = approvalCardQueue({
     activeApproval: activePendingApproval,
-    shownApprovals: shownPendingApprovals,
-    embedded: composerEmbedded,
+    approvals: shownPendingApprovals,
+    asksEvery: composerEmbedded,
     answeringQuestion: incomingPendingUserInputs.length > 0,
   });
   const firstCardApproval = cardApprovals[0] ?? null;
-  // Paging lasts until another approval comes first, such as one that holds the turn.
-  const [pagedApproval, setPagedApproval] = useState<{
-    readonly first: RuntimeRequestId;
-    readonly shown: RuntimeRequestId;
-  } | null>(null);
-  const cardApprovalIndex =
-    pagedApproval === null || pagedApproval.first !== firstCardApproval?.requestId
-      ? 0
-      : Math.max(
-          0,
-          cardApprovals.findIndex((approval) => approval.requestId === pagedApproval.shown),
-        );
-  const composerCardApproval = cardApprovals[cardApprovalIndex] ?? null;
-  const nextCardApproval = cardApprovals[(cardApprovalIndex + 1) % cardApprovals.length];
+  const [approvalPage, setApprovalPage] = useState<ApprovalCardPage | null>(null);
+  const {
+    approval: composerCardApproval,
+    position: cardApprovalPosition,
+    next: nextApprovalPage,
+  } = shownCardApproval(cardApprovals, approvalPage);
   const pinnedCardApproval = composerCardApproval?.background !== undefined;
   const holdingUserInput = incomingPendingUserInputs[0]
     ? heldRequestIds.has(incomingPendingUserInputs[0].requestId)
@@ -3970,17 +3967,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       <ComposerPendingApprovalPanel
                         approval={composerCardApproval}
                         pendingCount={cardApprovals.length}
-                        position={cardApprovalIndex + 1}
+                        position={cardApprovalPosition}
                         onNext={
-                          // Without a pinned one among them, they are answered in order.
-                          nextCardApproval !== undefined &&
-                          cardApprovals.some((approval) => approval.background !== undefined)
-                            ? () =>
-                                setPagedApproval({
-                                  first: cardApprovals[0]!.requestId,
-                                  shown: nextCardApproval.requestId,
-                                })
-                            : undefined
+                          nextApprovalPage === null
+                            ? undefined
+                            : () => setApprovalPage(nextApprovalPage)
                         }
                       />
                     </ComposerBanner.Content>

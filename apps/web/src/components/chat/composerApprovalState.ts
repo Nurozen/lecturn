@@ -22,28 +22,6 @@ export function approvalReplacesComposer(approval: PendingApproval | null): bool
 }
 
 /**
- * What the card above the message box asks, in order. Provider approvals ask on their timeline row,
- * an app tool approval keeps its card above a live composer, and the embed's narrow pane asks every
- * approval in the card. Those of background agents stay pinned behind them, but give way to a typed
- * question, which the message box itself answers.
- */
-export function composerCardApprovals(input: {
-  readonly activeApproval: PendingApproval | null;
-  readonly shownApprovals: ReadonlyArray<PendingApproval>;
-  readonly embedded: boolean;
-  readonly answeringQuestion: boolean;
-}): ReadonlyArray<PendingApproval> {
-  const { activeApproval, shownApprovals, embedded, answeringQuestion } = input;
-  const asking = shownApprovals.filter((approval) =>
-    embedded
-      ? activeApproval !== null && approval.background === undefined
-      : approval.connectedAppTool !== undefined,
-  );
-  const pinned = shownApprovals.filter((approval) => approval.background !== undefined);
-  return answeringQuestion ? asking : [...asking, ...pinned];
-}
-
-/**
  * A send declines every shown approval, so any app tool among them blocks it, whatever order they
  * arrived in. `shownApprovals` leaves out what the typing guard holds, which a send leaves pending.
  */

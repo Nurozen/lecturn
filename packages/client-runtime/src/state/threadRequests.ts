@@ -103,6 +103,65 @@ export function askingAgentText(
     : resolve(msg('Asked by background agent "{name}"', { name: agentName }));
 }
 
+/**
+ * What the card above the message box asks, in order. `asksEvery` is for clients whose thread shows
+ * no buttons of its own; otherwise only app tools ask here. Pinned approvals come last and give way
+ * to a typed question, which the message box itself answers.
+ */
+export function approvalCardQueue(input: {
+  readonly activeApproval: ThreadPendingApproval | null;
+  readonly approvals: ReadonlyArray<ThreadPendingApproval>;
+  readonly asksEvery: boolean;
+  readonly answeringQuestion: boolean;
+}): ReadonlyArray<ThreadPendingApproval> {
+  const { activeApproval, approvals, asksEvery, answeringQuestion } = input;
+  const asking = approvals.filter((approval) =>
+    asksEvery
+      ? activeApproval !== null && approval.background === undefined
+      : approval.connectedAppTool !== undefined,
+  );
+  const pinned = approvals.filter((approval) => approval.background !== undefined);
+  return answeringQuestion ? asking : [...asking, ...pinned];
+}
+
+export interface ApprovalCardPage {
+  readonly first: RuntimeRequestId;
+  readonly shown: RuntimeRequestId;
+}
+
+/**
+ * The approval the card shows. Paging lasts until another one comes first, such as one that holds
+ * the turn. `next` is null where no pinned one waits: the others are answered in order.
+ */
+export function shownCardApproval(
+  queue: ReadonlyArray<ThreadPendingApproval>,
+  page: ApprovalCardPage | null,
+): {
+  readonly approval: ThreadPendingApproval | null;
+  readonly position: number;
+  readonly next: ApprovalCardPage | null;
+} {
+  const first = queue[0];
+  if (first === undefined) return { approval: null, position: 0, next: null };
+  const paged =
+    page?.first === first.requestId
+      ? queue.findIndex((approval) => approval.requestId === page.shown)
+      : 0;
+  const index = Math.max(0, paged);
+  const next = queue[(index + 1) % queue.length]!;
+  return {
+    approval: queue[index]!,
+    position: index + 1,
+    next:
+      queue.length > 1 && queue.some((approval) => approval.background !== undefined)
+        ? { first: first.requestId, shown: next.requestId }
+        : null,
+  };
+}
+
+/** A second tap meant for the last request must not answer the one that took its place. */
+export const NEW_REQUEST_GUARD_MS = 500;
+
 export const PINNED_APPROVAL_NOTE = msg("Messages you send leave this open");
 /** The message box's hint while a pinned approval shows beside the one that the text answers. */
 export const DECLINES_WAITING_REQUEST_HINT = msg(

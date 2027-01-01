@@ -22,6 +22,7 @@ import * as Cause from "effect/Cause";
 import { applyOrchestrationV2ProjectionEvent } from "./orchestrationV2Projection.ts";
 import { v2Now, v2Projection, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 import {
+  approvalCardQueue,
   askingAgentText,
   createQuestionHistoryProjector,
   createChildThreadApprovalsAtom,
@@ -34,6 +35,7 @@ import {
   pruneResolvedUserInputDrafts,
   resolvedQuestionDraftKeys,
   seedUserInputDraftAnswers,
+  shownCardApproval,
   userInputDraftKey,
   type ApprovalResponder,
   type ThreadRequestsResolved,
@@ -570,6 +572,58 @@ describe("pending approvals of background agents", () => {
     expect(derive(withAskingAgent(line, agent), agent).reason).toBe(line);
     expect(derive(line, undefined).reason).toBe(line);
     expect(derive(line, agent, ProviderTurnId.make("asked-during-this-turn")).reason).toBe(line);
+  });
+});
+
+describe("the approval card above the message box", () => {
+  const approval = (id: string, extra?: Partial<ThreadPendingApproval>): ThreadPendingApproval => ({
+    requestId: RuntimeRequestId.make(id),
+    requestKind: "command",
+    createdAt: "2026-10-25T00:00:00.000Z",
+    responseCapability: "live",
+    ...extra,
+  });
+  const own = approval("own");
+  const docs = approval("docs", { background: { agentName: "Update the docs" } });
+  const tests = approval("tests", { background: {} });
+  const app = approval("app", {
+    connectedAppTool: {
+      appId: AppId.make("dev.rocketwright.app"),
+      appName: "RocketWright",
+      toolName: "rw_simulate",
+      reason: null,
+      source: "static",
+    },
+  });
+
+  it("asks pinned approvals last, and leaves the place to a typed question", () => {
+    const queue = (asksEvery: boolean, answeringQuestion: boolean) =>
+      approvalCardQueue({
+        activeApproval: own,
+        approvals: [docs, own, app],
+        asksEvery,
+        answeringQuestion,
+      });
+    expect(queue(false, false)).toEqual([app, docs]);
+    expect(queue(false, true)).toEqual([app]);
+    expect(queue(true, false)).toEqual([own, app, docs]);
+    expect(queue(true, true)).toEqual([own, app]);
+  });
+
+  it("pages in a circle until another approval comes first", () => {
+    const start = shownCardApproval([docs, tests], null);
+    expect(start).toMatchObject({ approval: docs, position: 1 });
+    const second = shownCardApproval([docs, tests], start.next);
+    expect(second).toMatchObject({ approval: tests, position: 2 });
+    expect(shownCardApproval([docs, tests], second.next)).toMatchObject({ approval: docs });
+    expect(shownCardApproval([own, docs, tests], start.next)).toMatchObject({ approval: own });
+    expect(shownCardApproval([docs], start.next)).toEqual({
+      approval: docs,
+      position: 1,
+      next: null,
+    });
+    expect(shownCardApproval([own, app], null).next).toBeNull();
+    expect(shownCardApproval([], null).approval).toBeNull();
   });
 });
 

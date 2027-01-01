@@ -68,6 +68,10 @@ describe("nextThreadAnnouncement", () => {
     ).toEqual(["Working", "Needs approval", "Needs approval", "Done", "Needs approval"]);
     expect(speak([busy(), pinned(done, "pinned-1")])).toEqual(["Done. Needs approval"]);
     expect(speak([pinned(done, "pinned-1")])).toEqual([]);
+    // The thread list can name the request before the thread's detail pins it.
+    expect(
+      speak([busy(), { ...busy(), requestId: "pinned-1" }, pinned(busy(), "pinned-1")]),
+    ).toEqual(["Needs approval"]);
   });
 
   it("says Working once when a send looks idle before its run appears", () => {
