@@ -263,6 +263,16 @@ it.layer(DatabaseMaintenance.layer.pipe(Layer.provideMerge(NodeServices.layer)))
           assert.deepEqual(yield* sql`SELECT value FROM retained_data`, [{ value: "keep" }]);
         }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath, readonly: true })));
 
+        // An older version left with the request must not repair data that a newer one updated.
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`INSERT INTO effect_sql_migrations (migration_id, name)
+            SELECT MAX(migration_id) + 1, 'FromNewer' FROM effect_sql_migrations`;
+        }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+        yield* fs.writeFileString(files.request, "");
+        yield* DatabaseMaintenance.runRequestedReclaim(dbPath);
+        assert.include(yield* fs.readFileString(files.failure), "FromNewer");
+
         const brokenPath = path.join(baseDir, "broken", "statev2.sqlite");
         const broken = DatabaseMaintenance.reclaimFiles(path, brokenPath);
         yield* fs.makeDirectory(path.dirname(brokenPath));

@@ -2,6 +2,7 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
@@ -10,10 +11,12 @@ import * as SqlError from "effect/sql/SqlError";
 import { SERVER_DATA_UPDATE_FINISHED, SERVER_DATA_UPDATE_STARTED } from "@lecturn/contracts";
 import * as NodeSqliteClient from "@lecturn/shared/nodeSqliteClient";
 
+import { refuseNewerDatabase } from "./databaseMigrationHead.ts";
 import { hasPendingMigrations, runMigrations } from "./Migrations.ts";
 import { initializeV2Database } from "./initializeV2Database.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
+import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
 
 const WAL_SIZE_LIMIT_BYTES = 128 * 1024 * 1024;
 
@@ -207,20 +210,55 @@ export const layerMemory = Layer.provideMerge(
   NodeSqliteClient.layer({ filename: ":memory:" }),
 );
 
-const makeLayerConfig = <E, R>(
+const makeLayerConfig = <E, R, E2, R2>(
   fromPath: (dbPath: string) => Layer.Layer<SqlClient.SqlClient, E, R>,
+  checkVersion: (dbPath: string) => Effect.Effect<void, E2, R2>,
 ) =>
   Layer.unwrap(
     Effect.gen(function* () {
       const { dbPath } = yield* ServerConfig.ServerConfig;
+      yield* checkVersion(dbPath).pipe(
+        Effect.mapError((error) =>
+          SqlError.isSqlError(error) && hasSqliteCode(error, DAMAGED_SQLITE_CODES)
+            ? damagedDatabaseError(dbPath, error)
+            : error,
+        ),
+      );
       yield* initializeV2Database(dbPath);
       return fromPath(dbPath);
     }),
   );
 
-export const layerConfig = makeLayerConfig(layerFromPath);
+// The newer server that runs on this home keeps its data in order, and an SSH launcher's older CLI
+// must still be able to pair with it. With no server, the command would write on its own. An older
+// server owns the home too until it has refused, but only a running one publishes its state.
+const refuseNewerDatabaseWithoutServer = Effect.fn("refuseNewerDatabaseWithoutServer")(function* (
+  dbPath: string,
+) {
+  const { serverRuntimeStatePath } = yield* ServerConfig.ServerConfig;
+  yield* refuseNewerDatabase(dbPath).pipe(
+    Effect.catchTags({
+      NewerDatabaseError: (error) =>
+        ServerOwnership.holdServerOwnershipLock(serverRuntimeStatePath).pipe(
+          Effect.andThen(Effect.fail(error)),
+          Effect.catchTags({
+            ServerAlreadyRunningError: () =>
+              readLiveServerRuntimeState(serverRuntimeStatePath).pipe(
+                Effect.flatMap((state) =>
+                  Option.isSome(state) ? Effect.void : Effect.fail(error),
+                ),
+              ),
+          }),
+          Effect.scoped,
+        ),
+    }),
+  );
+});
+
+export const layerConfig = makeLayerConfig(layerFromPath, refuseNewerDatabase);
 
 /** For CLI commands: pending migrations run only while no server owns the Lecturn home. */
 export const layerCliConfig = makeLayerConfig(
   makeLayerFromPath(() => makeLayerSetup(runMigrationsAsOwner())),
+  refuseNewerDatabaseWithoutServer,
 );

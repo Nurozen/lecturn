@@ -130,6 +130,9 @@ export interface ServiceLauncherContext {
   readonly protocol: SupportedLauncherProtocol;
   readonly childVersion: string;
   readonly update?: ServiceUpdateRecord;
+  /** This launcher waits when a server refuses a newer version's data. Older ones exit, and
+      launchd starts them again within seconds. */
+  readonly waitsOnNewerDatabase?: boolean;
 }
 
 export type ServiceLauncherChildMessage =
@@ -346,6 +349,7 @@ export function decodeServiceLauncherContext(value: string): ServiceLauncherCont
     protocol: parsed.protocol,
     childVersion: parsed.childVersion,
     ...(update === undefined ? {} : { update }),
+    ...(parsed.waitsOnNewerDatabase === true ? { waitsOnNewerDatabase: true } : {}),
   };
 }
 

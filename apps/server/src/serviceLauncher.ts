@@ -64,6 +64,9 @@ const LOCK_ATTEMPTS = 240;
 // Match contracts' SERVER_EXIT_CODE_STATE_DIR_OWNED without depending on Effect.
 const STATE_DIR_OWNED_EXIT_CODE = 78;
 const STATE_DIR_OWNER_POLL_MS = 30_000;
+// Match contracts' SERVER_EXIT_CODE_NEWER_DATABASE.
+const NEWER_DATABASE_EXIT_CODE = 76;
+const NEWER_DATABASE_RETRY_MS = 5 * 60_000;
 
 type TerminalStatus = "committed" | "rolled-back" | "failed";
 type ChildRole = "active" | "trial";
@@ -935,6 +938,7 @@ export class Launcher {
   readonly #serviceUnit: ServiceUnit | undefined;
   readonly #environment: Readonly<NodeJS.ProcessEnv>;
   readonly #stateDirOwnerPollMs: number;
+  readonly #newerDatabaseRetryMs: number;
   #stateDirFreeProbes = 0;
   readonly #output: number | undefined;
   readonly #lockPath: string | undefined;
@@ -949,6 +953,7 @@ export class Launcher {
       readonly serviceUnit?: ServiceUnit;
       readonly environment?: Readonly<NodeJS.ProcessEnv>;
       readonly stateDirOwnerPollMs?: number;
+      readonly newerDatabaseRetryMs?: number;
       /** Launcher and server output, for managers that cannot redirect it. */
       readonly output?: number;
       /** Makes this the only launcher for its home; a replacement waits for the one stopping. */
@@ -959,6 +964,7 @@ export class Launcher {
   ) {
     this.#baseDir = baseDir;
     this.#stateDirOwnerPollMs = options.stateDirOwnerPollMs ?? STATE_DIR_OWNER_POLL_MS;
+    this.#newerDatabaseRetryMs = options.newerDatabaseRetryMs ?? NEWER_DATABASE_RETRY_MS;
     this.#backupSpaceProbe = options.backupSpaceProbe;
     this.#serviceUnit = options.serviceUnit;
     this.#environment = { ...(options.environment ?? process.env) };
@@ -1245,6 +1251,7 @@ export class Launcher {
       protocol: SERVICE_LAUNCHER_PROTOCOL,
       childVersion: version,
       ...(update === undefined ? {} : { update }),
+      waitsOnNewerDatabase: true,
     };
     const spawnArguments = runtimeSpawnArguments(paths);
     const appendStdout = this.#output === undefined && isRegularFile(1);
@@ -1506,6 +1513,10 @@ export class Launcher {
       await this.#startTrial(pending);
       return;
     }
+    if (code === NEWER_DATABASE_EXIT_CODE) {
+      this.#retryOnNewerDatabase(child.version);
+      return;
+    }
     if (
       await this.#deferForDiskSpace(() =>
         this.#startChild(child.version, "active", this.#state.update),
@@ -1513,6 +1524,24 @@ export class Launcher {
     )
       return;
     throw new Error(`Active child exited unexpectedly (${String(code ?? signal ?? "unknown")}).`);
+  }
+
+  // Exiting would make launchd start the refused server again every few seconds, for good. The
+  // person installs the newer version, which restarts the service, or puts back older data.
+  #retryOnNewerDatabase(version: string): void {
+    this.#releaseServing();
+    this.#log(
+      `[service-launcher] lecturn@${version} did not start, because a newer version of Lecturn updated its data. This service tries again every few minutes.\n`,
+    );
+    this.#timer = setTimeout(
+      () =>
+        this.#enqueue(async () => {
+          if (this.#stopping || this.#child !== null) return;
+          await this.#claimServing();
+          await this.#startChild(version, "active", this.#state.update);
+        }),
+      this.#newerDatabaseRetryMs,
+    );
   }
 
   // Stay idle until the lock frees to avoid supervisor restart loops. A pending update resumes its

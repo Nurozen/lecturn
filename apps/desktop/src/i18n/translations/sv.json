@@ -16,6 +16,7 @@
   "81b0e0779b6e471a": "Lecturn öppnas när det är klart. Det kan ta flera minuter.",
   "876d49fbe5a8b3e7": "Du kan avsluta. Uppdateringen börjar då om nästa gång du öppnar Lecturn.",
   "3874c9f538653a6d": "Avsluta",
+  "fd285244986ceaa8": "En nyare version av Lecturn har uppdaterat dina data, så den här versionen kan inte öppna dem. Den här versionen har inte ändrat dina data. Installera den nyare versionen igen eller lägg tillbaka en kopia av dina data som du gjorde före uppdateringen.",
   "4825d2a18a5fc093": "Kopiera detaljer",
   "0eec8b51246f5e2c": "Servern skrev ingen utdata.",
   "5ad2ed99207d40bd": "Version {version}. Lecturn försöker igen i bakgrunden. Loggar: {logDir}",

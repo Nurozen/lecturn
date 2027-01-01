@@ -16,6 +16,7 @@
   "81b0e0779b6e471a": "Lecturn se abrirá cuando termine. Puede tardar varios minutos.",
   "876d49fbe5a8b3e7": "Puedes salir. La actualización empezará de nuevo la próxima vez que abras Lecturn.",
   "3874c9f538653a6d": "Salir",
+  "fd285244986ceaa8": "Una versión más reciente de Lecturn actualizó tus datos, así que esta versión no puede abrirlos. Esta versión no cambió tus datos. Vuelve a instalar la versión más reciente o restaura una copia de tus datos que hayas hecho antes de la actualización.",
   "4825d2a18a5fc093": "Copiar detalles",
   "0eec8b51246f5e2c": "El servidor no escribió ninguna salida.",
   "5ad2ed99207d40bd": "Versión {version}. Lecturn lo vuelve a intentar en segundo plano. Registros: {logDir}",

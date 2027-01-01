@@ -17,6 +17,7 @@ import { Command, Flag } from "effect/cli";
 
 import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
 import { rebuildMessageSearch } from "../src/orchestration-v2/messageSearchIndex.ts";
+import { newerMigrations, recordedMigrations } from "../src/persistence/databaseMigrationHead.ts";
 import { runMigrations } from "../src/persistence/Migrations.ts";
 import * as HostProcess from "@lecturn/shared/HostProcess";
 import * as NodeSqliteClient from "@lecturn/shared/nodeSqliteClient";
@@ -679,6 +680,11 @@ export const runMigrateDevDb = Effect.fn("runMigrateDevDb")(function* (
       Effect.provide(NodeSqliteClient.layer({ filename: snapshotPath })),
       wrapPhase("migrate", snapshotPath),
     );
+    if (newerMigrations(recordedMigrations(snapshotPath) ?? []).length > 0) {
+      yield* Console.warn(
+        "Warning: a newer Lecturn updated this data, so a server from this checkout refuses it. Set LECTURN_DEV_ALLOW_NEWER_DATABASE=1 to start it anyway.",
+      );
+    }
 
     yield* Console.log(
       `Pruning to ${input.projects} projects, ${input.threadsPerProject} stopped threads each...`,
