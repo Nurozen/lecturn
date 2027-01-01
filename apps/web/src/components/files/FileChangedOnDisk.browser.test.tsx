@@ -249,6 +249,8 @@ async function setup(
   files += 1;
   otherFile = `other-${files}.ts`;
   const relativePath = options.relativePath ?? `file-${files}.ts`;
+  // A new listener would close the save session, which writes the draft at once.
+  const onPendingChange = vi.fn();
   const panel = (workspaceMutationId: string | null = null, path = relativePath) => (
     <div style={{ width: 700, height: 200, display: "flex", flexDirection: "column" }}>
       <FilePreviewPanel
@@ -266,7 +268,7 @@ async function setup(
         onOpenFile={vi.fn()}
         onNavigateFolder={vi.fn()}
         folderTrail={undefined}
-        onPendingChange={vi.fn()}
+        onPendingChange={onPendingChange}
         selectedFilePending={false}
         workspaceMutationId={workspaceMutationId}
       />
@@ -507,6 +509,24 @@ describe("the text that a save is based on", () => {
     expect(server.writes.at(-1)?.expectedVersion).toBe("version of old");
   });
 
+  it("stays the one a draft was typed in when newer text is read before the save", async () => {
+    const h = await setup();
+    await using screen = await render(h.ui(h.panel("mutation-1")));
+    await editorShows(screen, "old");
+    await type(screen, "mine ");
+    server.disk = "theirs";
+    await screen.rerender(h.ui(h.panel("mutation-2")));
+    const query = getProjectFileQueryAtom(environmentId, "/workspace", h.relativePath);
+    await vi.waitFor(
+      () => expect(appAtomRegistry.get(query)).toMatchObject({ value: { contents: "theirs" } }),
+      wait,
+    );
+    await type(screen, "more ");
+
+    await expect.element(question(screen), wait).toBeVisible();
+    expect(server.disk).toBe("theirs");
+  });
+
   it("is the file when the draft on screen is dropped for an earlier draft on disk", async () => {
     const h = await openConflict();
     await using screen = h.screen;
@@ -637,6 +657,9 @@ describe("a file that was deleted while it was edited", () => {
     server.folder = true;
     await userEvent.click(question(screen));
     await vi.waitFor(() => expect(writesTo(h.relativePath)).toHaveLength(2), wait);
+    // This time the version on disk is unknown.
+    await userEvent.click(question(screen));
+    await vi.waitFor(() => expect(writesTo(h.relativePath)).toHaveLength(3), wait);
 
     await screen.rerender(h.panels(null));
     await screen.rerender(h.panels(h.panel("mutation-1")));
@@ -645,7 +668,7 @@ describe("a file that was deleted while it was edited", () => {
     await screen.rerender(h.panels(h.panel("mutation-2")));
     await editorShows(screen, "mine old");
     await saveOtherFile(screen, 1);
-    expect(writesTo(h.relativePath)).toHaveLength(2);
+    expect(writesTo(h.relativePath)).toHaveLength(3);
     for (const write of writesTo(h.relativePath)) expect(write).toHaveProperty("expectedVersion");
     await expect.element(question(screen).first(), wait).toBeVisible();
   });
