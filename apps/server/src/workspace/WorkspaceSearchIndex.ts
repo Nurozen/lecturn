@@ -418,7 +418,6 @@ const scanDirectory = Effect.fn("WorkspaceSearchIndex.scanDirectory")(function* 
   fileSystem: FileSystem.FileSystem,
   path: Path.Path,
   cwd: string,
-  root: string,
   directory: string,
   isInternal: (realPath: string) => boolean,
 ) {
@@ -447,7 +446,7 @@ const scanDirectory = Effect.fn("WorkspaceSearchIndex.scanDirectory")(function* 
       fileSystem.stat(absolutePath),
     ]).pipe(Effect.orElseSucceed(() => [undefined, undefined] as const));
     if (!target || !info) continue;
-    const relative = path.relative(root, target);
+    const relative = path.relative(cwd, target);
     if (
       isInternal(target) ||
       relative === ".." ||
@@ -633,6 +632,7 @@ const waitForIndexReady = Effect.fn("WorkspaceSearchIndex.waitForIndexReady")(fu
   }
 });
 
+/** `cwd` is a real path, without links. */
 export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
   cwd: string,
   variant: WorkspaceSearchIndexVariant = "paths",
@@ -741,7 +741,6 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
   const runGitGrep = Effect.fn("WorkspaceSearchIndex.runGitGrep")(function* (
     pattern: string,
     options: {
-      readonly cwd: string;
       readonly regexMode: boolean;
       readonly ignoreCase: boolean;
       readonly maxMatchesPerFile: number;
@@ -777,7 +776,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
           "-e",
           pattern,
         ],
-        cwd: options.cwd,
+        cwd,
         allowNonZeroExit: true,
         // Defender scanning fff's warmup reads slows git too; a late answer beats a failure.
         timeoutMs: 30_000,
@@ -809,13 +808,13 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
    * lead elsewhere than at the scan, and Git may know a folder by another letter case.
    */
   const makeInternalFileFilter = Effect.fn("WorkspaceSearchIndex.makeInternalFileFilter")(
-    function* (folder: string) {
+    function* () {
       const { isInternal } = yield* internalPaths.resolve();
       const decisions = new Map<string, boolean>();
       return Effect.fnUntraced(function* (relativePath: string) {
         const known = decisions.get(relativePath);
         if (known !== undefined) return known;
-        const decision = isInternal(yield* internalPaths.realPath(path.join(folder, relativePath)));
+        const decision = isInternal(yield* internalPaths.realPath(path.join(cwd, relativePath)));
         decisions.set(relativePath, decision);
         return decision;
       });
@@ -828,8 +827,6 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     input: Omit<ProjectSearchContentsInput, "cwd">,
   ): Effect.fn.Return<Option.Option<ProjectSearchContentsResult>> {
     const options = {
-      // Git and the lookups below share one folder, also when `cwd` is a link that changes.
-      cwd: yield* internalPaths.realPath(cwd),
       ignoreCase: !input.caseSensitive,
       maxMatchesPerFile: CONTENT_SEARCH_MAX_MATCHES_PER_FILE,
       onlyMatching: false,
@@ -884,8 +881,8 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       result.value.stdout,
       3,
       result.value.stdoutTruncated,
-    ).filter(([relativePath]) => !isInternal(path.join(options.cwd, relativePath!)));
-    const isInternalFile = yield* makeInternalFileFilter(options.cwd);
+    ).filter(([relativePath]) => !isInternal(path.join(cwd, relativePath!)));
+    const isInternalFile = yield* makeInternalFileFilter();
     yield* Effect.forEach(
       new Set(records.slice(0, input.limit + 1).map(([relativePath]) => relativePath!)),
       isInternalFile,
@@ -966,8 +963,6 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     }
     return result.value;
   });
-
-  const root = yield* internalPaths.realPath(cwd);
 
   const listIndexedDirectories = Effect.fn("WorkspaceSearchIndex.listIndexedDirectories")(
     function* () {
@@ -1051,7 +1046,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     const { isInternal } = yield* internalPaths.resolve();
     const scanned = yield* Effect.forEach(
       ["", ...directories],
-      (directory) => scanDirectory(fileSystem, path, cwd, root, directory, isInternal),
+      (directory) => scanDirectory(fileSystem, path, cwd, directory, isInternal),
       { concurrency: SYMLINK_SCAN_CONCURRENCY },
     );
     const candidates = scanned.flatMap((directory) => directory.links);
@@ -1110,9 +1105,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     symlinkScanStale = true;
   };
   const isKnownLink = (absolutePath: string) =>
-    [cwd, root].some((base) =>
-      knownLinkPaths.has(toPosixPath(path.relative(base, absolutePath), hostIsWindows)),
-    );
+    knownLinkPaths.has(toPosixPath(path.relative(cwd, absolutePath), hostIsWindows));
   const onWatchBatch = (events: ReadonlyArray<WatchEvent>) => {
     // fff reports a link replaced in place as `modified`, so edits to known links count too.
     const editsOnly = events.every(
@@ -1167,8 +1160,8 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
   const makeInternalNameFilter = Effect.fn("WorkspaceSearchIndex.makeInternalNameFilter")(
     function* (linkPaths: ReadonlySet<string>) {
       const { isInternal, holdsInternal } = yield* internalPaths.resolve();
-      // The index keeps its names when a link in `cwd` is set to another folder.
-      const roots = [...new Set([root, yield* internalPaths.realPath(cwd)])].filter(
+      // The index keeps its names when the folder itself is replaced by a link.
+      const roots = [...new Set([cwd, yield* internalPaths.realPath(cwd)])].filter(
         (folder) => isInternal(folder) || holdsInternal(folder),
       );
       if (roots.length === 0 && linkPaths.size === 0) return undefined;
@@ -1438,11 +1431,10 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     let nextCursor: GrepCursor | null = null;
     let regexFallbackError: string | undefined;
     let retryLiterally = false;
-    const isInternalFile = yield* makeInternalFileFilter(cwd);
+    const isInternalFile = yield* makeInternalFileFilter();
     // One more match than asked for tells whether more files than the server's own are left.
     const { holdsInternal, isInternal } = yield* internalPaths.resolve();
-    const realCwd = yield* internalPaths.realPath(cwd);
-    const canHoldInternal = holdsInternal(realCwd) || isInternal(realCwd);
+    const canHoldInternal = holdsInternal(cwd) || isInternal(cwd);
     let wanted = canHoldInternal ? input.limit + 1 : input.limit;
 
     do {
@@ -1468,7 +1460,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       const found = result.items.flatMap((match) => {
         if (isIgnoredPath(ignoredPaths, match.relativePath, hostIsWindows)) return [];
         // Lies in the server's own folders by its path, so no lookup is needed.
-        if (canHoldInternal && isInternal(path.join(realCwd, match.relativePath))) {
+        if (canHoldInternal && isInternal(path.join(cwd, match.relativePath))) {
           wanted = input.limit + 1;
           pageSize = Math.max(rawPageSize, CONTENT_SEARCH_INTERNAL_PAGE_SIZE);
           return [];

@@ -190,6 +190,9 @@ export const make = Effect.gen(function* () {
   ): Effect.fn.Return<string, WorkspaceEntriesError> {
     return yield* workspacePaths.normalizeWorkspaceRoot(cwd);
   });
+  /** An index belongs to the real folder, so all links to it share one and follow a changed link. */
+  const indexRoot = (cwd: string) =>
+    normalizeWorkspaceRoot(cwd).pipe(Effect.flatMap(internalPaths.realPath));
 
   // Refreshing goes through `get`, which restarts the map's idle timer, so idleness is measured
   // from the last search, not the last refresh.
@@ -205,11 +208,9 @@ export const make = Effect.gen(function* () {
 
   const refresh: WorkspaceEntries["Service"]["refresh"] = Effect.fn("WorkspaceEntries.refresh")(
     function* (cwd) {
-      const normalizedCwd = yield* normalizeWorkspaceRoot(cwd).pipe(
-        Effect.orElseSucceed(() => cwd),
-      );
+      const root = yield* indexRoot(cwd).pipe(Effect.catch(() => internalPaths.realPath(cwd)));
       for (const variant of WorkspaceSearchIndex.WORKSPACE_SEARCH_INDEX_VARIANTS) {
-        const indexKey = WorkspaceSearchIndex.workspaceSearchIndexKey(normalizedCwd, variant);
+        const indexKey = WorkspaceSearchIndex.workspaceSearchIndexKey(root, variant);
         if (!(yield* RcMap.has(workspaceSearchIndexes.rcMap, indexKey))) {
           continue;
         }
@@ -322,22 +323,18 @@ export const make = Effect.gen(function* () {
 
   const search: WorkspaceEntries["Service"]["search"] = Effect.fn("WorkspaceEntries.search")(
     function* (input) {
-      const normalizedCwd = yield* normalizeWorkspaceRoot(input.cwd);
+      const root = yield* indexRoot(input.cwd);
       const normalizedQuery = normalizeSearchQuery(input.query, {
         trimLeadingPattern: /^[@./]+/,
       });
-      const indexKey = WorkspaceSearchIndex.workspaceSearchIndexKey(normalizedCwd, "paths");
+      const indexKey = WorkspaceSearchIndex.workspaceSearchIndexKey(root, "paths");
       markSearched(indexKey, yield* Clock.currentTimeMillis);
       const result = yield* Effect.gen(function* () {
         const searchIndex = yield* WorkspaceSearchIndex.WorkspaceSearchIndex;
         return yield* searchIndex.search(normalizedQuery, input.limit, input.kind, input.imageOnly);
       }).pipe(Effect.provide(workspaceSearchIndexes.get(indexKey)));
       if (input.kind === "directory" || input.imageOnly) return result;
-      const worktreeFiles = yield* findNestedWorktreeFiles(
-        normalizedCwd,
-        input.query,
-        result.entries,
-      );
+      const worktreeFiles = yield* findNestedWorktreeFiles(root, input.query, result.entries);
       if (worktreeFiles.length === 0) return result;
       const entries = [...worktreeFiles, ...result.entries];
       return {
@@ -425,8 +422,8 @@ export const make = Effect.gen(function* () {
   const searchContents: WorkspaceEntries["Service"]["searchContents"] = Effect.fn(
     "WorkspaceEntries.searchContents",
   )(function* (input) {
-    const normalizedCwd = yield* normalizeWorkspaceRoot(input.cwd);
-    const indexKey = WorkspaceSearchIndex.workspaceSearchIndexKey(normalizedCwd, "content");
+    const root = yield* indexRoot(input.cwd);
+    const indexKey = WorkspaceSearchIndex.workspaceSearchIndexKey(root, "content");
     markSearched(indexKey, yield* Clock.currentTimeMillis);
     return yield* Effect.gen(function* () {
       const searchIndex = yield* WorkspaceSearchIndex.WorkspaceSearchIndex;
@@ -436,8 +433,8 @@ export const make = Effect.gen(function* () {
 
   const list: WorkspaceEntries["Service"]["list"] = Effect.fn("WorkspaceEntries.list")(
     function* (input) {
-      const normalizedCwd = yield* normalizeWorkspaceRoot(input.cwd);
       if (input.directoryPath !== undefined) {
+        const normalizedCwd = yield* normalizeWorkspaceRoot(input.cwd);
         const directoryPath = input.directoryPath;
         const toError = (cause: unknown) =>
           new WorkspaceEntriesReadDirectoryError({
@@ -612,7 +609,8 @@ export const make = Effect.gen(function* () {
           truncated: false,
         };
       }
-      const indexKey = WorkspaceSearchIndex.workspaceSearchIndexKey(normalizedCwd, "paths");
+      const root = yield* indexRoot(input.cwd);
+      const indexKey = WorkspaceSearchIndex.workspaceSearchIndexKey(root, "paths");
       markSearched(indexKey, yield* Clock.currentTimeMillis);
       return yield* Effect.gen(function* () {
         const searchIndex = yield* WorkspaceSearchIndex.WorkspaceSearchIndex;

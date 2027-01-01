@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { FileFinder } from "@ff-labs/fff-node";
@@ -753,6 +754,111 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
     );
   });
 
+  describe.skipIf(!symlinksSupported)("a workspace behind a link", () => {
+    /** Two folders, a link to the first, and what happens to the indexes. */
+    const setUp = Effect.fn(function* () {
+      const base = yield* makeTempDir({ prefix: "lecturn-workspace-linked-" });
+      yield* writeTextFile(base, "one/one-file.ts", "shared text\n");
+      yield* writeTextFile(base, "two/two-file.ts", "shared text\n");
+      const link = `${base}/link`;
+      const pointTo = (folder: string) => {
+        NodeFS.rmSync(link, { force: true });
+        NodeFS.symlinkSync(`${base}/${folder}`, link);
+      };
+      pointTo("one");
+      const log = { created: [] as Array<string>, destroyed: [] as Array<string>, rescans: 0 };
+      const create = FileFinder.create.bind(FileFinder);
+      vi.spyOn(FileFinder, "create").mockImplementation((options) => {
+        const created = create(options);
+        if (!created.ok) return created;
+        const name = options.basePath.slice(options.basePath.lastIndexOf("/") + 1);
+        log.created.push(name);
+        const scan = created.value.scanFilesAsync.bind(created.value);
+        created.value.scanFilesAsync = () => {
+          log.rescans += 1;
+          return scan();
+        };
+        const destroy = created.value.destroy.bind(created.value);
+        created.value.destroy = () => {
+          log.destroyed.push(name);
+          destroy();
+        };
+        return created;
+      });
+      const entries = yield* WorkspaceEntries.WorkspaceEntries;
+      const names = (cwd: string) =>
+        entries
+          .search({ cwd, query: "file", limit: 10 })
+          .pipe(Effect.map((found) => found.entries.map((entry) => entry.path)));
+      const listed = (cwd: string) =>
+        entries.list({ cwd }).pipe(Effect.map((found) => found.entries.map((entry) => entry.path)));
+      const contents = (cwd: string) =>
+        entries
+          .searchContents({
+            cwd,
+            query: "shared text",
+            limit: 10,
+            caseSensitive: true,
+            wholeWord: false,
+            useRegex: false,
+          })
+          .pipe(Effect.map((found) => found.matches.map((match) => match.path)));
+      return { base, link, pointTo, log, entries, names, listed, contents };
+    });
+
+    it.effect("shares one index with every other path to the folder", () =>
+      Effect.gen(function* () {
+        const { base, link, log, entries, names, listed, contents } = yield* setUp();
+        for (const cwd of [link, `${base}/one`]) {
+          expect(yield* names(cwd)).toEqual(["one-file.ts"]);
+          expect(yield* listed(cwd)).toEqual(["one-file.ts"]);
+          expect(yield* contents(cwd)).toEqual(["one-file.ts"]);
+        }
+        // One for names and one for contents.
+        expect(log.created).toEqual(["one", "one"]);
+
+        yield* writeTextFile(base, "one/later-file.ts");
+        yield* entries.refresh(link);
+        expect(log.rescans).toBe(2);
+        expect((yield* names(`${base}/one`)).toSorted()).toEqual(["later-file.ts", "one-file.ts"]);
+      }),
+    );
+
+    it.effect("is searched in its new folder once the link leads there", () =>
+      Effect.gen(function* () {
+        const { link, pointTo, names, listed, contents } = yield* setUp();
+        for (const folder of ["one", "two", "one"]) {
+          pointTo(folder);
+          expect(yield* names(link)).toEqual([`${folder}-file.ts`]);
+          expect(yield* listed(link)).toEqual([`${folder}-file.ts`]);
+          expect(yield* contents(link)).toEqual([`${folder}-file.ts`]);
+        }
+      }),
+    );
+
+    it.effect("keeps no index of the folder that the link led to before", () =>
+      Effect.gen(function* () {
+        const { link, pointTo, log, entries, names } = yield* setUp();
+        yield* TestClock.adjust("1 hour");
+        yield* names(link);
+        pointTo("two");
+        for (let run = 0; run < 2; run++) {
+          yield* names(link);
+          yield* entries.refresh(link);
+          expect(log.destroyed).toEqual([]);
+          yield* TestClock.adjust("8 minutes");
+        }
+        expect(log.destroyed).toEqual(["one"]);
+        yield* TestClock.adjust("15 minutes");
+        expect(log).toMatchObject({ created: ["one", "two"], destroyed: ["one", "two"] });
+      }).pipe(
+        // The indexes end by the clock that their layer is built with.
+        Effect.provide(layerTest, { local: true }),
+        Effect.provide(TestClock.layer()),
+      ),
+    );
+  });
+
   describe("searchContents", () => {
     it.effect("returns content matches with file paths, line numbers, and ranges", () =>
       Effect.gen(function* () {
@@ -1472,6 +1578,82 @@ describe("the server's own files", () => {
         expect((yield* names(2)).entries).toHaveLength(2);
       }),
     ),
+  );
+
+  /** A workspace link to `src`, which leads to the server's own files between two calls. */
+  const makeTurningLink = Effect.fn(function* (base: string) {
+    const { secretsDir } = yield* ServerConfig.ServerConfig;
+    const cwd = `${base}/workspace`;
+    const pointTo = (folder: string) => {
+      NodeFS.rmSync(cwd, { force: true });
+      NodeFS.symlinkSync(folder, cwd);
+    };
+    const turnBack = () => pointTo(`${base}/src`);
+    turnBack();
+    return { cwd, turnAway: () => pointTo(secretsDir), turnBack };
+  });
+
+  it.live.skipIf(!symlinksSupported)(
+    "are left out when the workspace link leads to them only while the scan starts",
+    () =>
+      withHome("home", (base) =>
+        Effect.gen(function* () {
+          const { cwd, turnAway, turnBack } = yield* makeTurningLink(base);
+          const create = FileFinder.create.bind(FileFinder);
+          const spy = vi.spyOn(FileFinder, "create").mockImplementation((options) => {
+            turnAway();
+            const created = create(options);
+            if (created.ok) created.value.waitForScanBlocking(5_000);
+            turnBack();
+            return created;
+          });
+          const found = yield* collect(cwd, []);
+          expect(spy).toHaveBeenCalled();
+          expect(Object.values(found).flat().filter(isInternalName)).toEqual([]);
+          expect(found.contents).toContain("example-note.txt");
+          expect(found.names).toContain("example-note.txt");
+        }),
+      ),
+  );
+
+  it.live.skipIf(!symlinksSupported)(
+    "are left out when the workspace link leads to them only while Git searches",
+    () =>
+      withHome("home", (base) =>
+        Effect.gen(function* () {
+          const { cwd, turnAway, turnBack } = yield* makeTurningLink(base);
+          yield* git(base, ["init", "-q"]);
+          letGitAnswer();
+          const entries = yield* WorkspaceEntries.WorkspaceEntries;
+          const vcsProcess = yield* VcsProcess.VcsProcess;
+          const run = vcsProcess.run.bind(vcsProcess);
+          const answers: Array<string> = [];
+          vi.spyOn(vcsProcess, "run").mockImplementation((input) => {
+            if (!input.args.includes("grep")) return run(input);
+            return Effect.sync(turnAway).pipe(
+              Effect.andThen(run(input)),
+              Effect.tap(({ stdout }) =>
+                Effect.sync(() => {
+                  answers.push(stdout);
+                  turnBack();
+                }),
+              ),
+            );
+          });
+          const { matches } = yield* entries.searchContents({
+            cwd,
+            query: WORD,
+            limit: 50,
+            caseSensitive: true,
+            wholeWord: false,
+            useRegex: false,
+          });
+          expect(answers).toEqual([expect.stringContaining(`${WORD} note`)]);
+          expect(matches.map((match) => match.path)).toContain("example-note.txt");
+          expect(matches.map((match) => match.path).filter(isInternalName)).toEqual([]);
+          expect(matches.map((match) => match.lineContent)).not.toContain(`${WORD} key`);
+        }),
+      ),
   );
 
   it.live.each(["the index", "Git"])(
