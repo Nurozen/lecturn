@@ -286,19 +286,20 @@ const afterDoctype = (text: string, from: number) => {
   return -1;
 };
 
-const inlineLocalImages = Effect.fn("HtmlRender.inlineLocalImages")(function* (html: string) {
+const inlineLocalImages = Effect.fn("HtmlRender.inlineLocalImages")(function* (
+  html: string,
+  isServerInternalPath: (path: string) => Effect.Effect<boolean>,
+) {
   const fileSystem = yield* FileSystem.FileSystem;
   const references = findLocalImages(html);
   const files = yield* Effect.forEach(
     [...new Set(references.map((reference) => reference.path))],
     (path) =>
-      fileSystem.stat(filePathFor(path)).pipe(
-        Effect.map((info) => ({
-          path,
-          size: info.type === "File" ? Number(info.size) : undefined,
-        })),
-        Effect.orElseSucceed(() => ({ path, size: undefined })),
-      ),
+      Effect.gen(function* () {
+        if (yield* isServerInternalPath(filePathFor(path))) return { path, size: undefined };
+        const info = yield* fileSystem.stat(filePathFor(path));
+        return { path, size: info.type === "File" ? Number(info.size) : undefined };
+      }).pipe(Effect.orElseSucceed(() => ({ path, size: undefined }))),
     { concurrency: 8 },
   );
   const oversized = files.find((file) => file.size !== undefined && file.size > MAX_IMAGE_BYTES);
@@ -545,7 +546,9 @@ const make = Effect.gen(function* () {
 
   // The bootstrap goes in first so its head scan never runs over inlined image data.
   const inline = (html: string) =>
-    inlineLocalImages(injectHtmlRenderBootstrap(html)).pipe(Effect.provideContext(services));
+    inlineLocalImages(injectHtmlRenderBootstrap(html), isServerInternalPath).pipe(
+      Effect.provideContext(services),
+    );
 
   const prepare = Effect.fn("HtmlRender.prepare")(function* (html: string) {
     yield* rejectViewportHeight(html);

@@ -225,6 +225,37 @@ describe("HtmlRender", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("leaves the server's own files out of the images it inlines", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const { secretsDir, stateDir } = yield* ServerConfig.ServerConfig;
+      const htmlRender = yield* HtmlRender.HtmlRender;
+      const ordinary = `${stateDir}/shot.png`;
+      const large = `${secretsDir}/large.png`;
+      const internal = [`${secretsDir}/shot.png`, `${stateDir}/shot.sqlite.png`, large];
+      yield* fileSystem.makeDirectory(secretsDir, { recursive: true });
+      for (const image of [ordinary, ...internal]) yield* fileSystem.writeFile(image, PNG_BYTES);
+      yield* fileSystem.truncate(large, 11 * 1024 * 1024);
+      if (yield* fileSystem.exists(secretsDir.toUpperCase())) {
+        internal.push(`${stateDir}/SECRETS/shot.png`, `${stateDir}/shot.SQLITE.png`);
+      }
+      if (symlinksSupported) {
+        const links = yield* fileSystem.makeTempDirectoryScoped();
+        yield* fileSystem.symlink(`${secretsDir}/shot.png`, `${links}/link.png`);
+        yield* fileSystem.symlink(secretsDir, `${links}/folder`);
+        internal.push(`${links}/link.png`, `${links}/folder/shot.png`);
+      }
+
+      expect(yield* htmlRender.prepare(`<img src="${ordinary}">`)).toContain(
+        Base64.encode(PNG_BYTES),
+      );
+      const error = yield* htmlRender
+        .prepare([ordinary, ...internal].map((image) => `<img src="${image}">`).join(""))
+        .pipe(Effect.flip);
+      expect(error._tag === "HtmlRenderImagesNotFoundError" && error.paths).toEqual(internal);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("publishes the prepared page as an html thread attachment", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

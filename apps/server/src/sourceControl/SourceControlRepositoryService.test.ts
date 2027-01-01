@@ -69,6 +69,7 @@ function layer(input: {
   readonly provider?: SourceControlProvider.SourceControlProvider["Service"];
   readonly git?: Partial<GitVcsDriver.GitVcsDriver["Service"]>;
   readonly fileSystem?: FileSystem.FileSystem;
+  readonly baseDir?: string;
 }) {
   const layerService = SourceControlRepositoryService.layer.pipe(
     Layer.provide(
@@ -97,7 +98,7 @@ function layer(input: {
         process.cwd(),
         input.fileSystem
           ? "/tmp/lecturn-source-control-repos"
-          : { prefix: "lecturn-source-control-repos-" },
+          : (input.baseDir ?? { prefix: "lecturn-source-control-repos-" }),
       ),
     ),
   );
@@ -304,6 +305,29 @@ it.effect.each([
       ),
     ),
   ),
+);
+
+it.effect("does not clone into the server's own files", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "lecturn-clone-state-" });
+    const stateDir = path.join(baseDir, "userdata");
+    yield* fs.makeDirectory(path.join(stateDir, "secrets"), { recursive: true });
+    yield* Effect.gen(function* () {
+      const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
+      for (const name of ["secrets/new", "secrets/new/deep", "statev2.sqlite-new"]) {
+        const error = yield* service
+          .cloneRepository({
+            remoteUrl: CLONE_URLS.sshUrl,
+            destinationPath: path.join(stateDir, name),
+          })
+          .pipe(Effect.flip);
+        assert.strictEqual(error.detail, "Choose a destination path outside Lecturn's own files.");
+      }
+    }).pipe(Effect.provide(layer({ baseDir })));
+    assert.deepStrictEqual(yield* fs.readDirectory(path.join(stateDir, "secrets")), []);
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
 it.effect("reports clone progress from git's stderr and keeps its error text on failure", () =>

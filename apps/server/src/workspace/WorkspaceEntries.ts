@@ -29,6 +29,7 @@ import { isExplicitRelativePath, isWindowsAbsolutePath } from "@lecturn/shared/p
 import { normalizeSearchQuery } from "@lecturn/shared/searchRanking";
 
 import { expandHomePath } from "@lecturn/provider-core/server/pathExpansion";
+import { makeServerInternalPaths } from "../auth/serverInternalPaths.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
 import * as WorkspaceSearchIndex from "./WorkspaceSearchIndex.ts";
@@ -165,6 +166,7 @@ const MAX_PENDING_SYMLINK_TARGET_STATS = 2;
 export const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
+  const internalPaths = yield* makeServerInternalPaths;
   const workspaceSearchIndexes = yield* WorkspaceSearchIndex.WorkspaceSearchIndexMap;
   let pendingSymlinkTargetStats = 0;
   const statSymlinkTarget = (candidate: { readonly name: string; readonly fullPath: string }) => {
@@ -275,8 +277,12 @@ export const make = Effect.gen(function* () {
       const lowerPrefix = prefix.toLowerCase();
       const entries: Array<{ readonly name: string; readonly fullPath: string }> = [];
       const symlinkCandidates: Array<{ readonly name: string; readonly fullPath: string }> = [];
+      // The server's own files cannot be opened, so their folder is not offered.
+      const { isInternal } = yield* internalPaths.resolve();
+      const realParent = yield* internalPaths.realPath(parentPath);
       for (const dirent of dirents) {
         if (
+          isInternal(path.join(realParent, dirent.name)) ||
           !dirent.name.toLowerCase().startsWith(lowerPrefix) ||
           (!showHidden && dirent.name.startsWith("."))
         ) {
@@ -300,7 +306,10 @@ export const make = Effect.gen(function* () {
           { concurrency: MAX_PENDING_SYMLINK_TARGET_STATS },
         );
         for (const candidate of resolvedSymlinks) {
-          if (candidate !== null) entries.push(candidate);
+          if (candidate === null) continue;
+          if (!isInternal(yield* internalPaths.realPath(candidate.fullPath))) {
+            entries.push(candidate);
+          }
         }
       }
 
@@ -402,9 +411,15 @@ export const make = Effect.gen(function* () {
         }),
       ),
     );
-    return matches
-      .filter((candidate) => candidate !== null)
-      .map((candidate): ProjectEntry => ({ path: candidate, kind: "file" }));
+    const { isInternal } = yield* internalPaths.resolve();
+    const visible = yield* Effect.filter(
+      matches.filter((candidate) => candidate !== null),
+      (candidate) =>
+        internalPaths
+          .realPath(path.join(realCwd, candidate))
+          .pipe(Effect.map((real) => !isInternal(real))),
+    );
+    return visible.map((candidate): ProjectEntry => ({ path: candidate, kind: "file" }));
   });
 
   const searchContents: WorkspaceEntries["Service"]["searchContents"] = Effect.fn(
@@ -440,6 +455,7 @@ export const make = Effect.gen(function* () {
                   relativePath: directoryPath,
                 })
                 .pipe(Effect.mapError(toError));
+        const { isInternal } = yield* internalPaths.resolve();
         const { entries, throughSymlink, nestedGitRoots } = yield* Effect.tryPromise({
           try: async () => {
             const root = await NodeFSP.realpath(normalizedCwd);
@@ -483,6 +499,7 @@ export const make = Effect.gen(function* () {
               );
               if (
                 resolved === undefined ||
+                isInternal(resolved) ||
                 !isSameOrInside(root, resolved) ||
                 path.relative(root, resolved).split(path.sep).includes(".git")
               ) {
@@ -505,6 +522,7 @@ export const make = Effect.gen(function* () {
                     .slice(offset, offset + SYMLINK_RESOLVE_BATCH_SIZE)
                     .map(async (child): Promise<ProjectEntry["kind"] | undefined> => {
                       if (child.name === ".git") return undefined;
+                      if (isInternal(path.join(directory, child.name))) return undefined;
                       if (child.isDirectory()) return "directory";
                       if (child.isFile()) return "file";
                       return child.isSymbolicLink() ? resolveSymlinkKind(child.name) : undefined;
@@ -631,12 +649,18 @@ export const make = Effect.gen(function* () {
       })
       .pipe(Effect.orElseSucceed(() => undefined));
     if (!result || result.exitCode !== 0) return { files: [], truncated: false };
+    const { isInternal } = yield* internalPaths.resolve();
+    const realCwd = yield* internalPaths.realPath(normalizedCwd);
     // Filter before the cap so files sorting past it stay reachable by search.
     const query = input.query?.toLowerCase() ?? "";
     const paths = result.stdout
       .split("\0")
       .filter(
-        (entry) => entry.length > 0 && !entry.endsWith("/") && entry.toLowerCase().includes(query),
+        (entry) =>
+          entry.length > 0 &&
+          !entry.endsWith("/") &&
+          entry.toLowerCase().includes(query) &&
+          !isInternal(path.join(realCwd, entry)),
       )
       .toSorted();
     const files = yield* Effect.promise(() =>

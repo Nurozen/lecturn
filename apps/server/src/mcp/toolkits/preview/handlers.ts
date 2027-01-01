@@ -30,6 +30,7 @@ import {
   toSafeThreadAttachmentSegment,
 } from "../../../attachmentStore.ts";
 import { resolveAttachmentRelativePath } from "../../../attachmentPaths.ts";
+import { makeServerInternalPaths } from "../../../auth/serverInternalPaths.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -189,6 +190,23 @@ export const claimPreviewRecording = Effect.fn("PreviewToolkit.claimRecording")(
   return { ...recording, id: finalId, path: finalPath };
 });
 
+const refuseServerFiles = Effect.fn("PreviewToolkit.refuseServerFiles")(function* (
+  paths: ReadonlyArray<string>,
+) {
+  const internalPaths = yield* makeServerInternalPaths;
+  const { isInternal, holdsInternal } = yield* internalPaths.resolve();
+  for (const requested of paths) {
+    const file = yield* internalPaths.realPath(requested);
+    // A file input can also take a whole folder.
+    if (isInternal(file) || holdsInternal(file)) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `${requested} cannot be uploaded.`,
+      });
+    }
+  }
+});
+
 const handlers = {
   preview_dialog: McpToolAccess.actsAsCaller((input) =>
     invokeTargeted<PreviewAutomationStatus>("dialog", input),
@@ -237,6 +255,9 @@ const handlers = {
     decodeActInput[action](input).pipe(
       Effect.mapError(
         (cause) => new OrchestratorMcpFailure({ code: "invalid_request", message: cause.message }),
+      ),
+      Effect.tap((decoded) =>
+        "paths" in decoded ? refuseServerFiles(decoded.paths) : Effect.void,
       ),
       Effect.flatMap((decoded) =>
         invokeTargeted<object>(
