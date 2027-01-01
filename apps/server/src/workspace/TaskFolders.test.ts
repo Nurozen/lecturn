@@ -832,6 +832,50 @@ it.live(
     ),
 );
 
+it.live.each([
+  { made: "a clone", command: 'git clone -q "$LECTURN_PROJECT_ROOT/api" "$checkout"' },
+  {
+    made: "a worktree on another branch",
+    command: 'git -C "$LECTURN_PROJECT_ROOT/api" worktree add -q -b other "$checkout"',
+  },
+])("keeps a server's own files in $made that the layout command made", ({ command }) =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, repository } = yield* fixture;
+      const shop = path.join(tmp, "shop");
+      const api = yield* repository("shop/api");
+      const stopped = path.join(tmp, "stopped");
+      yield* fileSystem.makeDirectory(stopped);
+      yield* Effect.scoped(holdServerOwnershipLock(path.join(stopped, "server-runtime.json")));
+      const made = path.join(tmp, "made");
+      yield* fileSystem.writeFileString(
+        path.join(shop, "lecturn.json"),
+        JSON.stringify({
+          worktreeLayout: {
+            create: `checkout="$LECTURN_WORKTREE_PROJECT_PATH/api" && mkdir -p "$LECTURN_WORKTREE_PROJECT_PATH" && ${command} && cp -R "${stopped}" "$checkout/userdata" && printf %s "$checkout" > "${made}"`,
+          },
+        }),
+      );
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(api);
+      yield* approveLayoutCommands;
+      const logged: unknown[] = [];
+
+      const refused = yield* create("feature").pipe(
+        Effect.flip,
+        Effect.provide(Logger.layer([Logger.make(({ message }) => void logged.push(message))])),
+      );
+
+      assert.include(refused.message, "must make each checkout with git worktree add");
+      const checkout = yield* fileSystem.readFileString(made);
+      assert.isTrue(
+        yield* fileSystem.exists(path.join(checkout, "userdata", "server-owner.sqlite")),
+      );
+      assert.deepInclude(logged, [SERVER_FILES_KEPT, { path: checkout }]);
+    }),
+  ),
+);
+
 // A project that is itself a linked worktree registers its worktrees in the repository it follows.
 it.live.each([{ linked: false }, { linked: true }])(
   "runs the layout command of a project that tracks no other repository, linked worktree=$linked",

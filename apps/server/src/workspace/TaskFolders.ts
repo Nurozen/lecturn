@@ -1261,8 +1261,16 @@ const make = Effect.gen(function* () {
             const checkout = { repositoryPath, worktreePath: mapped(empty, repositoryPath) };
             if (!(yield* isRepository(checkout.worktreePath))) continue;
             const reason = yield* unadoptable(checkout, branch);
-            if (reason === null) created.push({ ...checkout, name: path.basename(repositoryPath) });
-            else refused.push(reason);
+            // One that has to stay is recorded too: the rollback deletes the others as files.
+            const stays =
+              reason !== null &&
+              Option.isNone(
+                yield* fileSystem.readLink(checkout.worktreePath).pipe(Effect.option),
+              ) &&
+              (yield* holdsServerFiles(checkout.worktreePath, { force: false }));
+            if (reason === null || stays)
+              created.push({ ...checkout, name: path.basename(repositoryPath) });
+            if (reason !== null) refused.push(reason);
           }
           if (Exit.isFailure(ran)) return yield* Effect.failCause(ran.cause);
           if (!(yield* exists(empty.projectPath))) {
