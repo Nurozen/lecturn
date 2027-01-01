@@ -99,9 +99,9 @@ the open requests and goes to Claude instead.
 Requests from Claude's background agents are the exception. They stay pinned above the message box,
 and messages you send leave them open. The same holds for a request that a Claude or OpenCode 2
 agent still has open when the turn completes, or makes after it. Before that, a reply declines the
-request of an agent that the turn waits for, or that another agent started. A pinned request closes
-when you answer it, when the agent ends, when you press **Stop**, or after four hours without
-activity.
+request of an agent that the turn waits for or that another agent started, and the request of any
+OpenCode 2 agent. A pinned request closes when you answer it, when the agent ends, when you press
+**Stop**, or after four hours without activity.
 
 Antigravity can still send native approval requests in **Full access**. It only offers remembered
 approvals for actions that support them.
