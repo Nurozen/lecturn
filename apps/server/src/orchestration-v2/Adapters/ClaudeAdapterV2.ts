@@ -87,6 +87,7 @@ import * as ProviderProcesses from "../../process/providerProcesses.ts";
 import * as SpawnWorker from "../../process/SpawnWorker.ts";
 import * as HostProcess from "@lecturn/shared/HostProcess";
 import { applyClaudePromptEffortPrefix } from "@lecturn/shared/model";
+import { withAskingAgent } from "@lecturn/shared/askingAgent";
 import { truncate } from "@lecturn/shared/String";
 import { compareSemverVersions } from "@lecturn/shared/semver";
 import {
@@ -13352,12 +13353,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             (!turnRuns || (yield* Ref.get(backgroundedSubagentTaskIds)).has(agentID))
               ? agent
               : undefined;
-          const askedBy =
-            turnRuns || agent === undefined
-              ? undefined
-              : agent.agentName === undefined
-                ? "Asked by a background agent"
-                : `Asked by background agent "${agent.agentName}"`;
           const artifacts = yield* buildApprovalRequestArtifacts({
             context,
             nativeItemId: nativeRequestId,
@@ -13369,15 +13364,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             supportsFeedback: background === undefined,
             ...(background === undefined ? {} : { background }),
             presentation:
-              askedBy === undefined
+              turnRuns || agent === undefined
                 ? presentation
-                : {
-                    ...presentation,
-                    reason:
-                      presentation.reason === undefined
-                        ? askedBy
-                        : `${askedBy}. ${presentation.reason}`,
-                  },
+                : { ...presentation, reason: withAskingAgent(presentation.reason, agent) },
           });
           const decision = yield* Deferred.make<ClaudeApprovalResponse, never>();
           const answered = yield* askUser({

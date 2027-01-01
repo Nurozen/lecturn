@@ -10043,6 +10043,67 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       }).pipe(Effect.scoped, Effect.provide(testLayer)),
     );
 
+    it.effect.each([
+      ["spaces around it", " a ", "a"],
+      ["a line break before it", "\n x", "x"],
+      ["a cut right after a space", `${"x".repeat(79)} yes`, `${"x".repeat(79)} ...`],
+      ["only hidden characters", "\u200B\u2066\uFEFF \u202E", undefined],
+    ] as const)("stores and reads an approval whose agent's title has %s", ([, title, agentName]) =>
+      Effect.gen(function* () {
+        const opened = yield* settledWithAgent(undefined, { title });
+        const answer = yield* opened.ask("touch title.txt");
+        const { runtimeRequest } = yield* opened.takeRequest(answer);
+        yield* opened.harness.until(() => opened.card(runtimeRequest.id) !== undefined);
+        const stored = yield* storeEvents(opened, [opened.turn]);
+        assert.deepEqual(
+          stored.map(({ id, background }) => ({ id, background })),
+          [{ id: runtimeRequest.id, background: agentName === undefined ? {} : { agentName } }],
+        );
+        yield* opened.respond({ runtimeRequest }, "accept");
+        assert.equal((yield* Fiber.join(answer))?.behavior, "allow");
+      }).pipe(Effect.scoped, Effect.provide(restartLayer)),
+    );
+
+    it.effect.each(["goes on", "is gone"] as const)(
+      "after a failed turn the card of a background agent that %s",
+      (agent) =>
+        Effect.gen(function* () {
+          const opened = yield* openHarness();
+          const { harness } = opened;
+          const turn = yield* opened.startTurn();
+          yield* harness.offerAndWait(agentStarted());
+          const answer = yield* opened.ask("touch during.txt");
+          const { runtimeRequest } = yield* opened.takeRequest(answer);
+          yield* harness.until(() => opened.card(runtimeRequest.id) !== undefined);
+          if (agent === "goes on") {
+            const terminal = yield* turn.finishWith({
+              subtype: "error_during_execution",
+              isError: true,
+              errors: ["Boom."],
+            });
+            assert.equal(terminal.status, "failed");
+            const [stored, ...others] = yield* storeEvents(opened, [turn]);
+            assert.isEmpty(others);
+            assert.deepInclude(stored, {
+              id: runtimeRequest.id,
+              status: "pending",
+              background: { agentName: "Touch one file" },
+            });
+            yield* opened.respond({ runtimeRequest }, "accept");
+            assert.equal((yield* Fiber.join(answer))?.behavior, "allow");
+            return;
+          }
+          yield* Queue.shutdown(harness.sdkMessages);
+          assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "failed");
+          assert.equal((yield* Fiber.join(answer))?.behavior, "deny");
+          yield* harness.until(() => opened.card(runtimeRequest.id)?.status === "cancelled");
+          assert.deepEqual(
+            (yield* storeEvents(opened, [turn])).map(({ status }) => status),
+            ["cancelled"],
+          );
+        }).pipe(Effect.scoped, Effect.provide(restartLayer)),
+    );
+
     it.effect("closes the card and refuses when the asking agent ends", () =>
       Effect.gen(function* () {
         const { harness, ask, takeRequest, respond, requestEvents, card } =

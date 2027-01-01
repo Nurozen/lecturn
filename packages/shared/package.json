@@ -327,6 +327,10 @@
       "types": "./src/composerInlineTokens.ts",
       "import": "./src/composerInlineTokens.ts"
     },
+    "./askingAgent": {
+      "types": "./src/askingAgent.ts",
+      "import": "./src/askingAgent.ts"
+    },
     "./assistantCitations": {
       "types": "./src/assistantCitations.ts",
       "import": "./src/assistantCitations.ts"
