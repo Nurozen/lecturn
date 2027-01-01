@@ -3,6 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
 import * as NodeURL from "node:url";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -46,6 +47,7 @@ import {
 import { symlinksSupported } from "@lecturn/shared/testing/symlinks";
 import * as ServerConfig from "../config.ts";
 import * as StaveRoots from "../stave/StaveRoots.ts";
+import { readFolderState } from "../testUtils/readFolderState.ts";
 import {
   isNonRepositoryGitStderr,
   makeGitVcsDriverCore,
@@ -9197,6 +9199,153 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           assert.include(yield* git(cwd, ["worktree", "list", "--porcelain"]), "original");
         }),
     );
+
+    describe("a worktree with the server's own files", () => {
+      /** A worktree with a server's home in it, its database open, and that server's driver. */
+      const makeHomeWorktree = Effect.fn("makeHomeWorktree")(function* (ignored = false) {
+        const cwd = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        if (ignored) {
+          yield* writeTextFile(cwd, ".gitignore", "home\n");
+          yield* git(cwd, ["add", ".gitignore"]);
+          yield* git(cwd, ["commit", "-m", "ignore home"]);
+        }
+        const pathService = yield* Path.Path;
+        const root = yield* makeTmpDir("git-worktrees-");
+        const worktreePath = pathService.join(root, "task");
+        yield* (yield* GitVcsDriver.GitVcsDriver).createWorktree({
+          cwd,
+          path: worktreePath,
+          refName: initialBranch,
+          newRefName: "feature/task",
+        });
+        const home = pathService.join(worktreePath, "home");
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provide(ServerConfig.layerTest(cwd, home)),
+        );
+        const database = yield* Effect.acquireRelease(
+          Effect.sync(
+            () => new NodeSqlite.DatabaseSync(pathService.join(home, "userdata", "statev2.sqlite")),
+          ),
+          (db) => Effect.sync(() => db.isOpen && db.close()),
+        );
+        database.exec(
+          "PRAGMA journal_mode = WAL; CREATE TABLE kept (id); INSERT INTO kept VALUES (1)",
+        );
+        const readAll = () => [
+          readFolderState(root),
+          readFolderState(pathService.join(cwd, ".git")),
+        ];
+        return { cwd, root, worktreePath, home, driver, database, readAll };
+      });
+
+      it.effect.each([
+        { ignored: false, force: false },
+        { ignored: false, force: true },
+        { ignored: true, force: false },
+        { ignored: true, force: true },
+      ])("stays whole (ignored: $ignored, force: $force)", ({ ignored, force }) =>
+        Effect.gen(function* () {
+          const { cwd, worktreePath, driver, database, readAll } = yield* makeHomeWorktree(ignored);
+          const before = readAll();
+
+          const error = yield* Effect.flip(
+            driver.removeWorktree({ cwd, path: worktreePath, force }),
+          );
+
+          assert.equal(error.reason, "holds_server_files");
+          assert.deepEqual(readAll(), before);
+          database.exec("INSERT INTO kept VALUES (2)");
+          assert.equal(database.prepare("SELECT count(*) AS n FROM kept").get()?.n, 2);
+        }),
+      );
+
+      it.effect.skipIf(!symlinksSupported)("stays whole with git-annex and through a link", () =>
+        Effect.gen(function* () {
+          const { cwd, root, worktreePath, driver, readAll } = yield* makeHomeWorktree();
+          const pathService = yield* Path.Path;
+          const gitFile = pathService.join(worktreePath, ".git");
+          const adminDir = (yield* git(worktreePath, ["rev-parse", "--absolute-git-dir"])).trim();
+          NodeFS.rmSync(gitFile);
+          NodeFS.symlinkSync(adminDir, gitFile);
+          const alias = pathService.join(root, "alias");
+          NodeFS.symlinkSync(worktreePath, alias);
+          const before = readAll();
+
+          for (const target of [worktreePath, alias]) {
+            const error = yield* Effect.flip(
+              driver.removeWorktree({ cwd, path: target, force: true }),
+            );
+            assert.equal(error.reason, "holds_server_files");
+          }
+          assert.deepEqual(readAll(), before);
+        }),
+      );
+
+      it.effect("is looked at again right before the delete", () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          const { initialBranch } = yield* initRepoWithCommit(cwd);
+          const pathService = yield* Path.Path;
+          const root = yield* makeTmpDir("git-worktrees-");
+          const worktreePath = pathService.join(root, "task");
+          const gitFile = pathService.join(worktreePath, ".git");
+          // A server starts in the worktree while Git is asked about it.
+          const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+          const spawner = ChildProcessSpawner.make((command) => {
+            if (
+              ChildProcess.isStandardCommand(command) &&
+              command.args.includes("--git-common-dir") &&
+              NodeFS.existsSync(gitFile)
+            ) {
+              NodeFS.mkdirSync(pathService.join(worktreePath, "userdata"), { recursive: true });
+              NodeFS.writeFileSync(
+                pathService.join(worktreePath, "userdata", "server-owner.sqlite"),
+                "unreadable, so it counts as held",
+              );
+            }
+            return delegate.spawn(command);
+          });
+          const driver = yield* makeGitVcsDriverCore().pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            Effect.provide(layerServerConfig),
+          );
+          yield* (yield* GitVcsDriver.GitVcsDriver).createWorktree({
+            cwd,
+            path: worktreePath,
+            refName: initialBranch,
+            newRefName: "feature/task",
+          });
+          const before = readFolderState(worktreePath);
+
+          const error = yield* Effect.flip(
+            driver.removeWorktree({ cwd, path: worktreePath, force: true }),
+          );
+
+          assert.equal(error.reason, "holds_server_files");
+          assert.includeMembers([...readFolderState(worktreePath)], [...before]);
+          assert.include(yield* git(cwd, ["worktree", "list", "--porcelain"]), worktreePath);
+        }),
+      );
+
+      it.effect("still goes once it is already gone", () =>
+        Effect.gen(function* () {
+          const { cwd, root, worktreePath, home, driver, database } = yield* makeHomeWorktree();
+          database.close();
+          const removeAndList = Effect.fnUntraced(function* () {
+            yield* driver.removeWorktree({ cwd, path: worktreePath, force: true });
+            return yield* git(cwd, ["worktree", "list", "--porcelain"]);
+          });
+          // Only the folder is missing: Git's own entry goes.
+          NodeFS.rmSync(home, { recursive: true });
+          NodeFS.rmSync(worktreePath, { recursive: true });
+          assert.notInclude(yield* removeAndList(), "task");
+          // So is its parent, and then there is nothing left at all.
+          NodeFS.rmSync(root, { recursive: true });
+          assert.notInclude(yield* removeAndList(), "task");
+        }),
+      );
+    });
 
     it.effect("prunes stale registrations when removing an already-gone worktree", () =>
       Effect.gen(function* () {

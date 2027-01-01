@@ -32,6 +32,7 @@ import {
   legacyOwnerStartTimeCommand,
 } from "./legacyServerOwner.ts";
 import * as ProcessRunner from "./processRunner.ts";
+import { isSqliteBusy, ownershipLockPath, readServerOwnership } from "./serverOwnershipLock.ts";
 import {
   clearPersistedServerRuntimeState,
   isProcessAlive,
@@ -71,11 +72,6 @@ export class ServerOwnershipError extends Schema.TaggedError<ServerOwnershipErro
     return `Could not acquire server ownership of ${this.stateDir}.`;
   }
 }
-
-const isSqliteBusy = (cause: unknown) =>
-  cause instanceof Error &&
-  (("errcode" in cause && cause.errcode === 5) ||
-    ("code" in cause && cause.code === "SQLITE_BUSY"));
 
 // Pre-lock servers publish only runtime state; require start-time proof of PID reuse before treating it as stale.
 const legacyOwnerIsLive = Effect.fn("legacyOwnerIsLive")(function* (
@@ -169,8 +165,6 @@ const olderBootServiceHome = Effect.fn("olderBootServiceHome")(
   Effect.orElseSucceed(() => undefined),
 );
 
-const ownershipLockPath = (stateDir: string) => NodePath.join(stateDir, "server-owner.sqlite");
-
 /**
  * The lock is an exclusive transaction on `server-owner.sqlite`, which never
  * holds data and must never be unlinked: the OS releases it when the process
@@ -208,21 +202,8 @@ const openOwnershipLock = (stateDir: string) =>
   });
 
 /** Whether a running server holds the ownership lock. Read-only, so it never creates the lock file. */
-export const isServerOwnershipHeld = (statePath: string): boolean => {
-  let db: NodeSqlite.DatabaseSync | undefined;
-  try {
-    db = new NodeSqlite.DatabaseSync(ownershipLockPath(NodePath.dirname(statePath)), {
-      readOnly: true,
-      timeout: 0,
-    });
-    db.prepare("SELECT 1 FROM sqlite_schema").get();
-    return false;
-  } catch (cause) {
-    return isSqliteBusy(cause);
-  } finally {
-    db?.close();
-  }
-};
+export const isServerOwnershipHeld = (statePath: string): boolean =>
+  readServerOwnership(NodePath.dirname(statePath)) === "held";
 
 /** Hold only the ownership lock until the scope closes, without claiming the runtime state. */
 export const holdServerOwnershipLock = Effect.fn("holdServerOwnershipLock")(function* (

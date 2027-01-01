@@ -42,6 +42,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { parse as parseYaml } from "yaml";
 
+import { HOLDS_SERVER_FILES, makeHoldsServerFiles } from "./auth/serverInternalPaths.ts";
 import * as ServerConfig from "./config.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
@@ -361,6 +362,7 @@ export class StorageCleanup extends Context.Service<
 
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
+  const holdsServerFiles = yield* makeHoldsServerFiles;
   const settingsService = yield* Settings.ServerSettingsService;
   const projectStore = yield* ProjectStore.ProjectStoreV2;
   const engine = yield* Orchestrator.OrchestratorV2;
@@ -1242,6 +1244,21 @@ const make = Effect.gen(function* () {
       );
   });
 
+  const loggedServerFolders = new Set<string>();
+  const serverFilesReason = Effect.fn("StorageCleanup.serverFilesReason")(function* (
+    folder: string,
+  ) {
+    if (!(yield* holdsServerFiles(folder, { force: false }))) return null;
+    // Every sweep finds the folder again; one line says it.
+    if (!loggedServerFolders.has(folder)) {
+      loggedServerFolders.add(folder);
+      yield* Effect.logInfo("storage cleanup kept a folder with the server's own files", {
+        path: folder,
+      });
+    }
+    return HOLDS_SERVER_FILES;
+  });
+
   const cleanWorktrees = Effect.fn("StorageCleanup.cleanWorktrees")(function* (
     serverSettings: ServerSettings,
     now: number,
@@ -1308,7 +1325,7 @@ const make = Effect.gen(function* () {
         Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
       );
       if (!linked) return "not a linked worktree";
-      return null;
+      return yield* serverFilesReason(worktreePath);
     });
     // The checks a single worktree passes before removal, for one checkout of a task folder.
     const inspectCheckout = Effect.fn("StorageCleanup.inspectCheckout")(
@@ -1332,8 +1349,11 @@ const make = Effect.gen(function* () {
         const submodules = yield* submoduleRemoval(checkoutPath, rules);
         if (submodules.reason !== null)
           return { keep: submodules.reason, force: submodules.force, bytes };
-        if (rules.worktreeKeepWhen === "tracked-changes" && !submodules.force)
+        if (rules.worktreeKeepWhen === "tracked-changes" && !submodules.force) {
+          const serverFiles = yield* serverFilesReason(checkoutPath);
+          if (serverFiles !== null) return { keep: serverFiles, force: false, bytes };
           yield* cleanupGit(checkoutPath, ["clean", "-ffdx"], "git clean");
+        }
         return {
           keep:
             submodules.reason ??
@@ -1691,6 +1711,13 @@ const make = Effect.gen(function* () {
           // Merged and unchanged compare one branch with one default branch; a task folder has
           // a repository per folder, so only age, settling and deletion remove it.
           if (!eligible) return keep(notDueReason);
+          for (const folder of [
+            taskFolder.root,
+            ...taskFolder.repositories.map((repository) => repository.worktreePath),
+          ]) {
+            const serverFiles = yield* serverFilesReason(folder);
+            if (serverFiles !== null) return keep(serverFiles);
+          }
           const blockedTaskFolder = yield* blockedSinceCheck();
           if (blockedTaskFolder !== null) return keep(blockedTaskFolder);
           return yield* withWorkspaceLease(
@@ -1952,13 +1979,17 @@ const make = Effect.gen(function* () {
             }
             const repository = yield* worktreeRepository(worktreePath);
             // Forced removal already discards local files; do not widen its final-check window.
-            if (settings.worktreeKeepWhen === "tracked-changes" && !submodules.force)
+            if (settings.worktreeKeepWhen === "tracked-changes" && !submodules.force) {
+              const serverFiles = yield* serverFilesReason(worktreePath);
+              if (serverFiles !== null) return keep(serverFiles);
               yield* cleanupGit(worktreePath, ["clean", "-ffdx"], "git clean");
+            }
             const adminDir = yield* worktreeAdminDir(worktreePath);
             yield* removeLinkedWorktree({
               operation: "StorageCleanup.cleanupGit",
               cwd: repository,
               worktreePath,
+              holdsServerFiles: holdsServerFiles(worktreePath, { force: false }),
               // Git requires force for submodules; recursive checks above cannot make removal atomic.
               force: submodules.force,
               execute: git.execute,

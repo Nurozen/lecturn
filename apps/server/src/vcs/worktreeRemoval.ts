@@ -5,6 +5,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
+import { SERVER_FILES_KEPT } from "../auth/serverInternalPaths.ts";
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
 
 const INDEX_LIST_MAX_BYTES = 64 * 1024 * 1024;
@@ -62,6 +63,8 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
   readonly cwd: string;
   readonly worktreePath: string;
   readonly force: boolean;
+  /** Asked before the first change and again right before the delete. */
+  readonly holdsServerFiles: Effect.Effect<boolean>;
   readonly execute: GitVcsDriver.GitVcsDriver["Service"]["execute"];
   readonly run: (args: ReadonlyArray<string>, cwd: string) => Effect.Effect<A, E, R>;
 }) {
@@ -84,6 +87,20 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
       detail: `fatal: ${message}`,
       ...(cause === undefined ? {} : { cause }),
     });
+  const keepServerFiles = Effect.flatMap(input.holdsServerFiles, (held) =>
+    held
+      ? Effect.fail(
+          new GitCommandError({
+            operation: input.operation,
+            command: "git worktree remove",
+            cwd: input.cwd,
+            reason: "holds_server_files",
+            detail: SERVER_FILES_KEPT,
+          }),
+        )
+      : Effect.void,
+  );
+  yield* keepServerFiles;
   const annexed = yield* annexedAdminDir(worktreePath);
   if (Option.isSome(annexed)) {
     const adminDir = annexed.value;
@@ -236,6 +253,7 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
     .readFileString(gitFile)
     .pipe(Effect.mapError(() => notAWorktree));
   const failedToDelete = (cause: unknown) => refuse(`failed to delete '${worktreePath}'`, cause);
+  yield* keepServerFiles;
   for (const name of yield* fileSystem
     .readDirectory(worktreePath)
     .pipe(Effect.mapError(failedToDelete))) {
