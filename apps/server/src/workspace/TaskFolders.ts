@@ -1,5 +1,6 @@
 import {
   GitCommandError,
+  type GitCommandFailureReason,
   managedPolicyDeniedMessage,
   managedRuntimeModeDenial,
   type ProjectId,
@@ -34,6 +35,7 @@ import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 
+import { HOLDS_SERVER_FILES, makeHoldsServerFiles } from "../auth/serverInternalPaths.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -76,7 +78,12 @@ export interface TaskFolderPlan {
 
 interface TaskFolderRemoval {
   readonly removed: ReadonlyArray<string>;
-  readonly kept: ReadonlyArray<{ readonly path: string; readonly reason: string }>;
+  readonly kept: ReadonlyArray<{
+    readonly path: string;
+    readonly reason: string;
+    /** Set when clients translate the reason. */
+    readonly failure?: GitCommandFailureReason;
+  }>;
 }
 
 /** One checkout of a task folder, as removal sees it. */
@@ -298,6 +305,7 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const digest = yield* Digest.Digest;
   const config = yield* ServerConfig.ServerConfig;
+  const holdsServerFiles = yield* makeHoldsServerFiles;
   const settings = yield* ServerSettings.ServerSettingsService;
   const projects = yield* ProjectStore.ProjectStoreV2;
   const git = yield* GitWorkflowService.GitWorkflowService;
@@ -890,7 +898,35 @@ const make = Effect.gen(function* () {
     laidOut = !neverLaidOut.has(taskFolder.root),
   ) {
     const removed: string[] = [];
-    const kept: Array<{ path: string; reason: string }> = [];
+    const kept: Array<TaskFolderRemoval["kept"][number]> = [];
+    const forced = input.force && input.inspect === undefined;
+    const serverFolder = Effect.findFirst(
+      [
+        taskFolder.root,
+        taskFolder.projectPath,
+        ...taskFolder.repositories.map((repository) => repository.worktreePath),
+      ],
+      (folder) => holdsServerFiles(folder, { force: forced }),
+    );
+    // Before anything goes, the project's teardown included: the folder stays whole.
+    const held = yield* serverFolder;
+    if (Option.isSome(held)) {
+      kept.push({
+        path: held.value,
+        reason: HOLDS_SERVER_FILES,
+        failure: "holds_server_files",
+      });
+      return { removed, kept } satisfies TaskFolderRemoval;
+    }
+    const removeForced = (folder: string) =>
+      holdsServerFiles(folder, { force: true }).pipe(
+        Effect.flatMap((holds) =>
+          holds
+            ? Effect.succeed(false)
+            : fileSystem.remove(folder, { recursive: true, force: true }).pipe(Effect.as(true)),
+        ),
+        Effect.orElseSucceed(() => false),
+      );
     let remaining = taskFolder.repositories;
     const verdicts = new Map<string, { readonly keep: string | null; readonly force: boolean }>();
     const verdict = Effect.fnUntraced(function* (checkout: TaskFolderCheckout) {
@@ -925,7 +961,7 @@ const make = Effect.gen(function* () {
           if (!(yield* exists(checkout.worktreePath))) continue;
           if ((yield* verdict(checkout)).keep !== null) return false;
         }
-        return true;
+        return Option.isNone(yield* serverFolder);
       });
       if (yield* allGo) {
         yield* runLayoutCommand(
@@ -1014,24 +1050,14 @@ const make = Effect.gen(function* () {
         ),
         Effect.orElseSucceed(() => false),
       );
-      if (!projectGone && input.force && input.inspect === undefined) {
-        // Forced: what is left are files the thread wrote beside the links.
-        projectGone = yield* fileSystem.remove(projectPath, { recursive: true, force: true }).pipe(
-          Effect.as(true),
-          Effect.orElseSucceed(() => false),
-        );
-      }
+      // Forced: what is left are files the thread wrote beside the links.
+      if (!projectGone && forced) projectGone = yield* removeForced(projectPath);
       if (projectGone) removed.push(projectPath);
       else kept.push({ path: projectPath, reason: "has files that exist only in this folder" });
     }
     if (kept.length === 0) {
       let rootGone = yield* removeLinks(taskFolder.root).pipe(Effect.orElseSucceed(() => false));
-      if (!rootGone && input.force && input.inspect === undefined) {
-        rootGone = yield* fileSystem.remove(taskFolder.root, { recursive: true, force: true }).pipe(
-          Effect.as(true),
-          Effect.orElseSucceed(() => false),
-        );
-      }
+      if (!rootGone && forced) rootGone = yield* removeForced(taskFolder.root);
       if (!rootGone) {
         kept.push({ path: taskFolder.root, reason: "has files that exist only in this folder" });
       } else if (input.forget) {
@@ -1603,6 +1629,7 @@ const make = Effect.gen(function* () {
       return yield* new TaskFolderError({
         operation: "remove",
         detail: `Kept ${kept.map((entry) => `${entry.path} (${entry.reason})`).join(", ")}.`,
+        reason: kept.find((entry) => entry.failure !== undefined)?.failure,
       });
     }
     return true;

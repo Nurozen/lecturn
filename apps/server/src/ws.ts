@@ -3842,6 +3842,7 @@ const makeWsRpcHandlers = Effect.fn("ws.makeWsRpcHandlers")(function* (
                       operation: "TaskFolders.remove",
                       command: "git worktree remove",
                       cwd: input.cwd,
+                      reason: cause.reason,
                       detail: cause.detail,
                     }),
                 ),

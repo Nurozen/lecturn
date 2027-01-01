@@ -22,6 +22,8 @@ import * as Queue from "effect/Queue";
 import type * as Scope from "effect/Scope";
 
 import * as ServerConfig from "../config.ts";
+import { holdServerOwnershipLock } from "../serverOwnership.ts";
+import { readFolderState } from "../testUtils/readFolderState.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import type { ProjectCommands } from "./ProjectCommands.ts";
 import * as TaskFolders from "./TaskFolders.ts";
@@ -628,6 +630,64 @@ it.live("keeps a checkout that gained work while its folder's remove command wai
         path: path.join(second.root, "api"),
         reason: "has a draft",
       });
+    }),
+  ),
+);
+
+it.live.each([
+  { at: "the folder", below: ["userdata"] },
+  { at: "one checkout", below: ["api", ".lecturn", "dev"] },
+])("keeps a task folder whole while a server runs in $at", ({ below }) =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, repository, worktreeCount } = yield* fixture;
+      const shop = path.join(tmp, "shop");
+      const api = yield* repository("shop/api");
+      const web = yield* repository("shop/web");
+      const ran = path.join(tmp, "ran");
+      yield* fileSystem.writeFileString(
+        path.join(shop, "lecturn.json"),
+        JSON.stringify({
+          worktreeLayout: {
+            create: `mkdir -p "$LECTURN_WORKTREE_PROJECT_PATH" && for name in api web; do git -C "$LECTURN_PROJECT_ROOT/$name" worktree add -q -b "$LECTURN_WORKTREE_BRANCH" "$LECTURN_WORKTREE_PROJECT_PATH/$name"; done`,
+            remove: `echo remove >> "${ran}"`,
+          },
+        }),
+      );
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(api, web);
+      yield* approveLayoutCommands;
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const { taskFolder } = yield* create("feature");
+      const stateDir = path.join(taskFolder.root, ...below);
+      yield* fileSystem.makeDirectory(stateDir, { recursive: true });
+      const remove = taskFolders.removeIfTaskFolder({
+        path: taskFolder.root,
+        force: true,
+        projectCommands: "permitted",
+      });
+      const read = () =>
+        [taskFolder.root, path.join(api, ".git"), path.join(web, ".git")].map(readFolderState);
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* holdServerOwnershipLock(path.join(stateDir, "server-runtime.json"));
+          const before = read();
+
+          const refused = yield* Effect.flip(remove);
+
+          assert.equal(refused.reason, "holds_server_files");
+          assert.deepEqual(read(), before);
+          assert.isFalse(yield* fileSystem.exists(ran));
+          assert.deepEqual(yield* taskFolders.find(taskFolder.root), taskFolder);
+        }),
+      );
+
+      // The server has stopped, and the removal is forced.
+      assert.isTrue(yield* remove);
+      assert.equal(yield* fileSystem.readFileString(ran), "remove\n");
+      assert.isFalse(yield* fileSystem.exists(taskFolder.root));
+      assert.equal(yield* worktreeCount(api), 1);
     }),
   ),
 );
