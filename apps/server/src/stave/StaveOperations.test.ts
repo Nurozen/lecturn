@@ -43,6 +43,7 @@ import { ChildProcessSpawner } from "effect/process";
 import * as ServerConfig from "../config.ts";
 import { StaveOrchestration, type StaveOrchestrationCommand } from "./StaveOrchestration.ts";
 import { ProcessRunner, type ProcessRunInput, type ProcessRunOutput } from "../processRunner.ts";
+import { readFolderState } from "../testUtils/readFolderState.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as StaveAdmission from "./StaveAdmission.ts";
 import { StaveCli, type StaveCliShape, type StaveSpaceCreateInput } from "./StaveCli.ts";
@@ -2525,6 +2526,118 @@ it.effect("previews leaving the saga before a confirmed member archive without m
   ),
 );
 
+/** Files of a server in `folder`; its lock is unreadable, so the server counts as running. */
+const addServerFiles = (roots: Roots, folder: string) =>
+  Effect.gen(function* () {
+    const stateDir = roots.path.join(folder, ".lecturn", "dev");
+    yield* roots.fs.makeDirectory(stateDir, { recursive: true });
+    yield* roots.fs.writeFileString(roots.path.join(stateDir, "server-owner.sqlite"), "unreadable");
+  }).pipe(Effect.orDie);
+
+it.effect.each(["archiveSpace", "destroySpace"] as const)(
+  "%s leaves a space with the server's own files as it is",
+  (kind) =>
+    scenario(
+      (roots) =>
+        Effect.gen(function* () {
+          const options = yield* archivedMemberScenario(roots);
+          yield* addServerFiles(roots, options.root);
+          return { ...options, quiesced: [] as Array<string> };
+        }),
+      (harness, options) =>
+        Effect.gen(function* () {
+          const ops = yield* StaveOperations;
+          const before = readFolderState(harness.agentWorkDir);
+          const error = failedError(
+            yield* runToEnd(ops, kind, {
+              kind,
+              workspaceRoot: options.root,
+              expectedManifestCreatedAt: CREATED_AT,
+              sagaRemoveConfirmed: true,
+              force: true,
+              memory: "keep",
+            }),
+          );
+          expect(error.message).toContain("holds Lecturn's own files");
+          // The space keeps its saga edge, its sessions and its lifecycle record.
+          expect(options.calls).toEqual([]);
+          expect(options.quiesced).toEqual([]);
+          expect(options.fixture.row()).toEqual(lifecycleFixture(options.root).row());
+          expect(yield* Ref.get(harness.dispatched)).toEqual([]);
+          expect(methodsCalled(yield* Ref.get(harness.cliCalls))).not.toContain("spaceDestroy");
+          expect(readFolderState(harness.agentWorkDir)).toEqual(before);
+        }),
+    ),
+);
+
+it.effect("looks for the server's own files again after a space's sessions stopped", () =>
+  scenario(
+    (roots) =>
+      Effect.gen(function* () {
+        const options = yield* archivedMemberScenario(roots);
+        return { ...options, onQuiesce: addServerFiles(roots, options.root) };
+      }),
+    (_, options) =>
+      Effect.gen(function* () {
+        const ops = yield* StaveOperations;
+        const error = failedError(
+          yield* runToEnd(ops, "late", {
+            kind: "archiveSpace",
+            workspaceRoot: options.root,
+            expectedManifestCreatedAt: CREATED_AT,
+            sagaRemoveConfirmed: true,
+            force: true,
+            memory: "keep",
+          }),
+        );
+        expect(error.message).toContain("holds Lecturn's own files");
+        expect(options.calls).toEqual([]);
+      }),
+  ),
+);
+
+it.effect("removes no repository and no partial space with the server's own files", () =>
+  scenario(
+    (roots) =>
+      Effect.gen(function* () {
+        const root = roots.path.join(roots.agentWorkDir, SPACE_ID);
+        yield* addServerFiles(roots, roots.path.join(root, "api"));
+        return {
+          root,
+          quiesced: [] as Array<string>,
+          readerLoad: () => Effect.succeedSome(infoFor()),
+        };
+      }),
+    (harness, options) =>
+      Effect.gen(function* () {
+        const ops = yield* StaveOperations;
+        const removeRepo = failedError(
+          yield* runToEnd(ops, "repo", {
+            kind: "removeRepo",
+            workspaceRoot: options.root,
+            expectedManifestCreatedAt: CREATED_AT,
+            repo: "api",
+            mode: "edit",
+            force: true,
+          }),
+        );
+        expect(removeRepo.message).toContain("holds Lecturn's own files");
+        yield* addServerFiles(harness, options.root);
+        const partial = failedError(
+          yield* runToEnd(ops, "partial", {
+            kind: "removePartialSpace",
+            spaceId: SPACE_ID,
+            expectedManifestCreatedAt: CREATED_AT,
+            force: true,
+          }),
+        );
+        expect(partial.message).toContain("holds Lecturn's own files");
+        expect(options.quiesced).toEqual([]);
+        expect(methodsCalled(yield* Ref.get(harness.cliCalls))).not.toContain("spaceDestroy");
+      }),
+  ),
+);
+
 it.effect("refuses a confirmed member archive up front when the binary lacks saga remove", () =>
   scenario(
     (roots) =>
@@ -3740,6 +3853,34 @@ it.effect(
               (command) => command.type === "project.refresh" && command.projectId === "story",
             ),
           ).toBe(true);
+        }),
+    ),
+);
+
+it.effect.each(["before", "while sessions stop"] as const)(
+  "leaves a saga whose member holds the server's own files as it is (%s)",
+  (when) =>
+    scenario(
+      (roots) =>
+        Effect.gen(function* () {
+          const fixture = yield* sagaFixture(roots);
+          const add = addServerFiles(roots, fixture.rootsById.get("b")!);
+          if (when === "before") yield* add;
+          return { ...fixture, ...(when === "before" ? {} : { onQuiesce: add }) };
+        }),
+      (_, fixture) =>
+        Effect.gen(function* () {
+          const ops = yield* StaveOperations;
+          const events = yield* runToEnd(ops, "saga-server-files", {
+            kind: "sagaArchive",
+            sagaRoot: fixture.rootsById.get("story")!,
+            expectedManifestCreatedAt: CREATED_AT,
+            force: true,
+            memory: "keep",
+          });
+          expect(failedError(events).message).toContain("holds Lecturn's own files");
+          expect(fixture.history).not.toContain("cli");
+          if (when === "before") expect(fixture.history).toEqual([]);
         }),
     ),
 );
