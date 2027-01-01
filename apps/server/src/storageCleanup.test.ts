@@ -14,7 +14,8 @@ import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Path from "effect/Path";
-import type * as Scope from "effect/Scope";
+import * as Exit from "effect/Exit";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { SCAN_CACHE_FILE_NAME } from "./usage/usageScanCache.ts";
 import { TestClock } from "effect/testing";
@@ -48,6 +49,7 @@ import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts
 import * as TerminalManager from "./terminal/Manager.ts";
 import { CodexProviderCapabilitiesV2 } from "./orchestration-v2/Adapters/CodexAdapterV2.ts";
 import { ServerActivation } from "./serverActivation.ts";
+import { holdServerOwnershipLock } from "./serverOwnership.ts";
 import { readFolderState } from "./testUtils/readFolderState.ts";
 import { withWorkspaceLease } from "./workspace/workspaceLease.ts";
 import { describe, expect, it } from "@effect/vitest";
@@ -1265,9 +1267,95 @@ describe("a worktree with the server's own files", () => {
         expect(yield* fs.exists(third)).toBe(false);
         yield* service.runNow;
         expect(read()).toEqual(before);
-        expect(keptLogs).toEqual([{ path: holder }]);
+        expect(keptLogs).toEqual([{ path: holder, reason: "holds Lecturn's own files" }]);
       }),
     ),
+  );
+
+  it.live.each([{ linkTurns: false }, { linkTurns: true }])(
+    "keeps the rest when a server starts during the delete, and says so (link turns: $linkTurns)",
+    ({ linkTurns }) =>
+      runWithStateIn("unused", ({ keptLogs }) =>
+        Effect.gen(function* () {
+          if (linkTurns && !symlinksSupported) return;
+          const fs = yield* FileSystem.FileSystem;
+          const config = yield* ServerConfig.ServerConfig;
+          yield* fs.makeDirectory(config.worktreesDir, { recursive: true });
+          const real = `${yield* fs.realPath(config.worktreesDir)}/feature`;
+          const alias = `${config.baseDir}/alias`;
+          const stateDir = `${real}/.lecturn/dev`;
+          const scope = yield* Scope.make();
+          let starts = true;
+          const startServer = Effect.gen(function* () {
+            starts = false;
+            yield* fs.makeDirectory(stateDir, { recursive: true });
+            yield* holdServerOwnershipLock(`${stateDir}/server-runtime.json`);
+            if (!linkTurns) return;
+            yield* fs.remove(alias);
+            yield* fs.symlink(`${config.baseDir}/elsewhere`, alias);
+          }).pipe(Effect.provideService(Scope.Scope, scope), Effect.orDie);
+          const { service, command, setThreads, setPolicy } = yield* cleanupFixture().pipe(
+            Effect.provideService(FileSystem.FileSystem, {
+              ...fs,
+              // The tracked file goes first.
+              readDirectory: (target, options) =>
+                fs
+                  .readDirectory(target, options)
+                  .pipe(
+                    Effect.map((names) =>
+                      names.toSorted(
+                        (left, right) =>
+                          Number(right === "tracked.txt") - Number(left === "tracked.txt"),
+                      ),
+                    ),
+                  ),
+              remove: (target, options) =>
+                (starts && target === `${real}/tracked.txt` ? startServer : Effect.void).pipe(
+                  Effect.andThen(fs.remove(target, options)),
+                ),
+            }),
+          );
+          const path = linkTurns ? `${alias}/feature` : `${config.worktreesDir}/feature`;
+          if (linkTurns) yield* fs.symlink(config.worktreesDir, alias);
+          setPolicy("tracked-changes");
+          setThreads([shell({ branch: "feature", worktreePath: path })]);
+          const sweep = service.runNow.pipe(
+            Effect.map((report) =>
+              report.entries
+                .filter((entry) => entry.path === path)
+                .map(({ outcome, reason }) => [outcome, reason]),
+            ),
+          );
+          const partly = [
+            ["kept", "Holds Lecturn's own files, and part of it was already removed"],
+          ];
+
+          expect(yield* sweep).toEqual(partly);
+          expect((yield* fs.readDirectory(real)).toSorted()).toEqual([
+            ".git",
+            ".gitignore",
+            ".lecturn",
+          ]);
+          expect(yield* fs.exists(`${stateDir}/server-owner.sqlite`)).toBe(true);
+          if (linkTurns) {
+            yield* fs.remove(alias);
+            yield* fs.symlink(config.worktreesDir, alias);
+          }
+          // Later sweeps keep the rest and list it, also once the server has stopped.
+          expect(yield* sweep).toEqual([["kept", "Holds Lecturn's own files"]]);
+          yield* Scope.close(scope, Exit.void);
+          expect(yield* sweep).toEqual([["kept", "Has uncommitted changes (1 file)"]]);
+          expect(keptLogs).toEqual([
+            { path, reason: "holds Lecturn's own files, and part of it was already removed" },
+            { path, reason: "holds Lecturn's own files" },
+          ]);
+
+          // With its files back, the worktree goes like any other.
+          yield* command(real, ["checkout", "--", "."]);
+          expect(yield* sweep).toEqual([["removed", expect.any(String)]]);
+          expect(yield* fs.exists(real)).toBe(false);
+        }),
+      ),
   );
 
   it.live("keeps a task folder whole", () =>

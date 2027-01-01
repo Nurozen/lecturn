@@ -1,9 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off - Reads spy on native lstat, and a lock holder is killed hard.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import * as HostProcess from "@lecturn/shared/HostProcess";
 import { symlinksSupported } from "@lecturn/shared/testing/symlinks";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -12,7 +14,7 @@ import { vi } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
 import { holdServerOwnershipLock } from "../serverOwnership.ts";
-import { makeHoldsServerFiles } from "./serverInternalPaths.ts";
+import { makeFindServerFolder, makeHoldsServerFiles } from "./serverInternalPaths.ts";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeFSP>();
@@ -171,6 +173,32 @@ describe("holdsServerFiles for another server", () => {
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
+  it.effect("counts a lock that is no regular file as a running server", () =>
+    Effect.gen(function* () {
+      if (yield* HostProcess.isWindows) return;
+      const { holds, makeDirectory, path } = yield* makeHome;
+      const free = yield* makeDirectory("free");
+      yield* Effect.scoped(holdServerOwnershipLock(path.join(free, "server-runtime.json")));
+      const pipe = (target: string) => NodeChildProcess.execFileSync("mkfifo", [target]);
+      const makers: ReadonlyArray<(lock: string) => unknown> = [
+        (lock) => NodeFS.mkdirSync(lock),
+        (lock) => NodeFS.symlinkSync(path.join(free, "server-owner.sqlite"), lock),
+        pipe,
+        // SQLite reads the journal beside the lock, too.
+        (lock) => {
+          NodeFS.copyFileSync(path.join(free, "server-owner.sqlite"), lock);
+          pipe(`${lock}-journal`);
+        },
+      ];
+      for (const [index, make] of makers.entries()) {
+        const state = yield* makeDirectory(`other-${index}`, ".lecturn", "dev");
+        make(path.join(state, "server-owner.sqlite"));
+        const folder = path.join(state, "..", "..");
+        expect([index, yield* holds(folder, { force: true })]).toEqual([index, true]);
+      }
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
   it.effect("lets the dev home of a server that was killed go", () =>
     Effect.gen(function* () {
       const { top, holds, makeDirectory, fileSystem, path } = yield* makeHome;
@@ -201,6 +229,34 @@ setInterval(() => db, 1000);`,
       yield* Effect.promise(() => exited);
       expect(yield* fileSystem.exists(`${lock}-journal`)).toBe(true);
       expect(yield* holds(worktree, { force: false })).toBe(false);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect.skipIf(!symlinksSupported)("finds that server in a direct child folder only", () =>
+    Effect.gen(function* () {
+      const { top, makeDirectory, fileSystem, path } = yield* makeHome;
+      const find = yield* makeFindServerFolder.pipe(
+        Effect.provide(ServerConfig.layerTest(top, path.join(top, "home"))),
+      );
+      const space = yield* makeDirectory("space");
+      const options = { force: false, childrenOf: [space, path.join(space, "missing")] };
+      const state = yield* makeDirectory("elsewhere", ".lecturn", "dev");
+      const deeper = yield* makeDirectory("space", "group", "repository", ".lecturn", "dev");
+      yield* fileSystem.symlink(path.join(top, "elsewhere"), path.join(space, "link"));
+      yield* fileSystem.writeFileString(path.join(space, "file"), "");
+      for (const folder of [state, deeper])
+        yield* holdServerOwnershipLock(path.join(folder, "server-runtime.json"));
+      expect(yield* find([space], options)).toBeNull();
+
+      const child = yield* makeDirectory("space", "repository", ".lecturn", "dev");
+      const held = path.join(space, "repository");
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* holdServerOwnershipLock(path.join(child, "server-runtime.json"));
+          expect(yield* find([space], { ...options, force: true })).toBe(held);
+        }),
+      );
+      expect(yield* find([space], options)).toBeNull();
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 

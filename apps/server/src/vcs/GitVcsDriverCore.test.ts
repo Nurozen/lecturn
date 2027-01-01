@@ -9338,6 +9338,253 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
       );
 
+      /**
+       * A worktree and a server whose home lies outside of it. `during` changes the disk at a
+       * chosen step of the removal; the README is the first entry that goes.
+       */
+      const makeChangingRemoval = Effect.fn("makeChangingRemoval")(function* () {
+        const cwd = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        const pathService = yield* Path.Path;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const scope = yield* Effect.scope;
+        const root = yield* fileSystem.realPath(yield* makeTmpDir("git-worktrees-"));
+        const worktreePath = pathService.join(root, "task");
+        yield* (yield* GitVcsDriver.GitVcsDriver).createWorktree({
+          cwd,
+          path: worktreePath,
+          refName: initialBranch,
+          newRefName: "feature/task",
+        });
+        yield* writeTextFile(worktreePath, "later/file.txt", "later");
+        const homeParent = yield* fileSystem.realPath(yield* makeTmpDir("git-home-"));
+        const home = pathService.join(homeParent, "home");
+        NodeFS.mkdirSync(pathService.join(home, "userdata", "themes"), { recursive: true });
+        const during: {
+          resolved?: Effect.Effect<unknown, never, Scope.Scope>;
+          listing?: Effect.Effect<unknown, never, Scope.Scope>;
+          deleting?: Effect.Effect<unknown, never, Scope.Scope>;
+          emptied?: Effect.Effect<unknown, never, Scope.Scope>;
+        } = {};
+        const change = (step: keyof typeof during) =>
+          Effect.suspend(() => {
+            const effect = during[step] ?? Effect.void;
+            delete during[step];
+            return Effect.provideService(effect, Scope.Scope, scope);
+          });
+        const readme = pathService.join(worktreePath, "README.md");
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provide(ServerConfig.layerTest(cwd, home)),
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fileSystem,
+            realPath: (target) => fileSystem.realPath(target).pipe(Effect.tap(change("resolved"))),
+            readDirectory: (target, options) =>
+              (target === worktreePath ? change("listing") : Effect.void).pipe(
+                Effect.andThen(fileSystem.readDirectory(target, options)),
+                Effect.map((names) =>
+                  names.toSorted(
+                    (left, right) => Number(right === "README.md") - Number(left === "README.md"),
+                  ),
+                ),
+              ),
+            remove: (target, options) =>
+              (target === readme
+                ? change("deleting")
+                : target === pathService.join(worktreePath, ".git")
+                  ? change("emptied")
+                  : Effect.void
+              ).pipe(Effect.andThen(fileSystem.remove(target, options))),
+          }),
+        );
+        const runDevServer = Effect.suspend(() => {
+          const stateDir = pathService.join(worktreePath, ".lecturn", "dev");
+          NodeFS.mkdirSync(stateDir, { recursive: true });
+          return holdServerOwnershipLock(pathService.join(stateDir, "server-runtime.json"));
+        }).pipe(Effect.orDie);
+        const gitEntry = () => readFolderState(pathService.join(cwd, ".git", "worktrees", "task"));
+        return { cwd, root, worktreePath, home, driver, during, runDevServer, gitEntry, readme };
+      });
+
+      it.effect.skipIf(!symlinksSupported)("is looked up by the path that is deleted", () =>
+        Effect.gen(function* () {
+          const { cwd, root, worktreePath, home, driver, during, gitEntry } =
+            yield* makeChangingRemoval();
+          // The home lies in the worktree; the link to it turns once it was resolved.
+          NodeFS.renameSync(home, NodePath.join(worktreePath, "home"));
+          NodeFS.symlinkSync(NodePath.join(worktreePath, "home"), home);
+          const other = NodePath.join(root, "other");
+          NodeFS.mkdirSync(other);
+          const alias = NodePath.join(root, "alias");
+          NodeFS.symlinkSync(worktreePath, alias);
+          const before = [readFolderState(worktreePath), gitEntry()];
+          during.resolved = Effect.sync(() => {
+            NodeFS.unlinkSync(alias);
+            NodeFS.symlinkSync(other, alias);
+          });
+
+          const error = yield* Effect.flip(
+            driver.removeWorktree({ cwd, path: alias, force: true }),
+          );
+
+          assert.equal(error.reason, "holds_server_files");
+          assert.deepEqual([readFolderState(worktreePath), gitEntry()], before);
+        }),
+      );
+
+      it.effect.each(symlinksSupported ? (["the worktree", "its parent"] as const) : [])(
+        "stays when %s becomes a link to the state folder right before the listing",
+        (replaced) =>
+          Effect.gen(function* () {
+            const { cwd, worktreePath, home, driver, during, gitEntry } =
+              yield* makeChangingRemoval();
+            const state = NodePath.join(home, "userdata");
+            const parent = NodePath.dirname(worktreePath);
+            // The parent is replaced by a folder whose "task" is the state folder.
+            const target = replaced === "the worktree" ? worktreePath : parent;
+            const aside = `${target}-aside`;
+            const stand = replaced === "the worktree" ? state : `${parent}-stand`;
+            const before = [readFolderState(state), readFolderState(worktreePath), gitEntry()];
+            during.listing = Effect.sync(() => {
+              if (replaced === "its parent") {
+                NodeFS.mkdirSync(stand);
+                NodeFS.renameSync(state, NodePath.join(stand, "task"));
+                NodeFS.symlinkSync(NodePath.join(stand, "task"), state);
+              }
+              NodeFS.renameSync(target, aside);
+              NodeFS.symlinkSync(stand, target);
+            });
+
+            const error = yield* Effect.flip(
+              driver.removeWorktree({ cwd, path: worktreePath, force: true }),
+            );
+
+            NodeFS.unlinkSync(target);
+            NodeFS.renameSync(aside, target);
+            if (replaced === "its parent") {
+              NodeFS.unlinkSync(state);
+              NodeFS.renameSync(NodePath.join(stand, "task"), state);
+              NodeFS.rmdirSync(stand);
+            }
+            assert.equal(error.reason, "holds_server_files");
+            assert.deepEqual(
+              [readFolderState(state), readFolderState(worktreePath), gitEntry()],
+              before,
+            );
+          }),
+      );
+
+      it.effect.each([
+        "a server starts in it",
+        "a server that had stopped starts again",
+        ...(symlinksSupported ? (["this server's home moves into it"] as const) : []),
+      ] as const)("keeps the rest when %s during the delete", (what) =>
+        Effect.gen(function* () {
+          const { cwd, worktreePath, home, driver, during, runDevServer, gitEntry, readme } =
+            yield* makeChangingRemoval();
+          const moves = what === "this server's home moves into it";
+          const moved = NodePath.join(worktreePath, "zz-home");
+          if (what === "a server that had stopped starts again") yield* Effect.scoped(runDevServer);
+          const server = yield* Scope.make();
+          const before = readFolderState(worktreePath).slice(1);
+          const entryBefore = gitEntry();
+          let atChange: ReadonlyArray<string> = [];
+          during.deleting = (
+            moves
+              ? Effect.sync(() => {
+                  NodeFS.renameSync(home, moved);
+                  NodeFS.symlinkSync(moved, home);
+                })
+              : Effect.provideService(runDevServer, Scope.Scope, server)
+          ).pipe(
+            Effect.andThen(Effect.sync(() => void (atChange = readFolderState(worktreePath)))),
+          );
+          const remove = driver.removeWorktree({ cwd, path: worktreePath, force: true });
+
+          const error = yield* Effect.flip(remove);
+
+          // Everything but the one entry that was on its way is there, Git's entry included.
+          const readmeEntry = before.find((entry) => entry.startsWith("README.md "));
+          assert.isDefined(readmeEntry);
+          assert.deepEqual(
+            readFolderState(worktreePath),
+            atChange.filter((entry) => entry !== readmeEntry),
+          );
+          assert.includeMembers(
+            gitEntry().map((entry) => entry.split(" ")[0]),
+            entryBefore.map((entry) => entry.split(" ")[0]),
+          );
+          assert.include(yield* git(cwd, ["worktree", "list", "--porcelain"]), worktreePath);
+          assert.equal(error.reason, "holds_server_files_partly_removed");
+          assert.include(error.detail, "Part of it was already removed");
+          assert.isFalse(NodeFS.existsSync(readme));
+
+          // Once the server is gone, the forced removal finishes.
+          yield* Scope.close(server, Exit.void);
+          if (moves) {
+            NodeFS.unlinkSync(home);
+            NodeFS.renameSync(moved, home);
+          }
+          yield* remove;
+          assert.isFalse(NodeFS.existsSync(worktreePath));
+          assert.notInclude(yield* git(cwd, ["worktree", "list", "--porcelain"]), worktreePath);
+        }),
+      );
+
+      it.effect("goes although something writes into it once during the delete", () =>
+        Effect.gen(function* () {
+          const { cwd, worktreePath, driver, during } = yield* makeChangingRemoval();
+          during.deleting = Effect.sync(() => {
+            NodeFS.writeFileSync(NodePath.join(worktreePath, ".DS_Store"), "new");
+            NodeFS.mkdirSync(NodePath.join(worktreePath, "zz-build", "cache"), { recursive: true });
+          });
+
+          yield* driver.removeWorktree({ cwd, path: worktreePath, force: true });
+
+          assert.isFalse(NodeFS.existsSync(worktreePath));
+          assert.notInclude(yield* git(cwd, ["worktree", "list", "--porcelain"]), worktreePath);
+        }),
+      );
+
+      it.effect("looks for a server in what appeared during the delete, too", () =>
+        Effect.gen(function* () {
+          const { cwd, worktreePath, driver, during, runDevServer } = yield* makeChangingRemoval();
+          // The second listing finds a new file, and by then a server runs as well.
+          during.deleting = Effect.sync(() => {
+            NodeFS.writeFileSync(NodePath.join(worktreePath, "zz-new.txt"), "new");
+            during.listing = runDevServer;
+          });
+
+          const error = yield* Effect.flip(
+            driver.removeWorktree({ cwd, path: worktreePath, force: true }),
+          );
+
+          assert.equal(error.reason, "holds_server_files_partly_removed");
+          assert.sameMembers(NodeFS.readdirSync(worktreePath), [".git", ".lecturn", "zz-new.txt"]);
+        }),
+      );
+
+      it.effect("gives up when something keeps writing into it, and a retry finishes", () =>
+        Effect.gen(function* () {
+          const { cwd, worktreePath, driver, during } = yield* makeChangingRemoval();
+          let writes = 0;
+          const write: Effect.Effect<void> = Effect.sync(() => {
+            NodeFS.writeFileSync(NodePath.join(worktreePath, `new-${writes++}.txt`), "new");
+            during.emptied = write;
+          });
+          during.emptied = write;
+          const remove = driver.removeWorktree({ cwd, path: worktreePath, force: true });
+
+          const error = yield* Effect.flip(remove);
+
+          assert.include(error.detail, "failed to delete");
+          assert.include(yield* git(cwd, ["worktree", "list", "--porcelain"]), worktreePath);
+          assert.isAbove(writes, 1);
+          delete during.emptied;
+          yield* remove;
+          assert.isFalse(NodeFS.existsSync(worktreePath));
+        }),
+      );
+
       it.effect("an automatic removal keeps a stopped server's files, even with force", () =>
         Effect.gen(function* () {
           const cwd = yield* makeTmpDir();

@@ -374,6 +374,7 @@ export const GitCommandFailureReason = Schema.Literals([
   "branch_checked_out_in_worktree",
   "config_locked",
   "holds_server_files",
+  "holds_server_files_partly_removed",
   "host_key_unverified",
   "not_a_repository",
   "path_already_exists",

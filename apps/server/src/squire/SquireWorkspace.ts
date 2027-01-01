@@ -6,6 +6,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+import { HOLDS_SERVER_FILES, isOtherServerRunningIn } from "../auth/serverInternalPaths.ts";
 import * as ServerConfig from "../config.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 
@@ -164,13 +165,16 @@ const make = Effect.gen(function* () {
   const remove: SquireWorkspace["Service"]["remove"] = (squireId) =>
     resolve(squireId, "remove").pipe(
       Effect.flatMap((workspace) =>
-        fileSystem
-          .remove(workspace, { recursive: true, force: true })
-          .pipe(
-            Effect.mapError(
-              (cause) => new SquireWorkspaceError({ squireId, operation: "remove", cause }),
-            ),
+        isOtherServerRunningIn(workspace).pipe(
+          Effect.filterOrFail(
+            (running) => !running,
+            () => new Error(`The workspace ${HOLDS_SERVER_FILES}.`),
           ),
+          Effect.andThen(fileSystem.remove(workspace, { recursive: true, force: true })),
+          Effect.mapError(
+            (cause) => new SquireWorkspaceError({ squireId, operation: "remove", cause }),
+          ),
+        ),
       ),
     );
 

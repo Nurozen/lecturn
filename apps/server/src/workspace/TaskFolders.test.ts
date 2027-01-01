@@ -638,20 +638,23 @@ it.live("keeps a checkout that gained work while its folder's remove command wai
 
 it.live.each([
   { at: "the folder", below: ["userdata"] },
-  { at: "one checkout", below: ["api", ".lecturn", "dev"] },
+  { at: "one checkout", below: ["services", "api", ".lecturn", "dev"] },
+  { at: "a folder beside the checkouts", below: ["extra", ".lecturn", "dev"] },
+  { at: "a folder beside a deeper checkout", below: ["services", "extra", ".lecturn", "dev"] },
+  { at: "a home beside the checkouts", below: ["extra", "userdata"] },
 ])("keeps a task folder whole while a server runs in $at", ({ below }) =>
   withState((state) =>
     Effect.gen(function* () {
       const { fileSystem, path, tmp, repository, worktreeCount } = yield* fixture;
       const shop = path.join(tmp, "shop");
-      const api = yield* repository("shop/api");
+      const api = yield* repository("shop/services/api");
       const web = yield* repository("shop/web");
       const ran = path.join(tmp, "ran");
       yield* fileSystem.writeFileString(
         path.join(shop, "lecturn.json"),
         JSON.stringify({
           worktreeLayout: {
-            create: `mkdir -p "$LECTURN_WORKTREE_PROJECT_PATH" && for name in api web; do git -C "$LECTURN_PROJECT_ROOT/$name" worktree add -q -b "$LECTURN_WORKTREE_BRANCH" "$LECTURN_WORKTREE_PROJECT_PATH/$name"; done`,
+            create: `mkdir -p "$LECTURN_WORKTREE_PROJECT_PATH" && for name in services/api web; do git -C "$LECTURN_PROJECT_ROOT/$name" worktree add -q -b "$LECTURN_WORKTREE_BRANCH" "$LECTURN_WORKTREE_PROJECT_PATH/$name"; done`,
             remove: `echo remove >> "${ran}"`,
           },
         }),
@@ -685,7 +688,7 @@ it.live.each([
         }),
       );
 
-      if (below[0] === "userdata") {
+      if (!below.includes(".lecturn")) {
         // The server has stopped: a clean-up of the app's own still keeps its files.
         const before = read();
         const { removed, kept } = yield* taskFolders.remove({
@@ -708,6 +711,51 @@ it.live.each([
       assert.equal(yield* fileSystem.readFileString(ran), "remove\n");
       assert.isFalse(yield* fileSystem.exists(taskFolder.root));
       assert.equal(yield* worktreeCount(api), 1);
+    }),
+  ),
+);
+
+it.live("says that part of a task folder is gone when a server starts during its removal", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, repository, worktreeCount } = yield* fixture;
+      const shop = path.join(tmp, "shop");
+      const api = yield* repository("shop/api");
+      const web = yield* repository("shop/web");
+      yield* fileSystem.writeFileString(
+        path.join(shop, "lecturn.json"),
+        JSON.stringify({
+          worktreeLayout: {
+            create: `mkdir -p "$LECTURN_WORKTREE_PROJECT_PATH" && for name in api web; do git -C "$LECTURN_PROJECT_ROOT/$name" worktree add -q -b "$LECTURN_WORKTREE_BRANCH" "$LECTURN_WORKTREE_PROJECT_PATH/$name"; done`,
+            // A lock that cannot be read counts as a running server.
+            remove: `cd "$LECTURN_WORKTREE_PROJECT_PATH" && mkdir -p web/userdata && echo unreadable > web/userdata/server-owner.sqlite && git -C "$LECTURN_PROJECT_ROOT/api" worktree remove --force "$LECTURN_WORKTREE_PROJECT_PATH/api"`,
+          },
+        }),
+      );
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(api, web);
+      yield* approveLayoutCommands;
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const { taskFolder } = yield* create("feature");
+      const webCheckout = path.join(taskFolder.root, "web");
+      const before = readFolderState(webCheckout).slice(1);
+
+      const error = yield* Effect.flip(
+        taskFolders.removeIfTaskFolder({
+          path: taskFolder.root,
+          force: true,
+          projectCommands: "permitted",
+        }),
+      );
+
+      assert.equal(error.reason, "holds_server_files_partly_removed");
+      assert.include(error.detail, webCheckout);
+      assert.includeMembers([...readFolderState(webCheckout)], before);
+      assert.equal(yield* worktreeCount(web), 2);
+      assert.deepEqual(
+        (yield* taskFolders.find(taskFolder.root))?.repositories.map((entry) => entry.name),
+        ["web"],
+      );
     }),
   ),
 );
@@ -859,6 +907,7 @@ it.live.each([
       state.workspaceRoot = shop;
       state.trackedFolders = tracked(api);
       yield* approveLayoutCommands;
+      const taskFolders = yield* TaskFolders.TaskFolders;
       const logged: unknown[] = [];
 
       const refused = yield* create("feature").pipe(
@@ -872,6 +921,30 @@ it.live.each([
         yield* fileSystem.exists(path.join(checkout, "userdata", "server-owner.sqlite")),
       );
       assert.deepInclude(logged, [SERVER_FILES_KEPT, { path: checkout }]);
+
+      // By hand: refused without force and while that server runs, then it goes with the folder.
+      const recorded = yield* taskFolders.find(checkout);
+      assert.isNotNull(recorded);
+      const root = recorded!.root;
+      const remove = (force: boolean) =>
+        taskFolders.removeIfTaskFolder({ path: root, force, projectCommands: "permitted" });
+      const isRefused = Effect.fnUntraced(function* (force: boolean) {
+        const before = readFolderState(root);
+        const error = yield* Effect.flip(remove(force));
+        assert.equal(error.reason, "holds_server_files");
+        assert.include(error.detail, checkout);
+        assert.deepEqual(readFolderState(root), before);
+        assert.deepEqual(yield* taskFolders.find(root), recorded);
+      });
+      yield* isRefused(false);
+      yield* Effect.scoped(
+        holdServerOwnershipLock(path.join(checkout, "userdata", "server-runtime.json")).pipe(
+          Effect.andThen(isRefused(true)),
+        ),
+      );
+      assert.isTrue(yield* remove(true));
+      assert.isFalse(yield* fileSystem.exists(root));
+      assert.isNull(yield* taskFolders.find(root));
     }),
   ),
 );
@@ -1348,7 +1421,7 @@ it.live("keeps a server's own files in a checkout that failed, and reports the f
       assert.sameMembers(kept?.repositories.map((entry) => entry.repositoryPath) ?? [], [api, web]);
       assert.deepInclude(logged, [SERVER_FILES_KEPT, { path: worktreePath }]);
 
-      // A repository added later: the checkout stays, and the folder's record as it was.
+      // A repository added later: the checkout stays, and the folder's record names it.
       yield* fileSystem.chmod(hook, 0o644);
       const { taskFolder } = yield* create("second", [{ path: api }]);
       state.thread = { worktreePath: taskFolder.root, branch: "second" };
@@ -1357,8 +1430,36 @@ it.live("keeps a server's own files in a checkout that failed, and reports the f
         .addRepository({ threadId, repositoryPath: web })
         .pipe(Effect.flip);
       assert.include(refused.message, "Could not create the web worktree");
-      assert.isTrue(yield* holds(path.join(taskFolder.root, "web")));
-      assert.deepEqual(yield* taskFolders.find(taskFolder.root), taskFolder);
+      const added = path.join(taskFolder.root, "web");
+      assert.isTrue(yield* holds(added));
+      const recorded = yield* taskFolders.find(taskFolder.root);
+      assert.deepEqual(recorded, {
+        ...taskFolder,
+        repositories: [
+          ...taskFolder.repositories,
+          { repositoryPath: web, worktreePath: added, name: "web" },
+        ],
+      });
+
+      // Its server runs again: a forced removal leaves the whole folder as it is.
+      const remove = taskFolders.removeIfTaskFolder({
+        path: taskFolder.root,
+        force: true,
+        projectCommands: "permitted",
+      });
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* holdServerOwnershipLock(path.join(added, "userdata", "server-runtime.json"));
+          const before = readFolderState(taskFolder.root);
+          const held = yield* Effect.flip(remove);
+          assert.equal(held.reason, "holds_server_files");
+          assert.deepEqual(readFolderState(taskFolder.root), before);
+          assert.deepEqual(yield* taskFolders.find(taskFolder.root), recorded);
+        }),
+      );
+      assert.isTrue(yield* remove);
+      assert.equal(yield* worktreeCount(web), 2);
+      assert.isFalse(yield* fileSystem.exists(taskFolder.root));
     }),
   ),
 );

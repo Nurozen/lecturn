@@ -49,9 +49,11 @@ import { layerNoTaskFolders } from "../orchestration-v2/ProviderTurnStartService
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { holdServerOwnershipLock } from "../serverOwnership.ts";
 import * as Settings from "../serverSettings.ts";
 import * as StorageCleanup from "../storageCleanup.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
+import { readFolderState } from "../testUtils/readFolderState.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as SquireWorkspace from "./SquireWorkspace.ts";
@@ -239,6 +241,30 @@ describe("SquireWorkspace", () => {
         yield* workspaces.remove(squireId);
       }).pipe(Effect.provide(workspaceLayer(NodePath.join(enclosing, ".lecturn"))));
     }).pipe(Effect.scoped),
+  );
+
+  it.live("keeps a workspace while another server runs in it", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "squire-workspace-server-" });
+      yield* Effect.gen(function* () {
+        const workspaces = yield* SquireWorkspace.SquireWorkspace;
+        const workspace = yield* workspaces.ensure(squireId);
+        const stateDir = NodePath.join(workspace, ".lecturn", "dev");
+        NodeFS.mkdirSync(stateDir, { recursive: true });
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* holdServerOwnershipLock(NodePath.join(stateDir, "server-runtime.json"));
+            const before = readFolderState(workspace);
+            const error = yield* Effect.flip(workspaces.remove(squireId));
+            assert.equal(error._tag, "SquireWorkspaceError");
+            assert.deepEqual(readFolderState(workspace), before);
+          }),
+        );
+        yield* workspaces.remove(squireId);
+        assert.isFalse(yield* fs.exists(workspace));
+      }).pipe(Effect.provide(workspaceLayer(baseDir)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.live.each(layouts)("a home run checkpoints only into the scratch repo: $name", (layout) =>

@@ -5,8 +5,12 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
-import { SERVER_FILES_KEPT } from "../auth/serverInternalPaths.ts";
+import {
+  SERVER_FILES_KEPT,
+  SERVER_FILES_KEPT_PARTLY_REMOVED,
+} from "../auth/serverInternalPaths.ts";
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
+import { removeEmptyDirectory } from "./removeEmptyDirectory.ts";
 
 const INDEX_LIST_MAX_BYTES = 64 * 1024 * 1024;
 // Git's own removal and the checks that mirror it share one bound.
@@ -63,8 +67,8 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
   readonly cwd: string;
   readonly worktreePath: string;
   readonly force: boolean;
-  /** Asked before the first change and again right before the delete. */
-  readonly holdsServerFiles: Effect.Effect<boolean>;
+  /** Asked about the folder that is deleted, before the first change and before each entry. */
+  readonly holdsServerFiles: (folder: string) => Effect.Effect<boolean>;
   readonly execute: GitVcsDriver.GitVcsDriver["Service"]["execute"];
   readonly run: (args: ReadonlyArray<string>, cwd: string) => Effect.Effect<A, E, R>;
 }) {
@@ -87,19 +91,17 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
       detail: `fatal: ${message}`,
       ...(cause === undefined ? {} : { cause }),
     });
-  const keepServerFiles = Effect.flatMap(input.holdsServerFiles, (held) =>
-    held
-      ? Effect.fail(
-          new GitCommandError({
-            operation: input.operation,
-            command: "git worktree remove",
-            cwd: input.cwd,
-            reason: "holds_server_files",
-            detail: SERVER_FILES_KEPT,
-          }),
-        )
-      : Effect.void,
-  );
+  let partlyRemoved = false;
+  const keepServerFiles = Effect.gen(function* () {
+    if (!(yield* input.holdsServerFiles(worktreePath))) return;
+    return yield* new GitCommandError({
+      operation: input.operation,
+      command: "git worktree remove",
+      cwd: input.cwd,
+      reason: partlyRemoved ? "holds_server_files_partly_removed" : "holds_server_files",
+      detail: partlyRemoved ? SERVER_FILES_KEPT_PARTLY_REMOVED : SERVER_FILES_KEPT,
+    });
+  });
   yield* keepServerFiles;
   const annexed = yield* annexedAdminDir(worktreePath);
   if (Option.isSome(annexed)) {
@@ -253,20 +255,30 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
     .readFileString(gitFile)
     .pipe(Effect.mapError(() => notAWorktree));
   const failedToDelete = (cause: unknown) => refuse(`failed to delete '${worktreePath}'`, cause);
-  yield* keepServerFiles;
-  for (const name of yield* fileSystem
-    .readDirectory(worktreePath)
-    .pipe(Effect.mapError(failedToDelete))) {
-    if (name === ".git") continue;
-    yield* fileSystem
-      .remove(path.join(worktreePath, name), { recursive: true })
-      .pipe(Effect.mapError(failedToDelete));
+  let gone = false;
+  // A process that still runs, or Finder, can write into the folder meanwhile.
+  for (let round = 0; !gone && round < 5; round++) {
+    for (const name of yield* fileSystem
+      .readDirectory(worktreePath)
+      .pipe(Effect.mapError(failedToDelete))) {
+      if (name === ".git") continue;
+      yield* keepServerFiles;
+      partlyRemoved = true;
+      yield* fileSystem
+        .remove(path.join(worktreePath, name), { recursive: true, force: true })
+        .pipe(Effect.mapError(failedToDelete));
+    }
+    yield* keepServerFiles;
+    yield* fileSystem.remove(gitFile).pipe(Effect.mapError(failedToDelete));
+    const restoreGitFile = fileSystem.writeFileString(gitFile, gitFileContents).pipe(Effect.ignore);
+    // Only an empty folder goes, so what came into it since the listing is looked at first.
+    gone = yield* removeEmptyDirectory(worktreePath).pipe(
+      Effect.tapError(() => restoreGitFile),
+      Effect.mapError(failedToDelete),
+    );
+    if (!gone) yield* restoreGitFile;
   }
-  yield* fileSystem.remove(gitFile).pipe(Effect.mapError(failedToDelete));
-  yield* fileSystem.remove(worktreePath, { recursive: true }).pipe(
-    Effect.tapError(() => fileSystem.writeFileString(gitFile, gitFileContents).pipe(Effect.ignore)),
-    Effect.mapError(failedToDelete),
-  );
+  if (!gone) return yield* failedToDelete(new Error("New files kept appearing in it."));
   // The folder is gone, so Git only drops the worktree's metadata. The caller's `cwd` may
   // have been inside it; the common Git directory survives, and is named explicitly
   // because `safe.bareRepository=explicit` refuses to discover it.

@@ -2,6 +2,7 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
+import type { GitCommandFailureReason } from "@lecturn/contracts";
 import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
 
@@ -131,26 +132,64 @@ const ownershipBelow = async (folder: string, names: ReadonlyArray<string>) => {
     const info = await orMissing(NodeFSP.lstat(current));
     if (info === null || !info.isDirectory()) return null;
   }
-  const lock = await orMissing(NodeFSP.lstat(ownershipLockPath(current)));
-  return lock === null ? null : readServerOwnership(current);
+  const lock = ownershipLockPath(current);
+  const files = await Promise.all(
+    ["", "-journal", "-wal", "-shm"].map((suffix) => orMissing(NodeFSP.lstat(lock + suffix))),
+  );
+  if (files[0] === null) return null;
+  // SQLite would wait for ever on a pipe.
+  return files.every((file) => file === null || file?.isFile())
+    ? readServerOwnership(current)
+    : "unknown";
 };
+
+/** Another server's state in a real folder; `force` lets it go once that server has stopped. */
+const holdsOtherServer = async (folder: string, force: boolean) => {
+  for (const names of STATE_FOLDERS) {
+    const ownership = await ownershipBelow(folder, names);
+    if (ownership !== null && !(force && ownership === "free")) return true;
+  }
+  for (const names of DEV_HOME_STATE_FOLDERS) {
+    const ownership = await ownershipBelow(folder, names);
+    if (ownership !== null && ownership !== "free") return true;
+  }
+  return false;
+};
+
+/** Whether another server runs from a folder that lies in this server's state folder. */
+export const isOtherServerRunningIn = (folder: string) =>
+  Effect.promise(() => holdsOtherServer(folder, true).catch(() => true));
 
 /** Why a clean-up kept a folder. */
 export const HOLDS_SERVER_FILES = "holds Lecturn's own files";
+export const HOLDS_SERVER_FILES_PARTLY_REMOVED = `${HOLDS_SERVER_FILES}, and part of it was already removed`;
 
-/** Clients translate it by the reason `holds_server_files`. */
+/** Clients translate these two by the reasons `holds_server_files` and `..._partly_removed`. */
 export const SERVER_FILES_KEPT = "This folder holds Lecturn's own files, so it was not removed.";
+export const SERVER_FILES_KEPT_PARTLY_REMOVED =
+  "This folder holds Lecturn's own files. Part of it was already removed.";
+
+export const isServerFilesReason = (reason: GitCommandFailureReason | undefined) =>
+  reason === "holds_server_files" || reason === "holds_server_files_partly_removed";
+
+const childFolders = async (folder: string) => {
+  // Deleting a link leaves what it leads to.
+  if (!(await orMissing(NodeFSP.lstat(folder)))?.isDirectory()) return [];
+  const entries = await orMissing(NodeFSP.readdir(folder, { withFileTypes: true }));
+  return (entries ?? [])
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => NodePath.join(folder, entry.name));
+};
 
 /**
- * Whether a folder must stay because deleting or moving it would take a server's state files
- * along: it is this server's state folder, holds it or lies in it, or it holds the state of
- * another server. `force` lets another server's state go once that server has stopped; a worktree's
- * own dev home needs no force for that. Anything that cannot be read counts as held.
+ * The first folder that a server's state files keep: this server's own in any way, or another
+ * server's in it or in a direct child of `childrenOf`. `force` lets a stopped server's state go; a
+ * worktree's own dev home needs no force for that. Anything that cannot be read counts as held.
  */
-export const makeHoldsServerFiles = Effect.gen(function* () {
+export const makeFindServerFolder = Effect.gen(function* () {
   const { stateDir } = yield* ServerConfig.ServerConfig;
-  const check = async (folder: string, force: boolean) => {
-    const [state, walked] = await Promise.all([walkPath(stateDir), walkPath(folder)]);
+  const holds = async (stateWalk: Promise<WalkedPath>, folder: string, force: boolean) => {
+    const [state, walked] = await Promise.all([stateWalk, walkPath(folder)]);
     // Already gone, so there is nothing to keep.
     if (walked.entry === null) return false;
     if (
@@ -159,19 +198,31 @@ export const makeHoldsServerFiles = Effect.gen(function* () {
       (state.target !== null && walked.passed.has(state.target.key))
     )
       return true;
-    if (walked.target === null) return false;
-    for (const names of STATE_FOLDERS) {
-      const ownership = await ownershipBelow(walked.target.path, names);
-      if (ownership !== null && !(force && ownership === "free")) return true;
-    }
-    for (const names of DEV_HOME_STATE_FOLDERS) {
-      const ownership = await ownershipBelow(walked.target.path, names);
-      if (ownership !== null && ownership !== "free") return true;
-    }
-    return false;
+    return walked.target !== null && holdsOtherServer(walked.target.path, force);
   };
-  return Effect.fn("ServerInternalPaths.holdsServerFiles")(
-    (folder: string, options: { readonly force: boolean }) =>
-      Effect.promise(() => check(folder, options.force).catch(() => true)),
+  return Effect.fn("ServerInternalPaths.findServerFolder")(
+    (
+      folders: readonly [string, ...string[]],
+      options: { readonly force: boolean; readonly childrenOf?: ReadonlyArray<string> },
+    ) =>
+      Effect.promise(async () => {
+        const state = walkPath(stateDir);
+        for (const folder of new Set(folders))
+          if (await holds(state, folder, options.force).catch(() => true)) return folder;
+        for (const parent of new Set(options.childrenOf)) {
+          const children = await childFolders(parent).catch(() => null);
+          if (children === null) return parent;
+          for (const child of children)
+            if (await holdsOtherServer(child, options.force).catch(() => true)) return child;
+        }
+        return null;
+      }),
   );
 });
+
+/** Whether one folder must stay; see `makeFindServerFolder`. */
+export const makeHoldsServerFiles = Effect.map(
+  makeFindServerFolder,
+  (find) => (folder: string, options: { readonly force: boolean }) =>
+    Effect.map(find([folder], options), (held) => held !== null),
+);

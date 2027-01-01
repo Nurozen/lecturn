@@ -65,7 +65,7 @@ import {
 } from "../git/remoteRefs.ts";
 import { StaveRootsProvider } from "../stave/StaveRoots.ts";
 import {
-  SERVER_FILES_KEPT,
+  isServerFilesReason,
   makeHoldsServerFiles,
   makeIsServerInternalPath,
 } from "../auth/serverInternalPaths.ts";
@@ -6996,14 +6996,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     // folder than this path. Resolving it once keeps Git, the folder deletion
     // in removeLinkedWorktree, and the leftover cleanup below on one directory.
     const target = path.resolve(input.cwd, input.path);
+    const mustStay = (folder: string) =>
+      holdsServerFiles(folder, { force: input.force === true && input.automatic !== true });
     const result = yield* removeLinkedWorktree({
       operation: "GitVcsDriver.removeWorktree",
       cwd: input.cwd,
       worktreePath: target,
       force: input.force === true,
-      holdsServerFiles: holdsServerFiles(target, {
-        force: input.force === true && input.automatic !== true,
-      }),
+      holdsServerFiles: mustStay,
       execute,
       run: (args, cwd) =>
         executeGitWithStableDiagnostics("GitVcsDriver.removeWorktree", cwd, args, {
@@ -7012,8 +7012,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         }).pipe(Effect.map((result) => ({ ...result, args }))),
     }).pipe(
       Effect.tapError((error) =>
-        input.automatic === true && error.reason === "holds_server_files"
-          ? Effect.logWarning(SERVER_FILES_KEPT, { path: target })
+        input.automatic === true && isServerFilesReason(error.reason)
+          ? Effect.logWarning(error.detail, { path: target })
           : Effect.void,
       ),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -7022,7 +7022,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     if (result.exitCode === 0) {
       // Git for Windows reports success without removing NTFS junctions or their parent directories.
       // Log leftover cleanup failures: Git already unregistered the worktree, so removal cannot be retried.
-      if (yield* fileSystem.exists(target).pipe(Effect.orElseSucceed(() => false))) {
+      if (
+        (yield* fileSystem.exists(target).pipe(Effect.orElseSucceed(() => false))) &&
+        !(yield* mustStay(target))
+      ) {
         const removed = yield* removeLeftoverLinks(target).pipe(
           Effect.catch((error) =>
             Effect.logWarning("GitVcsDriver.removeWorktree: failed to delete leftover links", {

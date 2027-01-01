@@ -26,6 +26,7 @@ import { withoutRemoteUrlCredentials } from "@lecturn/shared/cloneUrl";
 import { resolveProjectSettings } from "@lecturn/shared/projectSettings";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 
+import { isServerFilesReason } from "../auth/serverInternalPaths.ts";
 import * as ServerConfig from "../config.ts";
 import * as PullRequestReviewGuides from "../persistence/PullRequestReviewGuides.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -316,7 +317,7 @@ const make = Effect.gen(function* () {
     yield* Effect.addFinalizer(() =>
       git.removeWorktree({ cwd: workspaceRoot, path, force: true, automatic: true }).pipe(
         Effect.tapError((error) =>
-          Effect.sync(() => void (keepDirectory = error.reason === "holds_server_files")),
+          Effect.sync(() => void (keepDirectory = isServerFilesReason(error.reason))),
         ),
         Effect.ignore({ log: true }),
       ),
