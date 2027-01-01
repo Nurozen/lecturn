@@ -20,6 +20,7 @@ import {
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
+  RunAttemptId,
   RunId,
   RuntimeRequestId,
   ThreadId,
@@ -5061,6 +5062,136 @@ it.layer(layerTest)("delegated tasks across a server restart", (it) => {
       assert.equal(task?.status, "interrupted");
       assert.equal(task?.result, "Child task ended with status interrupted.");
       assert.equal(task?.completionDelivery?.state, "claimed");
+    }),
+  );
+
+  it.effect("tells a parent once about a child woken past its agent's open question", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:restart-question-parent");
+      const projectId = ProjectId.make("project:restart-question-parent");
+      const runId = RunId.make("run:restart-question-parent");
+      const rootNodeId = NodeId.make("node:restart-question-parent-root");
+      yield* seedParentWithTerminalTask({
+        threadId,
+        projectId,
+        runId,
+        rootNodeId,
+        taskId: NodeId.make("node:restart-question-parent-settled"),
+        deliveryState: "delivered",
+        now,
+      });
+      const child = yield* seedRestartCancelledChild({
+        parentThreadId: threadId,
+        projectId,
+        parentRunId: runId,
+        rootNodeId,
+        name: "restart-question-child",
+        completionWake: "always",
+        continuationPending: true,
+        runStatus: "completed",
+        lostWork: [{ kind: "subagent", label: "Touch one file" }],
+        now,
+      });
+      const childThreadId = child.childThreadId;
+      const childRun = (yield* orchestrator.getThreadProjection(childThreadId)).runs[0]!;
+      const attemptId = RunAttemptId.make("attempt:restart-question-child");
+      const providerThreadId = ProviderThreadId.make("provider-thread:restart-question-child");
+      const providerTurnId = ProviderTurnId.make("turn:restart-question-child");
+      const nodeId = NodeId.make("node:restart-question-child");
+      const scope = { threadId: childThreadId, runId: childRun.id, occurredAt: now };
+      yield* eventSink.write({
+        commandId: CommandId.make("command:restart-question-child:question"),
+        events: [
+          {
+            ...scope,
+            id: EventId.make("event:restart-question-child:run"),
+            type: "run.updated",
+            payload: { ...childRun, activeAttemptId: attemptId },
+          },
+          {
+            ...scope,
+            id: EventId.make("event:restart-question-child:turn"),
+            type: "provider-turn.updated",
+            payload: {
+              id: providerTurnId,
+              providerThreadId,
+              nodeId,
+              runAttemptId: attemptId,
+              nativeTurnRef: null,
+              ordinal: 1,
+              status: "completed",
+              startedAt: now,
+              completedAt: now,
+            },
+          },
+          {
+            ...scope,
+            id: EventId.make("event:restart-question-child:request"),
+            type: "runtime-request.updated",
+            nodeId,
+            payload: {
+              id: RuntimeRequestId.make("request:restart-question-child"),
+              nodeId,
+              providerTurnId,
+              nativeRequestRef: null,
+              kind: "command",
+              status: "expired",
+              responseCapability: { type: "not_resumable", reason: "The server restarted." },
+              createdAt: DateTime.add(now, { minutes: 1 }),
+              resolvedAt: DateTime.add(now, { minutes: 2 }),
+            },
+          },
+        ],
+      });
+      yield* orchestrator.recoverDelegatedTasks;
+      const results = orchestrator.getThreadProjection(threadId).pipe(
+        Effect.map((parent) => ({
+          status: parent.subagents.find((row) => row.id === child.taskId)?.status,
+          told: parent.contextTransfers.filter(
+            (transfer) =>
+              transfer.type === "subagent_result" && transfer.sourceThreadId === childThreadId,
+          ).length,
+        })),
+      );
+      const wake = continueRestartedRun({
+        threadId: childThreadId,
+        sourceRunId: childRun.id,
+      }).pipe(Effect.provide(ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true })));
+      yield* wake;
+      yield* wake;
+
+      const runs = (yield* orchestrator.getThreadProjection(childThreadId)).runs;
+      assert.deepEqual(
+        runs.map((run) => run.restartContinuationOfRunId),
+        [undefined, childRun.id],
+      );
+      assert.deepEqual(yield* results, { status: "running", told: 0 });
+
+      const afterSequence = yield* eventSink.latestSequence();
+      yield* eventSink.write({
+        commandId: CommandId.make("command:restart-question-child:completed"),
+        events: [
+          {
+            ...scope,
+            id: EventId.make("event:restart-question-child:completed"),
+            type: "run.updated",
+            runId: runs[1]!.id,
+            payload: { ...runs[1]!, status: "completed", startedAt: now, completedAt: now },
+          },
+        ],
+      });
+      yield* eventSink.stream({ afterSequence, eventType: "subagent.updated" }).pipe(
+        Stream.filter(
+          ({ event }) => event.type === "subagent.updated" && event.payload.id === child.taskId,
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+      );
+      yield* orchestrator.recoverDelegatedTask(childThreadId, { sourceRunId: childRun.id });
+      assert.deepEqual(yield* results, { status: "completed", told: 1 });
     }),
   );
 

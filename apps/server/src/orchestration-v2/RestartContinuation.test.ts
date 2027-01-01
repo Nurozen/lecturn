@@ -1371,6 +1371,116 @@ it.effect.each([
     }),
 );
 
+/** A settled run, the agent it left working, and the approval that agent asked for. */
+const agentAsked = (
+  request: Record<string, unknown> = {},
+  turn: Record<string, unknown> = {},
+  run: Record<string, unknown> = {},
+) => {
+  const base = makeProjection();
+  return {
+    ...base,
+    runs: [
+      {
+        ...base.runs[0]!,
+        status: "completed",
+        completedAt: now,
+        restartCancelledBackgroundWork: [backgroundSubagent.work],
+        ...run,
+      },
+    ],
+    providerTurns: [{ ...base.providerTurns[0]!, status: "completed", completedAt: now, ...turn }],
+    turnItems: [backgroundSubagent.turnItem],
+    runtimeRequests: [
+      {
+        id: RuntimeRequestId.make("request:agent"),
+        nodeId: NodeId.make("node:agent-question"),
+        providerTurnId: base.providerTurns[0]!.id,
+        kind: "command",
+        status: "pending",
+        responseCapability: { type: "live", providerSessionId: sessionId },
+        createdAt: DateTime.add(now, { minutes: 1 }),
+        ...request,
+      },
+    ],
+  } as unknown as OrchestrationV2ThreadProjection;
+};
+const closedByRestart = {
+  status: "expired",
+  responseCapability: { type: "not_resumable", reason: "The server restarted." },
+};
+
+it.effect("wakes a thread whose agent asked after the turn, with the note alone", () =>
+  Effect.gen(function* () {
+    assert.equal(restartContinuationRun(agentAsked(), now)?.id, runId);
+    for (const status of ["expired", "cancelled"])
+      assert.deepEqual(
+        yield* continuationTexts(agentAsked({ ...closedByRestart, status })),
+        [
+          "Note: the Lecturn server restarted, and this background work was cancelled before it finished. It will not report back on its own, so resume or restart what you still need and wait for its result:\n- subagent: Background reviewer",
+        ],
+        status,
+      );
+    assert.deepEqual(yield* continuationTexts(agentAsked()), [], "can still be answered");
+  }),
+);
+
+it.effect.each([
+  ["asked during the turn", { createdAt: DateTime.subtract(now, { minutes: 1 }) }, {}],
+  ["asked as the turn ended", { createdAt: now }, {}],
+  ["a question to the user", { kind: "user_input" }, {}],
+  ["asked in a turn with no end yet", {}, { completedAt: null }],
+] as const)("keeps holding a thread back for %s", ([, request, turn]) =>
+  Effect.gen(function* () {
+    assert.isUndefined(restartContinuationRun(agentAsked(request, turn), now));
+    assert.deepEqual(
+      yield* continuationTexts(agentAsked({ ...closedByRestart, ...request }, turn)),
+      [],
+    );
+  }),
+);
+
+it("keeps holding a thread back for an open question that names no turn", () => {
+  assert.isUndefined(restartContinuationRun(agentAsked({ providerTurnId: null }), now));
+});
+
+it.effect("keeps silent threads and restart loops silent when an agent asked after the turn", () =>
+  Effect.gen(function* () {
+    for (const silent of [
+      { archivedAt: now },
+      { deletedAt: now },
+      { settledOverride: "settled" as const },
+      { snoozedUntil: DateTime.add(now, { days: 1 }) },
+    ]) {
+      const open = agentAsked();
+      const closed = agentAsked(closedByRestart);
+      const thread = { ...open.thread, ...silent };
+      assert.isUndefined(restartContinuationRun({ ...open, thread }, now));
+      assert.deepEqual(yield* continuationTexts({ ...closed, thread }), []);
+    }
+    const chain = [1, 2, 3].map((index) => ({
+      ...makeProjection().runs[0]!,
+      id: RunId.make(`run:chain:${index}`),
+      ordinal: -index,
+      status: "completed",
+      completedAt: DateTime.subtract(now, { seconds: index }),
+      restartContinuationOfRunId: RunId.make(`run:chain:${index + 1}`),
+    }));
+    const looping = agentAsked(closedByRestart, {}, { restartContinuationOfRunId: chain[0]!.id });
+    for (const [earlier, wakes] of [
+      [chain.slice(0, 1), 1],
+      [chain, 0],
+    ] as const)
+      assert.lengthOf(
+        yield* continuationTexts({
+          ...looping,
+          runs: [...looping.runs, ...earlier],
+        } as unknown as OrchestrationV2ThreadProjection),
+        wakes,
+      );
+  }),
+);
+
 it.effect("does not wake a snoozed or settled thread, but continues once a snooze elapsed", () =>
   Effect.gen(function* () {
     const live = makeProjection();

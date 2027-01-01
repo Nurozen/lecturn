@@ -50,6 +50,7 @@ export function restartContinuationBlocked(
   source: OrchestrationV2Run,
   now: DateTime.Utc,
   settled: boolean,
+  closesPending: boolean,
 ): boolean {
   const { thread } = projection;
   if (
@@ -66,11 +67,18 @@ export function restartContinuationBlocked(
     (turn.status === "completed" || turn.status === "failed" || turn.status === "interrupted")
   )
     return true;
+  // No turn waited for an approval asked after its end. Recovery ends a turn later than its last question.
+  const askedAfterTurn = (request: (typeof projection.runtimeRequests)[number]) => {
+    const asking = projection.providerTurns.find((entry) => entry.id === request.providerTurnId);
+    const end = request.kind === "user_input" ? null : asking?.completedAt;
+    return end != null && DateTime.isGreaterThan(request.createdAt, end);
+  };
   const waitingRequest = projection.runtimeRequests.some(
     (request) =>
       request.kind !== "dynamic_tool_call" &&
       request.kind !== "auth_refresh" &&
       request.responseCapability.type !== "message" &&
+      !((closesPending || request.status !== "pending") && askedAfterTurn(request)) &&
       (request.status === "pending" ||
         ((request.status === "expired" || request.status === "cancelled") &&
           request.responseCapability.type === "not_resumable" &&
@@ -194,7 +202,7 @@ export function restartContinuationRun(
     run.status === "starting" && run.restartContinuationOfRunId !== undefined;
   const settled = run.status === "completed" || run.status === "waiting";
   if (run.status !== "running" && !preparedContinuation && !settled) return;
-  if (restartContinuationBlocked(projection, run, now, settled)) return;
+  if (restartContinuationBlocked(projection, run, now, settled, true)) return;
   const liveTurnRequired = !preparedContinuation && !settled;
   if (projection.thread.providerInstanceId !== run.providerInstanceId) return;
   const providerThread = projection.providerThreads.find(
@@ -273,6 +281,7 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
         source,
         yield* DateTime.now,
         isRestartNoteSource(source, projection.providerTurns),
+        false,
       )
     )
       return;

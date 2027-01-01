@@ -22,9 +22,11 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
+import * as TestClock from "effect/testing/TestClock";
 
 import delegatedRecoveryIndexes from "../persistence/Migrations/079_DelegatedRecoveryIndexes.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -36,25 +38,29 @@ import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as IdAllocator from "@lecturn/provider-core/server/IdAllocator";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
-import { restartContinuationRun } from "./RestartContinuation.ts";
+import { continueRestartedRun, restartContinuationRun } from "./RestartContinuation.ts";
+import * as ThreadManagementService from "./ThreadManagementService.ts";
 
 const layerTest = Layer.mergeAll(ProjectionStore.layer, EffectOutbox.layer).pipe(
   Layer.provideMerge(SqlitePersistence.layerMemory),
 );
-const layerRecoveryTest = ProviderRuntimeRecovery.layer.pipe(
+const layerStoresTest = EventSink.layer.pipe(
   Layer.provideMerge(
-    EventSink.layer.pipe(
-      Layer.provideMerge(
-        Layer.mergeAll(
-          EventStore.layer,
-          ProjectionStore.layer,
-          EffectOutbox.layer,
-          IdAllocator.layer,
-        ).pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
-      ),
-    ),
+    Layer.mergeAll(
+      EventStore.layer,
+      ProjectionStore.layer,
+      EffectOutbox.layer,
+      IdAllocator.layer,
+    ).pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
   ),
+);
+const layerRecoveryTest = ProviderRuntimeRecovery.layer.pipe(
+  Layer.provideMerge(layerStoresTest),
   Layer.provide(ServerSettings.layerTest()),
+);
+const layerContinuingRecoveryTest = ProviderRuntimeRecovery.layer.pipe(
+  Layer.provideMerge(layerStoresTest),
+  Layer.provideMerge(ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true })),
 );
 const providerInstanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId: providerInstanceId, model: "gpt-5.4" };
@@ -518,6 +524,166 @@ it.effect.each(
       yield* recovery.reconcile(trigger);
       assert.equal(yield* eventStore.latestSequence(), sequence, "a second pass has nothing to do");
     }).pipe(Effect.provide(layerRecoveryTest)),
+);
+
+it.effect.each(
+  (["startup", "shutdown"] as const).flatMap((trigger) =>
+    (["after its turn", "during its turn", "in the running turn"] as const).map(
+      (asked) => [trigger, asked] as const,
+    ),
+  ),
+)("on %s, wakes a thread with an open approval only if it was asked %s", ([trigger, asked]) =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const startedAt = yield* DateTime.now;
+    const endedAt =
+      asked === "in the running turn" ? null : DateTime.add(startedAt, { minutes: 5 });
+    const askedAt = DateTime.add(startedAt, { minutes: asked === "after its turn" ? 6 : 4 });
+    const status = endedAt === null ? ("running" as const) : ("completed" as const);
+    const attemptId = RunAttemptId.make("attempt:late-approval");
+    const nodeId = NodeId.make("node:late-approval");
+    const providerSessionId = ProviderSessionId.make("session:late-approval");
+    const providerThreadId = ProviderThreadId.make("provider-thread:late-approval");
+    const providerTurnId = ProviderTurnId.make("turn:late-approval");
+    const threadId = yield* createThread("late-approval");
+    const runId = yield* createRun(threadId, status, {
+      providerThreadId,
+      activeAttemptId: attemptId,
+      completedAt: endedAt,
+    });
+    const event = { threadId, driver, providerInstanceId, occurredAt: startedAt };
+    yield* projections.apply({
+      ...event,
+      id: EventId.make("event:late-approval:session"),
+      type: "provider-session.attached",
+      payload: {
+        id: providerSessionId,
+        driver,
+        providerInstanceId,
+        status: "ready",
+        cwd: "/workspace",
+        model: modelSelection.model,
+        capabilities: CodexProviderCapabilitiesV2,
+        createdAt: startedAt,
+        updatedAt: startedAt,
+        lastError: null,
+      },
+    });
+    yield* projections.apply({
+      ...event,
+      id: EventId.make("event:late-approval:provider-thread"),
+      type: "provider-thread.updated",
+      payload: {
+        id: providerThreadId,
+        appThreadId: threadId,
+        ownerNodeId: null,
+        driver,
+        providerInstanceId,
+        providerSessionId,
+        nativeThreadRef: { driver, nativeId: "native-thread", strength: "strong" },
+        nativeConversationHeadRef: null,
+        status: endedAt === null ? "active" : "idle",
+        firstRunOrdinal: 1,
+        lastRunOrdinal: 1,
+        handoffIds: [],
+        forkedFrom: null,
+        pendingBackgroundTasks: [
+          { taskId: "agent-1", description: "Touch one file", kind: "subagent" },
+        ],
+        createdAt: startedAt,
+        updatedAt: startedAt,
+      },
+    });
+    yield* projections.apply({
+      ...event,
+      id: EventId.make("event:late-approval:attempt"),
+      type: "run-attempt.created",
+      runId,
+      payload: {
+        id: attemptId,
+        runId,
+        attemptOrdinal: 1,
+        rootNodeId: nodeId,
+        providerInstanceId,
+        providerThreadId,
+        providerTurnId,
+        reason: "initial",
+        status,
+        startedAt,
+        completedAt: endedAt,
+      },
+    });
+    yield* projections.apply({
+      ...event,
+      id: EventId.make("event:late-approval:turn"),
+      type: "provider-turn.updated",
+      payload: {
+        id: providerTurnId,
+        providerThreadId,
+        nodeId,
+        runAttemptId: attemptId,
+        nativeTurnRef: null,
+        ordinal: 1,
+        status,
+        startedAt,
+        completedAt: endedAt,
+      },
+    });
+    yield* projections.apply({
+      ...event,
+      id: EventId.make("event:late-approval:request"),
+      type: "runtime-request.updated",
+      nodeId,
+      payload: {
+        id: RuntimeRequestId.make("request:late-approval"),
+        nodeId,
+        providerTurnId,
+        nativeRequestRef: null,
+        kind: "command",
+        status: "pending",
+        responseCapability: { type: "live", providerSessionId },
+        createdAt: askedAt,
+        resolvedAt: null,
+      },
+    });
+    yield* TestClock.adjust("10 minutes");
+
+    if (trigger === "shutdown") {
+      yield* recovery.prepareForShutdown;
+      yield* recovery.reconcile("shutdown");
+    }
+    yield* recovery.reconcile("startup");
+
+    const wakes = asked === "after its turn";
+    const effect = yield* outbox.get(`effect:restart-continuation:${runId}`);
+    assert.equal(Option.isSome(effect), wakes, "before recovery has written");
+
+    const texts: string[] = [];
+    yield* continueRestartedRun({ threadId, sourceRunId: runId }).pipe(
+      Effect.provide(
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadRecords: projections.getThreadRecords as never,
+          recoverDelegatedTask: () => Effect.void,
+          dispatch: (command) =>
+            Effect.sync(() => {
+              if (command.type === "message.dispatch") texts.push(command.text);
+              return {} as never;
+            }),
+        }),
+      ),
+    );
+    assert.deepEqual(
+      texts,
+      wakes
+        ? [
+            "Note: the Lecturn server restarted, and this background work was cancelled before it finished. It will not report back on its own, so resume or restart what you still need and wait for its result:\n- subagent: Touch one file (id agent-1)",
+          ]
+        : [],
+      "after recovery has written",
+    );
+  }).pipe(Effect.provide(layerContinuingRecoveryTest)),
 );
 
 it.effect("selects unfinished recovery work without reading settled thread histories", () =>

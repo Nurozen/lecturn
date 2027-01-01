@@ -10219,6 +10219,22 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       }).pipe(Effect.scoped, Effect.provide(testLayer)),
     );
 
+    it.effect("asks again when a wake after a restart wants the command of an open card", () =>
+      Effect.gen(function* () {
+        const before = yield* settledWithAgent();
+        yield* before.takeRequest(yield* before.ask("touch again.txt"));
+        // A restarted server opens the thread with nothing of the old process.
+        const after = yield* openHarness();
+        yield* after.startTurn({ kind: "continuation" });
+        const answer = yield* after.ask("touch again.txt", { agentID: null });
+        const request = yield* after.takeRequest(answer);
+        assert.equal(request.runtimeRequest.status, "pending");
+        assert.isUndefined(answer.pollUnsafe());
+        yield* after.respond(request, "decline");
+        assert.equal((yield* Fiber.join(answer))?.behavior, "deny");
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
     it.effect("uses only the first of two answers", () =>
       Effect.gen(function* () {
         const { ask, takeRequest, respond } = yield* settledWithAgent();

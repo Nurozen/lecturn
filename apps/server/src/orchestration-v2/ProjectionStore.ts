@@ -5999,6 +5999,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                     )
                   )
                 )
+                -- The ended turn of an open request shows whether it was asked later.
+                OR (provider_turn.thread_id = ${threadId}
+                  AND provider_turn.provider_turn_id IN (
+                    SELECT provider_turn_id FROM orchestration_v2_projection_runtime_requests
+                    WHERE thread_id = ${threadId} AND status = 'pending'
+                  ))
               ORDER BY provider_turn.provider_thread_id ASC, provider_turn.ordinal ASC
             `,
             runtimeRequests: sql<PayloadRow>`
