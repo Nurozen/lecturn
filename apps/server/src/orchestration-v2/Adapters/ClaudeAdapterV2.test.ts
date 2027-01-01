@@ -9415,21 +9415,20 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       Layer.provideMerge(SqlitePersistence.layerMemory),
       Layer.provideMerge(testLayer),
     );
-    /** Stores the adapter's own events, restarts the server, and returns what the run was told. */
-    const restartAfter = Effect.fnUntraced(function* (
+    type HarnessTurn = {
+      readonly turnInput: ProviderAdapter.ProviderAdapterV2TurnInput;
+      readonly providerTurnId: ProviderTurnId;
+    };
+    /** Stores the adapter's own events as the server does, and returns its requests. */
+    const storeEvents = Effect.fnUntraced(function* (
       { harness }: Pick<Effect.Success<ReturnType<typeof openHarness>>, "harness">,
-      turns: ReadonlyArray<{
-        readonly turnInput: ProviderAdapter.ProviderAdapterV2TurnInput;
-        readonly providerTurnId: ProviderTurnId;
-      }>,
-      trigger: "startup" | "shutdown",
+      turns: ReadonlyArray<HarnessTurn>,
+      events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event> = harness.events,
     ) {
       const { threadId, runtime } = harness;
       const eventSink = yield* EventSink.EventSinkV2;
       const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
-      const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
-      const outbox = yield* EffectOutbox.EffectOutboxV2;
       const providerInstanceId = CLAUDE_TEST_MODEL_SELECTION.instanceId;
       const event = { threadId, providerInstanceId, occurredAt: yield* DateTime.now };
       yield* eventSink.write({
@@ -9503,7 +9502,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           }),
         ],
       });
-      for (const sent of harness.events) {
+      for (const sent of events) {
         yield* ingestor.ingestNormalized({
           providerSessionId: runtime.providerSessionId,
           providerInstanceId,
@@ -9511,7 +9510,19 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           event: sent,
         });
       }
-      const { runtimeRequests } = yield* projections.getThreadProjection(threadId);
+      return (yield* projections.getThreadProjection(threadId)).runtimeRequests;
+    });
+    /** Stores the adapter's own events, restarts the server, and returns what the run was told. */
+    const restartAfter = Effect.fnUntraced(function* (
+      opened: Parameters<typeof storeEvents>[0],
+      turns: ReadonlyArray<HarnessTurn>,
+      trigger: "startup" | "shutdown",
+    ) {
+      const { threadId } = opened.harness;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const asked = yield* storeEvents(opened, turns);
 
       if (trigger === "shutdown") {
         yield* recovery.prepareForShutdown;
@@ -9522,7 +9533,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       const sourceRunId = turns.at(-1)!.turnInput.runId;
       const texts: string[] = [];
       const wake = yield* outbox.get(`effect:restart-continuation:${sourceRunId}`);
-      if (Option.isNone(wake)) return { asked: runtimeRequests, texts };
+      if (Option.isNone(wake)) return { asked, texts };
       yield* continueRestartedRun({ threadId, sourceRunId }).pipe(
         Effect.provide(
           Layer.mock(ThreadManagementService.ThreadManagementService)({
@@ -9536,7 +9547,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           }),
         ),
       );
-      return { asked: runtimeRequests, texts };
+      return { asked, texts };
     });
     /** Shows a background agent's question and waits until its card is out too. */
     const showCard = Effect.fnUntraced(function* (
@@ -9981,6 +9992,53 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           assert.equal(timesSent(opened), 0);
           assert.isUndefined(agent.answer.pollUnsafe());
         }).pipe(Effect.scoped, Effect.provide(testLayer)),
+      );
+
+      // The run stores a turn's end and a question's opening in either order.
+      it.effect.each(["before", "after"] as const)(
+        "reaches Claude once when the card outlived its turn, its opening stored %s the end",
+        (stored) =>
+          Effect.gen(function* () {
+            const opened = yield* openHarness();
+            const { harness, requestEvents, card } = opened;
+            const turn = yield* opened.startTurn();
+            yield* harness.offerAndWait(agentStarted());
+            const agent = yield* ask(opened, "touch agent.txt");
+            yield* harness.until(() => card(agent.request.id) !== undefined);
+            assert.deepInclude(agent.request.responseCapability, { supportsFeedback: true });
+            yield* turn.finish;
+
+            const opening = new Set<unknown>(requestEvents());
+            const [request, ...others] = yield* storeEvents(
+              opened,
+              [turn],
+              stored === "before"
+                ? harness.events
+                : [
+                    ...harness.events.filter((event) => !opening.has(event)),
+                    ...harness.events.filter((event) => opening.has(event)),
+                  ],
+            );
+            assert.isEmpty(others);
+            assert.deepInclude(request, {
+              id: agent.request.id,
+              status: "pending",
+              providerTurnId: turn.providerTurnId,
+            });
+            const { nodes, turnItems } =
+              yield* (yield* ProjectionStore.ProjectionStoreV2).getThreadProjection(
+                harness.threadId,
+              );
+            assert.equal(nodes.find((node) => node.id === request!.nodeId)?.status, "waiting");
+            assert.equal(
+              turnItems.find((item) => item.nodeId === request!.nodeId)?.status,
+              "waiting",
+            );
+
+            yield* typeMessage(opened, [request!]);
+            assert.equal(yield* refusal(agent.answer), "User declined tool execution.");
+            assert.equal(timesSent(opened), 1);
+          }).pipe(Effect.scoped, Effect.provide(restartLayer)),
       );
 
       it.effect("is the reason an agent gets while a turn runs", () =>

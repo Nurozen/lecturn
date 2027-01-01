@@ -1580,7 +1580,10 @@ layer("ProviderEventIngestorV2", (it) => {
       }),
   );
 
-  const lateOpening = Effect.fnUntraced(function* (kind: "user_input" | "command") {
+  const lateOpening = Effect.fnUntraced(function* (
+    kind: "user_input" | "command",
+    supportsFeedback?: true,
+  ) {
     const now = yield* DateTime.now;
     const eventSink = yield* EventSink.EventSinkV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -1601,7 +1604,7 @@ layer("ProviderEventIngestorV2", (it) => {
       nativeTurnId: `${threadId}:late-opening`,
     });
     /** One question's opening and closing events, in the order an adapter sends them. */
-    const question = (key: string, createdAt = now) => {
+    const question = (key: string, createdAt = now, turnId = providerTurnId) => {
       const nodeId = NodeId.make(`${threadId}:${key}`);
       const requestId = RuntimeRequestId.make(`${threadId}:${key}`);
       const itemId = TurnItemId.make(`${threadId}:${key}`);
@@ -1622,7 +1625,7 @@ layer("ProviderEventIngestorV2", (it) => {
               status,
               countsForRun: false,
               providerThreadId,
-              providerTurnId,
+              providerTurnId: turnId,
               nativeItemRef: null,
               runtimeRequestId: requestId,
               checkpointScopeId: null,
@@ -1637,11 +1640,15 @@ layer("ProviderEventIngestorV2", (it) => {
             runtimeRequest: {
               id: requestId,
               nodeId,
-              providerTurnId,
+              providerTurnId: turnId,
               nativeRequestRef: null,
               kind,
               status: closed ? "cancelled" : "pending",
-              responseCapability: { type: "live", providerSessionId },
+              responseCapability: {
+                type: "live",
+                providerSessionId,
+                ...(supportsFeedback === undefined ? {} : { supportsFeedback }),
+              },
               createdAt,
               resolvedAt: completedAt,
             },
@@ -1655,7 +1662,7 @@ layer("ProviderEventIngestorV2", (it) => {
               runId: null,
               nodeId,
               providerThreadId,
-              providerTurnId,
+              providerTurnId: turnId,
               nativeItemRef: null,
               parentItemId: null,
               ordinal: 1,
@@ -1678,8 +1685,72 @@ layer("ProviderEventIngestorV2", (it) => {
           item: projection.turnItems.find((entry) => entry.id === itemId)?.status,
         })),
       );
-      return { opening: events(false), closing: events(true), stored };
+      const takesFeedback = projections
+        .getRuntimeRequest(threadId, requestId)
+        .pipe(
+          Effect.map(
+            (request) =>
+              request?.responseCapability.type === "live" &&
+              request.responseCapability.supportsFeedback === true,
+          ),
+        );
+      return { opening: events(false), closing: events(true), stored, requestId, takesFeedback };
     };
+    const turnEnded = (
+      status: "completed" | "interrupted" | "failed" | "cancelled" = "completed",
+      turnId = providerTurnId,
+    ): ProviderAdapter.ProviderAdapterV2Event => ({
+      type: "provider_turn.updated",
+      driver: CODEX_DRIVER,
+      threadId,
+      providerTurn: {
+        id: turnId,
+        providerThreadId,
+        nodeId: NodeId.make(`${threadId}:root`),
+        runAttemptId: null,
+        nativeTurnRef: null,
+        ordinal: turnId === providerTurnId ? 1 : 2,
+        status,
+        startedAt: now,
+        completedAt: now,
+      },
+    });
+    /** The server's own record of an answer: the request is resolved, a declined card cancelled. */
+    const answer = Effect.fnUntraced(function* (
+      requestId: RuntimeRequestId,
+      decision: "accept" | "decline",
+    ) {
+      const { nodes, runtimeRequests, turnItems } =
+        yield* projections.getThreadProjection(threadId);
+      const request = runtimeRequests.find((entry) => entry.id === requestId)!;
+      const node = nodes.find((entry) => entry.id === request.nodeId)!;
+      const item = turnItems.find((entry) => entry.nodeId === request.nodeId)!;
+      const status = decision === "accept" ? ("completed" as const) : ("cancelled" as const);
+      const stamp = { threadId, occurredAt: now } as const;
+      yield* eventSink.write({
+        events: [
+          {
+            ...stamp,
+            id: EventId.make(`${requestId}:answered-request`),
+            type: "runtime-request.updated",
+            payload: { ...request, status: "resolved", resolvedAt: now, decision },
+          },
+          {
+            ...stamp,
+            id: EventId.make(`${requestId}:answered-node`),
+            type: "node.updated",
+            payload: { ...node, status, completedAt: now },
+          },
+          {
+            ...stamp,
+            id: EventId.make(`${requestId}:answered-item`),
+            type: "turn-item.updated",
+            payload: { ...item, status, completedAt: now },
+          },
+        ],
+      });
+      return { request: "resolved", node: status, item: status } as const;
+    });
     const ingest = (
       ingestor: ProviderEventIngestor.ProviderEventIngestorV2["Service"],
       event: ProviderAdapter.ProviderAdapterV2Event,
@@ -1690,7 +1761,17 @@ layer("ProviderEventIngestorV2", (it) => {
         threadId,
         event,
       });
-    return { eventSink, projections, threadId, now, question, ingest };
+    return {
+      eventSink,
+      projections,
+      threadId,
+      now,
+      providerTurnId,
+      question,
+      ingest,
+      turnEnded,
+      answer,
+    };
   });
   const closedQuestion = {
     request: "cancelled",
@@ -1749,38 +1830,11 @@ layer("ProviderEventIngestorV2", (it) => {
     ([decision, place]) =>
       Effect.gen(function* () {
         const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
-        const { eventSink, projections, threadId, now, question, ingest } =
-          yield* lateOpening("command");
+        const { question, ingest, answer } = yield* lateOpening("command");
         const asked = question("stages");
         yield* Effect.forEach(asked.opening, (event) => ingest(ingestor, event));
-        // The server's own record of an answer: the request is resolved, a declined card cancelled.
-        const status = decision === "accept" ? ("completed" as const) : ("cancelled" as const);
-        const { nodes, runtimeRequests, turnItems } =
-          yield* projections.getThreadProjection(threadId);
-        const stamp = { threadId, occurredAt: now } as const;
-        yield* eventSink.write({
-          events: [
-            {
-              ...stamp,
-              id: EventId.make(`${threadId}:answered-request`),
-              type: "runtime-request.updated",
-              payload: { ...runtimeRequests[0]!, status: "resolved", resolvedAt: now, decision },
-            },
-            {
-              ...stamp,
-              id: EventId.make(`${threadId}:answered-node`),
-              type: "node.updated",
-              payload: { ...nodes[0]!, status, completedAt: now },
-            },
-            {
-              ...stamp,
-              id: EventId.make(`${threadId}:answered-item`),
-              type: "turn-item.updated",
-              payload: { ...turnItems[0]!, status, completedAt: now },
-            },
-          ],
-        });
-        assert.deepEqual(yield* asked.stored, { request: "resolved", node: status, item: status });
+        const answered = yield* answer(asked.requestId, decision);
+        assert.deepEqual(yield* asked.stored, answered);
 
         const request = asked.opening.filter((event) => event.type === "runtime_request.updated");
         const card = asked.opening.filter((event) => event.type !== "runtime_request.updated");
@@ -1831,6 +1885,120 @@ layer("ProviderEventIngestorV2", (it) => {
       yield* Fiber.join(closes);
       assert.deepEqual(yield* stored, closedQuestion);
     }),
+  );
+
+  const stillAsked = { request: "pending", node: "waiting", item: "waiting" } as const;
+
+  it.effect.each(["completed", "interrupted", "failed", "cancelled"] as const)(
+    "stops an open approval taking feedback when its turn ends as %s",
+    (status) =>
+      Effect.gen(function* () {
+        const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+        const { eventSink, threadId, now, question, ingest, turnEnded } = yield* lateOpening(
+          "command",
+          true,
+        );
+        const otherTurnId = ProviderTurnId.make(`${threadId}:other-turn`);
+        const asked = question("asked");
+        const other = question("other", now, otherTurnId);
+        yield* Effect.forEach([...asked.opening, ...other.opening], (event) =>
+          ingest(ingestor, event),
+        );
+        yield* ingest(ingestor, turnEnded("completed", ProviderTurnId.make(`${threadId}:third`)));
+        assert.isTrue(yield* asked.takesFeedback);
+
+        yield* ingest(ingestor, turnEnded(status));
+        assert.deepEqual(yield* asked.stored, stillAsked);
+        assert.isFalse(yield* asked.takesFeedback);
+        assert.isTrue(yield* other.takesFeedback, "its turn still runs");
+
+        const before = yield* eventSink.latestSequence();
+        yield* ingest(ingestor, turnEnded(status));
+        assert.equal(yield* eventSink.latestSequence(), before + 1, "changed only once");
+      }),
+  );
+
+  // The user answers a card that is shown, so after its opening; the turn can end at any point.
+  it.effect.each(
+    (["a yes", "feedback", "a withdrawal"] as const).flatMap((reply) =>
+      (
+        [
+          ["turn", "node", "request", "item", "reply"],
+          ["node", "turn", "request", "item", "reply"],
+          ["node", "request", "turn", "item", "reply"],
+          ["node", "request", "item", "turn", "reply"],
+          ["node", "request", "item", "reply", "turn"],
+        ] as const
+      ).map((order) => [reply, order.join(", "), order] as const),
+    ),
+  )("handles %s in the order %s", ([reply, , order]) =>
+    Effect.gen(function* () {
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      const { question, ingest, turnEnded, answer } = yield* lateOpening("command", true);
+      const asked = question("asked");
+      const [node, request, item] = asked.opening;
+      const events = { node: node!, request: request!, item: item!, turn: turnEnded() };
+      let expected: Effect.Success<typeof asked.stored> = stillAsked;
+      for (const step of order) {
+        if (step !== "reply") yield* ingest(ingestor, events[step]);
+        else if (reply === "a withdrawal") {
+          yield* Effect.forEach(asked.closing, (event) => ingest(ingestor, event));
+          expected = closedQuestion;
+        } else if (reply === "a yes") expected = yield* answer(asked.requestId, "accept");
+        // The server refuses feedback that the stored request does not take.
+        else if (yield* asked.takesFeedback) expected = yield* answer(asked.requestId, "decline");
+      }
+      assert.deepEqual(yield* asked.stored, expected);
+      if (reply === "feedback")
+        assert.equal(expected === stillAsked, order.at(-1) === "reply", "refused after the turn");
+      if (expected === stillAsked) assert.isFalse(yield* asked.takesFeedback);
+    }),
+  );
+
+  it.effect.each(["accept", "decline"] as const)(
+    "keeps the answer %s that arrives while the end of its turn is being stored",
+    (decision) =>
+      Effect.gen(function* () {
+        const { eventSink, question, ingest, turnEnded, answer } = yield* lateOpening(
+          "command",
+          true,
+        );
+        const reached = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const asked = question("held");
+        const gatedSink = EventSink.EventSinkV2.of({
+          ...eventSink,
+          write: (input) =>
+            input.events.some(
+              (event) =>
+                event.type === "runtime-request.updated" &&
+                event.payload.responseCapability.type === "live" &&
+                event.payload.responseCapability.supportsFeedback !== true,
+            )
+              ? Deferred.succeed(reached, undefined).pipe(
+                  Effect.andThen(Deferred.await(release)),
+                  Effect.andThen(eventSink.write(input)),
+                )
+              : eventSink.write(input),
+        });
+        const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2.pipe(
+          Effect.provide(Layer.fresh(ProviderEventIngestor.layer)),
+          Effect.provideService(EventSink.EventSinkV2, gatedSink),
+        );
+        yield* Effect.forEach(asked.opening, (event) => ingest(ingestor, event));
+        const ends = yield* ingest(ingestor, turnEnded()).pipe(Effect.forkScoped);
+        yield* Effect.raceFirst(
+          Deferred.await(reached),
+          Fiber.join(ends).pipe(Effect.andThen(Effect.die("The request was not stored again."))),
+        );
+        const answers = yield* answer(asked.requestId, decision).pipe(Effect.forkScoped);
+        // Lets the answer go as far as it can before the held write is stored.
+        yield* TestClock.adjust("1 second");
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(ends);
+        const answered = yield* Fiber.join(answers);
+        assert.deepEqual(yield* asked.stored, answered);
+      }),
   );
 
   it.effect("persists a failed provider terminal as one expected error item", () =>
