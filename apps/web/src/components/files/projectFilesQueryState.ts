@@ -56,12 +56,14 @@ interface ProjectQueryState<A> {
   readonly refresh: () => void;
 }
 
+/** The file changed on disk under an unsaved draft, which waits for the user's choice. */
+export type ProjectFileConflict = NonNullable<ReturnType<typeof openConflict>>;
+
 interface ProjectFileQueryState extends ProjectQueryState<ProjectReadFileResult> {
   readonly readError: ProjectReadFileError | null;
   readonly isNotFile: boolean;
   readonly isFile: boolean;
-  /** The file changed on disk under an unsaved draft, which waits for the user's choice. */
-  readonly conflict: { readonly currentVersion: string | undefined } | null;
+  readonly conflict: ProjectFileConflict | null;
 }
 
 function getProjectEntriesQueryAtom(
@@ -245,14 +247,22 @@ export function settleProjectFileWrite(
   const changed = fileChangedError(result);
   if (changed) {
     const { currentVersion } = changed;
-    appAtomRegistry.set(atom, { ...draft, conflict: { currentVersion } });
+    // A folder in the file's place has no version, and is refused again without a new change.
+    const failedOverwrite = currentVersion === undefined ? "not-saved" : "changed-again";
+    appAtomRegistry.set(atom, {
+      ...draft,
+      conflict: draft.conflict ? { currentVersion, failedOverwrite } : { currentVersion },
+    });
     appAtomRegistry.refresh(getProjectFileQueryAtom(environmentId, cwd, relativePath));
     return;
   }
   const { conflict } = draft;
   appAtomRegistry.set(atom, {
     ...draft,
-    conflict: conflict && { currentVersion: conflict.currentVersion },
+    conflict: conflict && {
+      currentVersion: conflict.currentVersion,
+      failedOverwrite: "not-saved",
+    },
     // Other failures were answered, or never left this device.
     unanswered: isRpcClientError(failureCause(result)) ? contents : draft.unanswered,
   });

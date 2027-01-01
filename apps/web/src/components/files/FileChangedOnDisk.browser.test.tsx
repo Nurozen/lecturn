@@ -226,6 +226,8 @@ const threadRef = { environmentId, threadId: ThreadId.make("thread") };
 const wait = { timeout: 5_000 };
 const CHANGED = "The file changed on disk while you were editing. Your changes are not saved.";
 const DELETED = "The file was deleted while you were editing. Your changes are not saved.";
+const NOT_SAVED = "The file could not be saved.";
+const CHANGED_AGAIN = "The file changed again in the meantime and was not overwritten.";
 const LOAD = "Load the file and drop my changes";
 const OVERWRITE = "Overwrite the file";
 const MISSING = "The file could not be accessed or read. It may be missing or inaccessible.";
@@ -310,6 +312,7 @@ function hold() {
 }
 
 const question = (screen: Screen) => screen.getByRole("button", { name: OVERWRITE });
+const announcement = (screen: Screen, text: string) => screen.getByRole("alert").getByText(text);
 const writesTo = (relativePath: string) =>
   server.writes.filter((write) => write.relativePath === relativePath);
 
@@ -474,22 +477,75 @@ describe("a file that changed on disk while it was edited", () => {
 });
 
 describe("a failed overwrite", () => {
-  it("is reported, and the question comes back", async () => {
+  it("is announced in the question each time, with no notice over its buttons", async () => {
     using toast = vi.spyOn(toastManager, "add");
     const h = await openConflict();
     await using screen = h.screen;
+    await expect.element(screen.getByText(NOT_SAVED)).not.toBeInTheDocument();
     server.writeOutcome = "failed";
-    await userEvent.click(question(screen));
-    await vi.waitFor(() => expect(server.writes).toHaveLength(2), wait);
-    await expect.element(question(screen), wait).toBeVisible();
-    expect(toast.mock.lastCall?.[0]).toMatchObject({ type: "error", description: h.relativePath });
+    const announced = new Set<Element>();
+    for (const attempt of [1, 2]) {
+      await userEvent.click(question(screen));
+      await vi.waitFor(() => expect(server.writes).toHaveLength(1 + attempt), wait);
+      await expect.element(announcement(screen, NOT_SAVED), wait).toBeVisible();
+      // A screen reader speaks an alert that appears, not one that stays.
+      announced.add(screen.getByRole("alert").element());
+      expect(announced.size).toBe(attempt);
+    }
     await editorShows(screen, "mine old");
 
     server.writeOutcome = "answered";
     await userEvent.click(question(screen));
     await vi.waitFor(() => expect(server.disk).toBe("mine old"), wait);
-    await expect.element(question(screen)).not.toBeInTheDocument();
+    await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+    expect(toast).not.toHaveBeenCalled();
   });
+
+  it("says that the file changed again, until the user loads it", async () => {
+    using toast = vi.spyOn(toastManager, "add");
+    const h = await openConflict();
+    await using screen = h.screen;
+    server.disk = "newer";
+    await userEvent.click(question(screen));
+    await expect.element(announcement(screen, CHANGED_AGAIN), wait).toBeVisible();
+    await expect.element(screen.getByText(NOT_SAVED)).not.toBeInTheDocument();
+    expect(toast).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole("button", { name: LOAD }));
+    await editorShows(screen, "newer");
+    server.disk = "theirs";
+    await type(screen, "after ");
+    await expect.element(screen.getByText(CHANGED), wait).toBeVisible();
+    await expect.element(screen.getByText(CHANGED_AGAIN)).not.toBeInTheDocument();
+  });
+
+  it.each(["another file is open", "the file is closed", "the panel is hidden"])(
+    "is reported by a notice when %s",
+    async (place) => {
+      using toast = vi.spyOn(toastManager, "add");
+      const h = await openConflict();
+      await using screen = h.screen;
+      server.writeOutcome = "failed";
+      const writes = hold();
+      server.writesHeld = writes.held;
+      await userEvent.click(question(screen));
+      await vi.waitFor(() => expect(server.writes).toHaveLength(2), wait);
+      if (place === "another file is open") await screen.rerender(h.ui(h.panel(null, otherFile)));
+      else if (place === "the file is closed") await screen.rerender(h.ui(null));
+      else screen.container.style.display = "none";
+      writes.release();
+
+      await vi.waitFor(() => expect(toast).toHaveBeenCalledOnce(), wait);
+      expect(toast.mock.lastCall?.[0]).toMatchObject({
+        type: "error",
+        description: h.relativePath,
+      });
+      if (place === "the panel is hidden") return;
+      expect(screen.getByText(NOT_SAVED).elements()).toHaveLength(0);
+      await screen.rerender(h.ui(h.panel()));
+      await expect.element(announcement(screen, NOT_SAVED), wait).toBeVisible();
+    },
+  );
 });
 
 describe("the text that a save is based on", () => {
@@ -660,6 +716,7 @@ describe("a file that was deleted while it was edited", () => {
     // This time the version on disk is unknown.
     await userEvent.click(question(screen));
     await vi.waitFor(() => expect(writesTo(h.relativePath)).toHaveLength(3), wait);
+    await expect.element(announcement(screen, NOT_SAVED), wait).toBeVisible();
 
     await screen.rerender(h.panels(null));
     await screen.rerender(h.panels(h.panel("mutation-1")));
@@ -695,6 +752,20 @@ describe("a file that was deleted while it was edited", () => {
     await userEvent.click(screen.getByRole("button", { name: OVERWRITE }));
     await vi.waitFor(() => expect(server.disk).toBe("mine old"), wait);
     expect(server.writes.at(-1)?.expectedVersion).toBe(PROJECT_FILE_ABSENT_VERSION);
+  });
+
+  it("gives the focus back to the editor when it is overwritten by keyboard", async () => {
+    const h = await setup();
+    await using screen = await render(h.ui(h.panel()));
+    await editorShows(screen, "old");
+    server.disk = null;
+    await type(screen, "mine ");
+    const query = getProjectFileQueryAtom(environmentId, "/workspace", h.relativePath);
+    await vi.waitFor(() => expect(appAtomRegistry.get(query)._tag).toBe("Failure"), wait);
+    question(screen).element().focus();
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(server.disk).toBe("mine old"), wait);
+    await vi.waitFor(() => expect(document.activeElement?.localName).toBe("diffs-container"), wait);
   });
 
   it("is shown as missing, not with its old text, when it is loaded instead", async () => {

@@ -150,8 +150,11 @@ import {
 import { setMarkdownTaskChecked } from "@lecturn/shared/markdownTaskEdits";
 import {
   changeFileSaveSession,
+  type FilePendingListener,
+  type FileSaveTarget,
   loadChangedFile,
   overwriteChangedFile,
+  registerFileBanner,
   useFileSaveSession,
 } from "./fileSaveSessions";
 import { revisionedQuery } from "~/state/revisionedQuery";
@@ -159,6 +162,7 @@ import {
   getOptimisticProjectFileQueryData,
   getProjectFileContents,
   getProjectFileQueryAtom,
+  type ProjectFileConflict,
   setProjectFileQueryData,
   useProjectFileQuery,
 } from "./projectFilesQueryState";
@@ -1250,6 +1254,67 @@ function renderedToggleLabel(
   return rendered ? resolve(msg("Show HTML source")) : resolve(msg("Show rendered page"));
 }
 
+function FileChangedBanner({
+  target,
+  conflict,
+  onPendingChange,
+  onChosen,
+}: {
+  readonly target: FileSaveTarget;
+  readonly conflict: ProjectFileConflict | null;
+  readonly onPendingChange: FilePendingListener;
+  readonly onChosen: () => void;
+}) {
+  return (
+    <div
+      ref={(element) => (element ? registerFileBanner(target, element) : undefined)}
+      className="shrink-0"
+    >
+      {/* An overwrite removes the alert, so one that fails is announced again. */}
+      {conflict ? (
+        <div role="alert" className="flex flex-wrap items-center gap-2 border-b px-3 py-2 text-xs">
+          <p className="basis-full text-muted-foreground">
+            {conflict.currentVersion === PROJECT_FILE_ABSENT_VERSION ? (
+              <T>The file was deleted while you were editing. Your changes are not saved.</T>
+            ) : (
+              <T>The file changed on disk while you were editing. Your changes are not saved.</T>
+            )}
+          </p>
+          {conflict.failedOverwrite ? (
+            <p className="basis-full text-destructive">
+              {conflict.failedOverwrite === "changed-again" ? (
+                <T>The file changed again in the meantime and was not overwritten.</T>
+              ) : (
+                <T>The file could not be saved.</T>
+              )}
+            </p>
+          ) : null}
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => {
+              loadChangedFile(target, onPendingChange);
+              onChosen();
+            }}
+          >
+            <T>Load the file and drop my changes</T>
+          </Button>
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => {
+              overwriteChangedFile(target, onPendingChange);
+              onChosen();
+            }}
+          >
+            <T>Overwrite the file</T>
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function initialExplorerOpen(): boolean {
   try {
     return getLocalStorageItem(FILE_EXPLORER_STORAGE_KEY, Schema.Boolean) ?? true;
@@ -1418,7 +1483,7 @@ export default function FilePreviewPanel({
     previewPath !== null &&
     !isHostFile &&
     canWriteFiles &&
-    file.error === null &&
+    (file.error === null || file.data !== null) &&
     !file.data?.truncated &&
     !isMedia &&
     !isDocument &&
@@ -1734,39 +1799,13 @@ export default function FilePreviewPanel({
           <T>Read-only connection. Unsaved edits are kept until write access returns.</T>
         </div>
       ) : null}
-      {file.conflict && relativePath !== null && canWriteFiles ? (
-        <div
-          role="alert"
-          className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2 text-xs"
-        >
-          <p className="basis-full text-muted-foreground">
-            {file.conflict.currentVersion === PROJECT_FILE_ABSENT_VERSION ? (
-              <T>The file was deleted while you were editing. Your changes are not saved.</T>
-            ) : (
-              <T>The file changed on disk while you were editing. Your changes are not saved.</T>
-            )}
-          </p>
-          <Button
-            size="xs"
-            variant="outline"
-            onClick={() => {
-              loadChangedFile({ environmentId, cwd, relativePath }, onPendingChange);
-              contentFocusRef.current?.focus();
-            }}
-          >
-            <T>Load the file and drop my changes</T>
-          </Button>
-          <Button
-            size="xs"
-            variant="outline"
-            onClick={() => {
-              overwriteChangedFile({ environmentId, cwd, relativePath }, onPendingChange);
-              contentFocusRef.current?.focus();
-            }}
-          >
-            <T>Overwrite the file</T>
-          </Button>
-        </div>
+      {relativePath !== null && attachment === undefined && canWriteFiles ? (
+        <FileChangedBanner
+          target={{ environmentId, cwd, relativePath }}
+          conflict={file.conflict}
+          onPendingChange={onPendingChange}
+          onChosen={() => contentFocusRef.current?.focus()}
+        />
       ) : null}
       {previewPath &&
       attachment === undefined &&

@@ -7370,12 +7370,14 @@
   "ef2c08da078e1973": "Não foi possível carregar a pré-visualização do arquivo.",
   "bc03e11dd5872fd5": "Não foi possível carregar a imagem do workspace.",
   "078f2b8cc66de67c": "Não foi possível carregar a pré-visualização do arquivo.",
-  "fa1583b41113bf2e": "Verificando acesso aos arquivos...",
-  "94e68b57b9d38925": "Conexão somente leitura. As edições não salvas são mantidas até o acesso de gravação voltar.",
   "3e559f3d79be0e18": "O arquivo foi excluído enquanto você editava. Suas alterações não foram salvas.",
   "794f2aebe6c0d00f": "O arquivo mudou no disco enquanto você editava. Suas alterações não foram salvas.",
+  "cc4c972982e111a9": "O arquivo mudou novamente nesse meio-tempo e não foi sobrescrito.",
+  "21ee993872016cde": "Não foi possível salvar o arquivo.",
   "0b1e6f5608826387": "Carregar o arquivo e descartar minhas alterações",
   "d619ca532c4d11b4": "Sobrescrever o arquivo",
+  "fa1583b41113bf2e": "Verificando acesso aos arquivos...",
+  "94e68b57b9d38925": "Conexão somente leitura. As edições não salvas são mantidas até o acesso de gravação voltar.",
   "944f4dc367eea775": [
     "Caminho tentado",
     {

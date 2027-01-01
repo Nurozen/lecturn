@@ -7372,12 +7372,14 @@
   "ef2c08da078e1973": "Unable to load file preview.",
   "bc03e11dd5872fd5": "Unable to load workspace image.",
   "078f2b8cc66de67c": "Unable to load file preview.",
-  "fa1583b41113bf2e": "Checking file access...",
-  "94e68b57b9d38925": "Read-only connection. Unsaved edits are kept until write access returns.",
   "3e559f3d79be0e18": "The file was deleted while you were editing. Your changes are not saved.",
   "794f2aebe6c0d00f": "The file changed on disk while you were editing. Your changes are not saved.",
+  "cc4c972982e111a9": "The file changed again in the meantime and was not overwritten.",
+  "21ee993872016cde": "The file could not be saved.",
   "0b1e6f5608826387": "Load the file and drop my changes",
   "d619ca532c4d11b4": "Overwrite the file",
+  "fa1583b41113bf2e": "Checking file access...",
+  "94e68b57b9d38925": "Read-only connection. Unsaved edits are kept until write access returns.",
   "944f4dc367eea775": [
     "Attempted path",
     {

@@ -7370,12 +7370,14 @@
   "ef2c08da078e1973": "No se puede cargar la vista previa del archivo.",
   "bc03e11dd5872fd5": "No se puede cargar la imagen del espacio de trabajo.",
   "078f2b8cc66de67c": "No se puede cargar la vista previa del archivo.",
-  "fa1583b41113bf2e": "Comprobando el acceso a los archivos...",
-  "94e68b57b9d38925": "Conexión de solo lectura. Las ediciones sin guardar se conservan hasta que vuelva el acceso de escritura.",
   "3e559f3d79be0e18": "El archivo se eliminó mientras lo editabas. Tus cambios no se han guardado.",
   "794f2aebe6c0d00f": "El archivo cambió en disco mientras lo editabas. Tus cambios no se han guardado.",
+  "cc4c972982e111a9": "El archivo volvió a cambiar mientras tanto y no se ha sobrescrito.",
+  "21ee993872016cde": "No se pudo guardar el archivo.",
   "0b1e6f5608826387": "Cargar el archivo y descartar mis cambios",
   "d619ca532c4d11b4": "Sobrescribir el archivo",
+  "fa1583b41113bf2e": "Comprobando el acceso a los archivos...",
+  "94e68b57b9d38925": "Conexión de solo lectura. Las ediciones sin guardar se conservan hasta que vuelva el acceso de escritura.",
   "944f4dc367eea775": [
     "Ruta intentada",
     {

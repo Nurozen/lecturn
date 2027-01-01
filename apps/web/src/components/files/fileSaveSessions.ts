@@ -139,8 +139,6 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
       const session = sessions.get(fileSaveKey(target));
       if (session && session.leases > 0) session.coordinator.change(contents);
     },
-    /** Whether a surface shows the file for editing. */
-    isOpen: (target: FileSaveTarget) => (sessions.get(fileSaveKey(target))?.leases ?? 0) > 0,
     /** Saves the held-back draft, or forgets it. Works without a surface that holds the file open. */
     settle(
       target: FileSaveTarget,
@@ -158,6 +156,21 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
 
 function fileSaveKey({ environmentId, cwd, relativePath }: FileSaveTarget): string {
   return `${environmentId}\u0000${cwd}\u0000${relativePath}`;
+}
+
+const fileBanners = new Map<HTMLElement, string>();
+
+/** Registers the place where a panel asks about the file, which stays there without a question. */
+export function registerFileBanner(target: FileSaveTarget, element: HTMLElement): () => void {
+  fileBanners.set(element, fileSaveKey(target));
+  return () => void fileBanners.delete(element);
+}
+
+function isFileBannerOnScreen(target: FileSaveTarget): boolean {
+  const key = fileSaveKey(target);
+  return [...fileBanners].some(
+    ([element, shown]) => shown === key && element.checkVisibility({ visibilityProperty: true }),
+  );
 }
 
 const fileSaveSessions = createFileSaveSessions({
@@ -195,16 +208,15 @@ const fileSaveSessions = createFileSaveSessions({
       result = await write();
     }
     settleProjectFileWrite(environmentId, cwd, relativePath, contents, result);
+    const conflict = hasProjectFileConflict(environmentId, cwd, relativePath);
+    if (conflict && isFileBannerOnScreen({ environmentId, cwd, relativePath })) return result;
     if (overwriting && result._tag === "Failure") {
       toastManager.add({
         type: "error",
         title: m(msg("Could not save file")),
         description: relativePath,
       });
-    } else if (
-      hasProjectFileConflict(environmentId, cwd, relativePath) &&
-      !fileSaveSessions.isOpen({ environmentId, cwd, relativePath })
-    ) {
+    } else if (conflict) {
       toastManager.add({
         type: "warning",
         title: m(

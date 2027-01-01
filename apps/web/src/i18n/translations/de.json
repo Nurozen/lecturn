@@ -7371,12 +7371,14 @@
   "ef2c08da078e1973": "Dateivorschau kann nicht geladen werden.",
   "bc03e11dd5872fd5": "Bild aus dem Arbeitsbereich kann nicht geladen werden.",
   "078f2b8cc66de67c": "Dateivorschau kann nicht geladen werden.",
-  "fa1583b41113bf2e": "Dateizugriff wird geprüft...",
-  "94e68b57b9d38925": "Schreibgeschützte Verbindung. Nicht gespeicherte Änderungen bleiben erhalten, bis Schreibzugriff zurückkehrt.",
   "3e559f3d79be0e18": "Die Datei wurde gelöscht, während du sie bearbeitet hast. Deine Änderungen sind nicht gespeichert.",
   "794f2aebe6c0d00f": "Die Datei wurde auf der Festplatte geändert, während du sie bearbeitet hast. Deine Änderungen sind nicht gespeichert.",
+  "cc4c972982e111a9": "Die Datei wurde inzwischen erneut geändert und nicht überschrieben.",
+  "21ee993872016cde": "Die Datei konnte nicht gespeichert werden.",
   "0b1e6f5608826387": "Datei laden und meine Änderungen verwerfen",
   "d619ca532c4d11b4": "Datei überschreiben",
+  "fa1583b41113bf2e": "Dateizugriff wird geprüft...",
+  "94e68b57b9d38925": "Schreibgeschützte Verbindung. Nicht gespeicherte Änderungen bleiben erhalten, bis Schreibzugriff zurückkehrt.",
   "944f4dc367eea775": [
     "Versuchter Pfad",
     {
