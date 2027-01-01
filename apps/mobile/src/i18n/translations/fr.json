@@ -5564,6 +5564,7 @@
   "f2114d3e53c54952": "Démarrer une tâche sans projet",
   "7299e21472c048ce": "Aucun projet correspondant",
   "d99c1065f27bc4be": "Essayez un autre nom de projet ou chemin d’espace de travail.",
+  "8ffeca157a583db3": "{count, plural, one {{count} demande} other {{count} demandes}}",
   "8b1980298da33ab2": "Afficher la demande",
   "0c7b0796894fef30": "Demande suivante",
   "150866bcfb447693": "Masquer la demande",

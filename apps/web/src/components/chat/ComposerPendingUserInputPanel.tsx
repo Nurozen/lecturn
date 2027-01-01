@@ -28,8 +28,6 @@ interface PendingUserInputPanelProps {
   onAdvance: () => void;
   /** Null where the server refuses a dismissal, so the question can only be answered. */
   onDismiss: ((requestId: RuntimeRequestId) => void) | null;
-  /** It took the place of an approval card, so a click meant for that one may still land here. */
-  replacesApproval?: boolean;
 }
 
 export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserInputPanel({
@@ -43,7 +41,6 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
   onToggleOption,
   onAdvance,
   onDismiss,
-  replacesApproval = false,
 }: PendingUserInputPanelProps) {
   if (pendingUserInputs.length === 0) return null;
   const activePrompt = pendingUserInputs[0];
@@ -62,7 +59,6 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
       onToggleOption={onToggleOption}
       onAdvance={onAdvance}
       onDismiss={onDismiss}
-      replacesApproval={replacesApproval}
     />
   );
 });
@@ -78,7 +74,6 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   onToggleOption,
   onAdvance,
   onDismiss,
-  replacesApproval,
 }: {
   prompt: PendingUserInput;
   cwd: string | undefined;
@@ -90,7 +85,6 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   onToggleOption: (questionId: string, optionValue: string) => void;
   onAdvance: () => void;
   onDismiss: ((requestId: RuntimeRequestId) => void) | null;
-  replacesApproval: boolean;
 }) {
   const gt = useGT();
   // Message-mode requests remain answerable after their provider turn ends.
@@ -99,7 +93,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   const autoAdvanceTimerRef = useRef<number | null>(null);
   const advance = useStableCallback(onAdvance);
   const [shownAt] = useState(() => performance.now());
-  const justShown = () => replacesApproval && performance.now() - shownAt < NEW_REQUEST_GUARD_MS;
+  const justShown = () => performance.now() - shownAt < NEW_REQUEST_GUARD_MS;
   const [optimisticSingleSelect, setOptimisticSingleSelect] = useState<{
     questionId: string;
     optionValue: string;

@@ -743,6 +743,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     page: approvalPage,
   });
   const composerCardApproval = card.approval;
+  // The card stays on what it shows, also when that becomes a pinned one behind an older one.
+  if (composerCardApproval && composerCardApproval.requestId !== approvalPage) {
+    setApprovalPage(composerCardApproval.requestId);
+  }
   const pinnedCardApproval = composerCardApproval?.background !== undefined;
   const holdingUserInput = incomingPendingUserInputs[0]
     ? heldRequestIds.has(incomingPendingUserInputs[0].requestId)
@@ -4001,7 +4005,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     onToggleOption={onSelectActivePendingUserInputOption}
                     onAdvance={onAdvanceActivePendingUserInput}
                     onDismiss={onDismissActivePendingUserInput}
-                    replacesApproval={answeredBySend.length < shownPendingApprovals.length}
                   />
                 ) : null}
               </ComposerBanner.Root>

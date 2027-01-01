@@ -96,6 +96,8 @@ describe("ComposerPendingUserInputPanel", () => {
     "blocks %j dismissal while responding and restores it after the response settles",
     async (activation) => {
       await using _setup = await setup();
+      // Later than the first half second, in which the card takes no click.
+      using _clock = vi.spyOn(performance, "now").mockReturnValue(1e12);
       const activate = async () => {
         const event =
           activation === "click"
@@ -149,7 +151,7 @@ const shortcutPrompt: PendingUserInput = {
   ],
 };
 
-it("ignores a click in the first half second of a question that replaces an approval", async () => {
+it("ignores a click in the first half second of each question it shows", async () => {
   await using _setup = await setup();
   const onToggleOption = vi.fn();
   let now = 10_000;
@@ -167,7 +169,6 @@ it("ignores a click in the first half second of a question that replaces an appr
         onToggleOption={onToggleOption}
         onAdvance={() => {}}
         onDismiss={onDismiss}
-        replacesApproval
       />,
     );
   const click = () =>

@@ -130,9 +130,9 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
           approval.background && "max-h-22",
         )}
         viewportTabIndex={0}
+        viewportLabel={detailAriaLabel}
       >
         <Detail
-          aria-label={detailAriaLabel}
           className={cn(
             "block min-w-0 pe-2.5 text-xs text-foreground whitespace-pre-wrap",
             approval.requestKind === "mcp-elicitation"

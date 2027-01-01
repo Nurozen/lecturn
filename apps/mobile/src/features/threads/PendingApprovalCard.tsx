@@ -64,11 +64,15 @@ export function FoldedApprovalCard(props: {
   const { eyebrow, detail } = pendingApprovalCardText(props.approval, m);
   const agentName = props.approval.background?.agentName;
   const heading = agentName === undefined ? eyebrow : `${eyebrow} "${agentName}"`;
+  const request = detail === null ? heading : `${heading} ${detail}`;
+  const requests = gt("{count, plural, one {{count} request} other {{count} requests}}", {
+    count: props.count,
+  });
   return (
     <GlassCard tone="accent" radius={24} opaque>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={detail === null ? heading : `${heading} ${detail}`}
+        accessibilityLabel={props.count > 1 ? `${request}, ${requests}` : request}
         accessibilityHint={gt("Show request")}
         onPress={props.onUnfold}
         className="min-h-11 flex-row items-center gap-2 px-4 active:opacity-70"

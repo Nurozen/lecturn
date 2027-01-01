@@ -4,6 +4,7 @@
 // atoms the app reads. See renderScenarios.renders.tsx for the counting rules.
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeProjectRef, scopeThreadRef } from "@lecturn/client-runtime/environment";
+import { NEW_REQUEST_GUARD_MS } from "@lecturn/client-runtime/state/thread-requests";
 import { NodeId, RuntimeRequestId, TurnItemId, type ThreadId } from "@lecturn/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@lecturn/contracts/settings";
 import type * as Context from "effect/Context";
@@ -349,6 +350,11 @@ it("app-type-in-composer", async () => {
 it("app-answer-question", async () => {
   using _clock = frozenClock();
   await using _app = (await openThread(QUESTION.id)).screen;
+  // A question takes no click in its first half second, which can still run here.
+  const now = performance.now.bind(performance);
+  using _later = vi
+    .spyOn(performance, "now")
+    .mockImplementation(() => now() + NEW_REQUEST_GUARD_MS);
   const pick = await measure(async () => {
     await userEvent.click(page.getByRole("button", { name: /Incremental/ }));
     await expect.element(page.getByText("Which tests should I run?")).toBeVisible();

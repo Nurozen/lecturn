@@ -168,10 +168,12 @@ describe("a background agent's approval", () => {
 
   it("shows the next command from its start", async () => {
     await using _setup = await setup();
-    const viewport = () => container.querySelector('[data-slot="scroll-area-viewport"]')!;
+    const viewport = () =>
+      testScreen.getByRole("group", { name: "Command", exact: true }).element();
     await showCommand("first", LONG_COMMAND);
     viewport().scrollTop = 40;
     expect(viewport().scrollTop).toBe(40);
+    expect(viewport().getAttribute("tabindex")).toBe("0");
     await showCommand("second", LONG_COMMAND);
     expect(viewport().scrollTop).toBe(0);
   });

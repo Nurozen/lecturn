@@ -123,7 +123,9 @@ it("says who asks and that messages leave it open, and folds to a line without a
   expect(screen.container.textContent).toBe('Approval needed "Update the docs"echo docs3');
   expect(screen.container.querySelectorAll("button")).toHaveLength(1);
   const line = screen.container.querySelector("button")!;
-  expect(line.getAttribute("aria-label")).toBe('Approval needed "Update the docs" echo docs');
+  expect(line.getAttribute("aria-label")).toBe(
+    'Approval needed "Update the docs" echo docs, 3 requests',
+  );
   act(() => line.click());
   expect(onUnfold).toHaveBeenCalledOnce();
 });

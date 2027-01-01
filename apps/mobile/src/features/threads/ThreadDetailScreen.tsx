@@ -1453,6 +1453,10 @@ function ThreadDetailBody(
     answeringQuestion: props.activePendingUserInput !== null,
     page: approvalPage,
   });
+  // The card stays on what it shows, also when that becomes a pinned one behind an older one.
+  if (card.approval && card.approval.requestId !== approvalPage) {
+    setApprovalPage(card.approval.requestId);
+  }
   const pinnedCardApproval = card.approval?.background !== undefined;
   const [folded, setFolded] = useApprovalFold(pinnedCardApproval, isKeyboardVisible);
   const currentPendingApprovals = () =>
@@ -2066,6 +2070,7 @@ function ThreadDetailBody(
                         ) : null}
                         {props.activePendingUserInput ? (
                           <PendingUserInputCard
+                            key={props.activePendingUserInput.requestId}
                             environmentId={props.environmentId}
                             threadId={props.selectedThread.id}
                             workspaceRoot={props.threadCwd}

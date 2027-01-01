@@ -4,6 +4,7 @@ import * as Gt from "gt-react-native";
 import * as React from "react";
 import * as ReactCompilerRuntime from "react/compiler-runtime";
 import * as ReactJsxRuntime from "react/jsx-runtime";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
@@ -54,6 +55,8 @@ const rendered = {
   statusLines: [] as ReadonlyArray<ThreadStatusLineModel>,
   usageLimitCard: null as { readonly readOnly?: boolean } | null,
   questionCard: null as { readonly onDismiss: unknown } | null,
+  /** The question that the shown card was first built for. */
+  questionCardBuiltFor: null as string | null,
 };
 
 // What the screens read but these tests do not look at: hook results, config, and helpers.
@@ -151,8 +154,12 @@ beforeAll(() => {
         },
       }),
       "./PendingUserInputCard": {
-        PendingUserInputCard: (props: { readonly onDismiss: unknown }) => {
+        PendingUserInputCard: (props: {
+          readonly onDismiss: unknown;
+          readonly pendingUserInput: { readonly requestId: string };
+        }) => {
           rendered.questionCard = props;
+          [rendered.questionCardBuiltFor] = React.useState(props.pendingUserInput.requestId);
           return null;
         },
       },
@@ -183,14 +190,32 @@ const renderWith = (
   component: (props: Record<string, unknown>) => React.ReactNode,
   fields: Record<string, unknown>,
 ) => {
-  const Rendered = () => component(onlyTheFields(fields));
-  renderToStaticMarkup(<Rendered />);
+  renderToStaticMarkup(<Called component={component} fields={fields} />);
 };
+function Called(props: {
+  readonly component: (props: Record<string, unknown>) => React.ReactNode;
+  readonly fields: Record<string, unknown>;
+}) {
+  return props.component(onlyTheFields(props.fields));
+}
+/** One screen that stays open, so what it remembers lasts from one render to the next. */
+function openScreen() {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const root = createRoot(document.createElement("div"));
+  return {
+    render: ((component, fields) =>
+      React.act(() =>
+        root.render(<Called component={component} fields={fields} />),
+      )) satisfies typeof renderWith,
+    [Symbol.dispose]: () => React.act(() => root.unmount()),
+  };
+}
 
 function renderDetailScreen(input: {
   readonly approvals?: ReadonlyArray<ThreadRequests.ThreadPendingApproval>;
   readonly controls?: ThreadRouteControls | undefined;
   readonly fields?: Record<string, unknown>;
+  readonly render?: typeof renderWith;
 }) {
   const approvals = input.approvals ?? [];
   const onRespondToApproval = vi.fn(async (): Promise<AsyncResult.AsyncResult<undefined, Error>> =>
@@ -210,7 +235,7 @@ function renderDetailScreen(input: {
   rendered.composer = null;
   rendered.approvalCard = null;
   rendered.usageLimitCard = null;
-  renderWith(DetailScreen, {
+  (input.render ?? renderWith)(DetailScreen, {
     controls: input.controls,
     draftMode: undefined,
     selectedThread: onlyTheFields({ id: "thread-1", importedFrom: null }),
@@ -419,6 +444,30 @@ describe("approvals of background agents", () => {
     });
     expect(rendered.approvalCard).toBeNull();
   });
+
+  it("stay on the shown request when that becomes a pinned one behind an older one", () => {
+    using screen = openScreen();
+    renderDetailScreen({ ...screen, approvals: [docsApproval, providerApproval] });
+    expect(rendered.approvalCard).toMatchObject({ approval: providerApproval });
+
+    const marked = { ...providerApproval, background: {} };
+    renderDetailScreen({ ...screen, approvals: [docsApproval, marked] });
+    expect(rendered.approvalCard).toMatchObject({
+      approval: marked,
+      card: { position: 2, count: 2, next: docsApproval.requestId },
+    });
+  });
+});
+
+it("builds a new card for each question, so its first half second starts anew", () => {
+  using screen = openScreen();
+  for (const requestId of ["question-1", "question-2"]) {
+    renderDetailScreen({
+      ...screen,
+      fields: { activePendingUserInput: onlyTheFields({ requestId }) },
+    });
+    expect(rendered.questionCardBuiltFor).toBe(requestId);
+  }
 });
 
 describe("controls the feed and the goal row read", () => {

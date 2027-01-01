@@ -544,6 +544,8 @@ function seedBackgroundCommand() {
   };
 }
 
+const EMBED = { projectRef: { environmentId: ENVIRONMENT_ID, projectId: PROJECT_ID } };
+
 async function mount(
   controls?: ChatViewControls,
   draftId?: DraftId,
@@ -693,8 +695,6 @@ describe("ChatView controls", () => {
       "2 Squire events: pull-request-changed, turn-finished",
     );
   });
-
-  const EMBED = { projectRef: { environmentId: ENVIRONMENT_ID, projectId: PROJECT_ID } };
 
   it.each([
     { view: "the person's own view", embed: null, shown: "Publishing needs the registry." },
@@ -1243,6 +1243,7 @@ describe("sends and pending approvals", () => {
   async function mountWithApprovals(
     requests: ReadonlyArray<RuntimeRequestId>,
     supportsFeedback = false,
+    embed: EmbedPresentation | null = null,
   ) {
     seedHomeThread();
     fixture.shell = { ...(fixture.shell as object), squire: undefined };
@@ -1270,8 +1271,8 @@ describe("sends and pending approvals", () => {
     useComposerDraftStore.getState().setPrompt(THREAD_REF, "");
     useRightPanelStore.setState(useRightPanelStore.getInitialState(), true);
     useRightPanelStore.getState().openFile(THREAD_REF, "src/release.ts");
-    const screen = await mount();
-    await vi.waitFor(() => expect(sendAnnotationButton()).not.toBeNull());
+    const screen = await mount(undefined, undefined, embed);
+    if (!embed) await vi.waitFor(() => expect(sendAnnotationButton()).not.toBeNull());
     return { screen, respondToApproval };
   }
 
@@ -1427,10 +1428,17 @@ describe("sends and pending approvals", () => {
     unsubscribe();
   }
   /** Rerenders the open thread with what the server has now. */
-  const serverStores = (requests: ReadonlyArray<RuntimeRequestId>, path: string) => {
+  const serverStores = (
+    requests: ReadonlyArray<RuntimeRequestId>,
+    path: string,
+    marked: RuntimeRequestId | null = null,
+  ) => {
     fixture.projection = {
       ...(fixture.projection as object),
-      runtimeRequests: requests.map((id, index) => approvalRequest(id, 10 + index)),
+      runtimeRequests: requests.map((id, index) => ({
+        ...approvalRequest(id, 10 + index),
+        ...(id === marked ? { background: {} } : {}),
+      })),
     };
     useRightPanelStore.getState().openFile(THREAD_REF, path);
   };
@@ -1528,6 +1536,17 @@ describe("sends and pending approvals", () => {
     expect(card()).not.toContain("1/");
     serverStores([], "src/none.ts");
     await vi.waitFor(() => expect(card()).toBe(""));
+  });
+
+  it("stays on the shown request of an embed when that becomes a pinned one", async () => {
+    const { screen } = await mountWithApprovals([DOCS, PROVIDER], false, EMBED);
+    await using _screen = screen;
+    await vi.waitFor(() => expect(card()).toContain("echo provider-approval"));
+    expect(card()).toContain("1/2");
+
+    serverStores([DOCS, PROVIDER], "src/turn-completed.ts", PROVIDER);
+    await vi.waitFor(() => expect(card()).toContain("2/2"));
+    expect(card()).toContain("echo provider-approval");
   });
 
   it("gives the card's place to a typed question and asks on the row meanwhile", async () => {
