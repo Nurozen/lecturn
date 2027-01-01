@@ -85,6 +85,7 @@ export const ProviderEventIngestorV2Error = Schema.Union([
   ProviderEventPublishError,
 ]);
 export type ProviderEventIngestorV2Error = typeof ProviderEventIngestorV2Error.Type;
+const isProviderEventIngestorError = Schema.is(ProviderEventIngestorV2Error);
 
 type TodoListPlan = Extract<OrchestrationV2PlanArtifact, { readonly kind: "todo_list" }>;
 
@@ -237,6 +238,30 @@ function compactUndefined<T extends Record<string, unknown>>(record: T): T {
 }
 
 const decodeDomainEvent = Schema.decodeUnknownEffect(OrchestrationV2DomainEvent);
+
+const sameTime = (left: DateTime.Utc | null, right: DateTime.Utc | null) =>
+  left !== null && right !== null && DateTime.toEpochMillis(left) === DateTime.toEpochMillis(right);
+
+/** The question an event shows to the user, or null for every other event. */
+const openedQuestion = ({ event, threadId }: ProviderEventIngestInput) => {
+  switch (event.type) {
+    case "node.updated":
+      return event.node.status === "waiting" && event.node.runtimeRequestId !== null
+        ? { threadId: event.node.threadId, requestId: event.node.runtimeRequestId }
+        : null;
+    case "turn_item.updated":
+      return event.turnItem.status === "waiting" &&
+        (event.turnItem.type === "approval_request" || event.turnItem.type === "user_input_request")
+        ? { threadId: event.turnItem.threadId, requestId: event.turnItem.requestId }
+        : null;
+    case "runtime_request.updated":
+      return event.runtimeRequest.status === "pending"
+        ? { threadId: event.threadId ?? threadId, requestId: event.runtimeRequest.id }
+        : null;
+    default:
+      return null;
+  }
+};
 
 export const layer: Layer.Layer<
   ProviderEventIngestorV2,
@@ -465,10 +490,57 @@ export const layer: Layer.Layer<
       return events;
     });
 
+    /**
+     * A turn's events and a session's are stored by different writers, so a question's end can be
+     * stored before its opening. The same id asked anew has another start and opens normally, and so
+     * does an answered one: Muse asks an approval's next stage under the same id and start.
+     */
+    const opensWithdrawnQuestion = Effect.fnUntraced(function* (input: ProviderEventIngestInput) {
+      const { event } = input;
+      const question = openedQuestion(input);
+      if (question === null) return false;
+      const request = yield* projections.getRuntimeRequest(question.threadId, question.requestId);
+      if (request?.status === "resolved" || request?.status === "pending") return false;
+      switch (event.type) {
+        case "node.updated": {
+          const { nodes } = yield* projections.getThreadRecords(event.node.threadId, ["nodes"], {
+            nodeIds: [event.node.id],
+          });
+          return nodes.some(
+            (node) => node.completedAt !== null && sameTime(node.startedAt, event.node.startedAt),
+          );
+        }
+        case "turn_item.updated": {
+          const { id: itemId, threadId, startedAt } = event.turnItem;
+          const item = yield* projections.getTurnItem({ threadId, itemId });
+          return item !== null && item.completedAt !== null && sameTime(item.startedAt, startedAt);
+        }
+        case "runtime_request.updated":
+          return (
+            request !== undefined && sameTime(request.createdAt, event.runtimeRequest.createdAt)
+          );
+        default:
+          return false;
+      }
+    });
+
+    /** Stored, not dropped as stale, so that an opening stored after it can see the question ended. */
+    const endsUnseenQuestion = Effect.fnUntraced(function* (input: ProviderEventIngestInput) {
+      if (
+        input.event.type !== "runtime_request.updated" ||
+        input.event.runtimeRequest.status !== "cancelled"
+      )
+        return false;
+      const threadId = input.event.threadId ?? input.threadId;
+      const { id } = input.event.runtimeRequest;
+      return (yield* projections.getRuntimeRequest(threadId, id)) === undefined;
+    });
+
     const normalize: ProviderEventIngestorV2Shape["normalize"] =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(
         function* (input) {
+          if (yield* opensWithdrawnQuestion(input)) return [];
           switch (input.event.type) {
             case "app_thread.created": {
               const existing = yield* projections.findThread(input.event.appThread.id);
@@ -827,10 +899,13 @@ export const layer: Layer.Layer<
                 eventCount: events.length,
                 cause,
               });
+            const guardPendingUserInputCancellations = !(yield* endsUnseenQuestion(input).pipe(
+              Effect.mapError(mapWriteError),
+            ));
             if (input.writeIfProviderThreadOwner !== undefined) {
               const ownerResult = yield* eventSink
                 .writeIfProviderThreadOwner({
-                  guardPendingUserInputCancellations: true,
+                  guardPendingUserInputCancellations,
                   ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
                   ...input.writeIfProviderThreadOwner,
                   events,
@@ -841,7 +916,7 @@ export const layer: Layer.Layer<
             if (input.writeIfRunCurrent === undefined) {
               return yield* eventSink
                 .write({
-                  guardPendingUserInputCancellations: true,
+                  guardPendingUserInputCancellations,
                   ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
                   events,
                 })
@@ -849,7 +924,7 @@ export const layer: Layer.Layer<
             }
             const result = yield* eventSink
               .writeIfRunCurrent({
-                guardPendingUserInputCancellations: true,
+                guardPendingUserInputCancellations,
                 ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
                 threadId: input.threadId,
                 ...input.writeIfRunCurrent,
@@ -960,7 +1035,20 @@ export const layer: Layer.Layer<
                   ? threadCommands.withLock(input.event.appThread.id, effect)
                   : input.event.type === "thread_model_selection.updated"
                     ? threadCommands.withLock(input.event.threadId, effect)
-                    : effect,
+                    : openedQuestion(input) !== null
+                      ? // Checked and stored in one transaction, so its end cannot land between.
+                        eventSink.withProviderBatch(effect).pipe(
+                          Effect.mapError((cause) =>
+                            isProviderEventIngestorError(cause)
+                              ? cause
+                              : new ProviderEventPublishError({
+                                  providerSessionId: input.providerSessionId,
+                                  eventCount: 1,
+                                  cause,
+                                }),
+                          ),
+                        )
+                      : effect,
             ),
         ),
     });

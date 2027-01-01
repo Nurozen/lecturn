@@ -5,6 +5,7 @@ import {
   CheckpointId,
   CheckpointRef,
   CheckpointScopeId,
+  EventId,
   MessageId,
   GitCommandError,
   type ModelSelection,
@@ -39,6 +40,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 
 import { toolOutputImages } from "@lecturn/shared/toolOutput";
@@ -1576,6 +1578,259 @@ layer("ProviderEventIngestorV2", (it) => {
           ),
         );
       }),
+  );
+
+  const lateOpening = Effect.fnUntraced(function* (kind: "user_input" | "command") {
+    const now = yield* DateTime.now;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const idAllocator = yield* IdAllocator.IdAllocatorV2;
+    const threadEvent = yield* threadCreatedEvent(now);
+    const threadId = threadEvent.threadId;
+    yield* eventSink.write({ events: [threadEvent] });
+    const providerSessionId = yield* idAllocator.allocate.providerSession({
+      providerInstanceId: modelSelection.instanceId,
+      threadId,
+    });
+    const providerThreadId = idAllocator.derive.providerThread({
+      driver: CODEX_DRIVER,
+      nativeThreadId: `${threadId}:late-opening`,
+    });
+    const providerTurnId = idAllocator.derive.providerTurn({
+      driver: CODEX_DRIVER,
+      nativeTurnId: `${threadId}:late-opening`,
+    });
+    /** One question's opening and closing events, in the order an adapter sends them. */
+    const question = (key: string, createdAt = now) => {
+      const nodeId = NodeId.make(`${threadId}:${key}`);
+      const requestId = RuntimeRequestId.make(`${threadId}:${key}`);
+      const itemId = TurnItemId.make(`${threadId}:${key}`);
+      const events = (closed: boolean): ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event> => {
+        const completedAt = closed ? now : null;
+        const status = closed ? ("cancelled" as const) : ("waiting" as const);
+        return [
+          {
+            type: "node.updated",
+            driver: CODEX_DRIVER,
+            node: {
+              id: nodeId,
+              threadId,
+              runId: null,
+              parentNodeId: null,
+              rootNodeId: nodeId,
+              kind: kind === "command" ? "approval_request" : "user_input_request",
+              status,
+              countsForRun: false,
+              providerThreadId,
+              providerTurnId,
+              nativeItemRef: null,
+              runtimeRequestId: requestId,
+              checkpointScopeId: null,
+              startedAt: createdAt,
+              completedAt,
+            },
+          },
+          {
+            type: "runtime_request.updated",
+            driver: CODEX_DRIVER,
+            threadId,
+            runtimeRequest: {
+              id: requestId,
+              nodeId,
+              providerTurnId,
+              nativeRequestRef: null,
+              kind,
+              status: closed ? "cancelled" : "pending",
+              responseCapability: { type: "live", providerSessionId },
+              createdAt,
+              resolvedAt: completedAt,
+            },
+          },
+          {
+            type: "turn_item.updated",
+            driver: CODEX_DRIVER,
+            turnItem: {
+              id: itemId,
+              threadId,
+              runId: null,
+              nodeId,
+              providerThreadId,
+              providerTurnId,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status,
+              title: "Go on?",
+              startedAt: createdAt,
+              completedAt,
+              updatedAt: createdAt,
+              ...(kind === "command"
+                ? { type: "approval_request", requestId, requestKind: "command" }
+                : { type: "user_input_request", requestId, questions: [] }),
+            },
+          },
+        ];
+      };
+      const stored = projections.getThreadProjection(threadId).pipe(
+        Effect.map((projection) => ({
+          request: projection.runtimeRequests.find((entry) => entry.id === requestId)?.status,
+          node: projection.nodes.find((entry) => entry.id === nodeId)?.status,
+          item: projection.turnItems.find((entry) => entry.id === itemId)?.status,
+        })),
+      );
+      return { opening: events(false), closing: events(true), stored };
+    };
+    const ingest = (
+      ingestor: ProviderEventIngestor.ProviderEventIngestorV2["Service"],
+      event: ProviderAdapter.ProviderAdapterV2Event,
+    ) =>
+      ingestor.ingestNormalized({
+        providerSessionId,
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+        event,
+      });
+    return { eventSink, projections, threadId, now, question, ingest };
+  });
+  const closedQuestion = {
+    request: "cancelled",
+    node: "cancelled",
+    item: "cancelled",
+  } as const;
+
+  /** Every order in which two senders can interleave, each keeping its own order. */
+  const merges = <A>(left: ReadonlyArray<A>, right: ReadonlyArray<A>): Array<Array<A>> =>
+    left.length === 0 || right.length === 0
+      ? [[...left, ...right]]
+      : [
+          ...merges(left.slice(1), right).map((rest) => [left[0]!, ...rest]),
+          ...merges(left, right.slice(1)).map((rest) => [right[0]!, ...rest]),
+        ];
+
+  // A question asked during a turn is stored by its run, its withdrawal after the turn by the session.
+  it.effect.each(["user_input", "command"] as const)(
+    "leaves no open %s card in whatever order its opening and its withdrawal arrive",
+    (kind) =>
+      Effect.gen(function* () {
+        const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+        const { projections, threadId, now, question, ingest } = yield* lateOpening(kind);
+        const { opening, closing } = question("count");
+        const orders = merges<readonly ["opening" | "closing", number]>(
+          opening.map((_, index) => ["opening", index] as const),
+          closing.map((_, index) => ["closing", index] as const),
+        );
+        assert.lengthOf(orders, 20);
+        for (const [ordinal, order] of orders.entries()) {
+          const asked = question(`order-${ordinal}`);
+          for (const [part, index] of order) yield* ingest(ingestor, asked[part][index]!);
+          assert.deepEqual(yield* asked.stored, closedQuestion, JSON.stringify(order));
+        }
+        assert.isNull((yield* projections.getThreadShell(threadId))?.pendingRuntimeRequest);
+
+        // The same id asked again later is a new question.
+        const again = question("order-0", DateTime.add(now, { seconds: 1 }));
+        yield* Effect.forEach(again.opening, (event) => ingest(ingestor, event));
+        assert.deepEqual(yield* again.stored, {
+          request: "pending",
+          node: "waiting",
+          item: "waiting",
+        });
+      }),
+  );
+
+  // Muse asks an approval's next stage under the id and start of the stage just answered.
+  it.effect.each([
+    ["accept", "first"],
+    ["accept", "last"],
+    ["decline", "first"],
+    ["decline", "last"],
+  ] as const)(
+    "after the answer %s shows a question asked again under the same id, its request stored %s",
+    ([decision, place]) =>
+      Effect.gen(function* () {
+        const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+        const { eventSink, projections, threadId, now, question, ingest } =
+          yield* lateOpening("command");
+        const asked = question("stages");
+        yield* Effect.forEach(asked.opening, (event) => ingest(ingestor, event));
+        // The server's own record of an answer: the request is resolved, a declined card cancelled.
+        const status = decision === "accept" ? ("completed" as const) : ("cancelled" as const);
+        const { nodes, runtimeRequests, turnItems } =
+          yield* projections.getThreadProjection(threadId);
+        const stamp = { threadId, occurredAt: now } as const;
+        yield* eventSink.write({
+          events: [
+            {
+              ...stamp,
+              id: EventId.make(`${threadId}:answered-request`),
+              type: "runtime-request.updated",
+              payload: { ...runtimeRequests[0]!, status: "resolved", resolvedAt: now, decision },
+            },
+            {
+              ...stamp,
+              id: EventId.make(`${threadId}:answered-node`),
+              type: "node.updated",
+              payload: { ...nodes[0]!, status, completedAt: now },
+            },
+            {
+              ...stamp,
+              id: EventId.make(`${threadId}:answered-item`),
+              type: "turn-item.updated",
+              payload: { ...turnItems[0]!, status, completedAt: now },
+            },
+          ],
+        });
+        assert.deepEqual(yield* asked.stored, { request: "resolved", node: status, item: status });
+
+        const request = asked.opening.filter((event) => event.type === "runtime_request.updated");
+        const card = asked.opening.filter((event) => event.type !== "runtime_request.updated");
+        const again = place === "first" ? [...request, ...card] : [...card, ...request];
+        yield* Effect.forEach(again, (event) => ingest(ingestor, event));
+        assert.deepEqual(yield* asked.stored, {
+          request: "pending",
+          node: "waiting",
+          item: "waiting",
+        });
+      }),
+  );
+
+  it.effect("keeps a withdrawal that arrives while the question's opening is being stored", () =>
+    Effect.gen(function* () {
+      const { eventSink, question, ingest } = yield* lateOpening("command");
+      const reached = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const gatedSink = EventSink.EventSinkV2.of({
+        ...eventSink,
+        write: (input) =>
+          input.events.some(
+            (event) =>
+              event.type === "runtime-request.updated" && event.payload.status === "pending",
+          )
+            ? Deferred.succeed(reached, undefined).pipe(
+                Effect.andThen(Deferred.await(release)),
+                Effect.andThen(eventSink.write(input)),
+              )
+            : eventSink.write(input),
+      });
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2.pipe(
+        Effect.provide(Layer.fresh(ProviderEventIngestor.layer)),
+        Effect.provideService(EventSink.EventSinkV2, gatedSink),
+      );
+      const { opening, closing, stored } = question("held");
+      const opens = yield* Effect.forEach(opening, (event) => ingest(ingestor, event)).pipe(
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(reached);
+      const closes = yield* Effect.forEach(closing, (event) => ingest(ingestor, event)).pipe(
+        Effect.forkScoped,
+      );
+      // Lets the withdrawal go as far as it can before the held opening is stored.
+      yield* TestClock.adjust("1 second");
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(opens);
+      yield* Fiber.join(closes);
+      assert.deepEqual(yield* stored, closedQuestion);
+    }),
   );
 
   it.effect("persists a failed provider terminal as one expected error item", () =>

@@ -4,6 +4,7 @@ import {
   createThreadNotificationGate,
   isSnoozedForNotification,
   RELEASED_COMPLETION_GRACE_MS,
+  threadAttention,
   type ThreadNotificationObservation,
 } from "./ThreadNotificationCoordinator.logic";
 
@@ -110,6 +111,38 @@ describe("createThreadNotificationGate", () => {
       ["thread", "input"],
       ["thread", "completion"],
     ]);
+  });
+
+  it.each(["approval", "input"] as const)(
+    "notifies once while a subagent's %s is open, not as its parent's runs change",
+    (status) => {
+      const { notify, observe } = harness();
+      const asking = (runId: string) => ({
+        ...working,
+        attention: threadAttention(status, { request: status, requestId: null }, runId),
+      });
+      observe(working);
+      observe(asking("run-1"));
+      observe(asking("run-2"));
+      observe(asking("run-3"));
+      expect(notify).toHaveBeenCalledTimes(1);
+      observe(working);
+      observe(asking("run-3"));
+      expect(notify).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("notifies each run that fails", () => {
+    const { notify, observe } = harness();
+    const failed = (runId: string) => ({
+      ...working,
+      attention: threadAttention("failed", { request: null, requestId: null }, runId),
+    });
+    observe(working);
+    observe(failed("run-1"));
+    observe(failed("run-1"));
+    observe(failed("run-2"));
+    expect(notify).toHaveBeenCalledTimes(2);
   });
 
   it("does not replay a completion after attention resolves", () => {

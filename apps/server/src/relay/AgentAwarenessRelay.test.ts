@@ -46,6 +46,7 @@ import { BackgroundPolicy } from "../background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "../background/HostPowerMonitor.ts";
 import { TeamPolicy } from "../cloud/TeamPolicy.ts";
 import {
+  CLOUD_LINKED_USER_ID,
   PUBLISH_AGENT_ACTIVITY_SECRET,
   RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
   RELAY_ISSUER_SECRET,
@@ -195,6 +196,14 @@ describe("startup agent activity", () => {
   });
 });
 
+const linkedSecretValues = () =>
+  new Map<string, Uint8Array>([
+    [PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("true")],
+    [RELAY_URL_SECRET, new TextEncoder().encode("https://relay.example.test")],
+    [RELAY_ISSUER_SECRET, new TextEncoder().encode("https://relay.example.test")],
+    [RELAY_ENVIRONMENT_CREDENTIAL_SECRET, new TextEncoder().encode("credential-1")],
+  ]);
+
 const makeTestRelay = Effect.fnUntraced(function* (
   options: {
     readonly respond?: (attempt: number) => Response;
@@ -211,19 +220,18 @@ const makeTestRelay = Effect.fnUntraced(function* (
     /** Lecturn: the Squire phone row's source (LECTURN_SQUIRE on). */
     readonly squire?: SquireMobileAttention.SquireMobileAttention["Service"];
     readonly catchUpThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
+    /** Lecturn: threads the active index lists with work that may still be live. */
+    readonly liveThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
+    /** Lecturn: secrets on disk, shared by the server processes of a restart test. */
+    readonly secretValues?: Map<string, Uint8Array>;
+    readonly failSecretWrite?: (name: string) => boolean;
+    readonly projectRemoved?: boolean;
   } = {},
 ) {
-  const values = new Map<string, Uint8Array>(
-    options.linked === false
-      ? []
-      : [
-          [PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("true")],
-          [RELAY_URL_SECRET, new TextEncoder().encode("https://relay.example.test")],
-          [RELAY_ISSUER_SECRET, new TextEncoder().encode("https://relay.example.test")],
-          [RELAY_ENVIRONMENT_CREDENTIAL_SECRET, new TextEncoder().encode("credential-1")],
-        ],
-  );
+  const values =
+    options.secretValues ?? new Map(options.linked === false ? [] : linkedSecretValues());
   const secretReads: string[] = [];
+  const secretWrites: string[] = [];
   const secrets = ServerSecretStore.ServerSecretStore.of({
     get: (name) =>
       Effect.suspend(() => {
@@ -239,7 +247,17 @@ const makeTestRelay = Effect.fnUntraced(function* (
         return Effect.succeed(Option.fromUndefinedOr(values.get(name)));
       }),
     create: (name, value) => Effect.sync(() => void values.set(name, value)),
-    set: (name, value) => Effect.sync(() => void values.set(name, value)),
+    set: (name, value) =>
+      Effect.suspend(() => {
+        secretWrites.push(name);
+        if (options.failSecretWrite?.(name)) {
+          return Effect.fail(
+            new ServerSecretStore.SecretStorePersistError({ resource: name, cause: "disk full" }),
+          );
+        }
+        values.set(name, value);
+        return Effect.void;
+      }),
     remove: (name) => Effect.sync(() => void values.delete(name)),
     getOrCreateRandom: unused,
   });
@@ -265,7 +283,14 @@ const makeTestRelay = Effect.fnUntraced(function* (
     listActiveSubagentThreadIds: unused,
     listAppOwnedChildThreadIds: unused,
     countThreads: unused,
-    listActiveShellIndex: () => Effect.succeed([]),
+    listActiveShellIndex: () =>
+      Effect.succeed(
+        (options.liveThreads ?? []).map((thread) => ({
+          ...thread,
+          mayBeLive: true,
+          hasRemoteTasks: false,
+        })),
+      ),
     listOlderSettledThreads: unused,
     readShellSnapshot: unused,
     getThreadTitles: unused,
@@ -386,7 +411,8 @@ const makeTestRelay = Effect.fnUntraced(function* (
       listPage: unused,
       getShell: unused,
       listShells: unused,
-      getById: () => Effect.succeedSome(project),
+      getById: () =>
+        options.projectRemoved === true ? Effect.succeedNone : Effect.succeedSome(project),
     }),
     Effect.provideService(ProjectStore.ProjectStoreV2, {
       get: () =>
@@ -410,7 +436,16 @@ const makeTestRelay = Effect.fnUntraced(function* (
     Effect.provideService(FetchHttpClient.Fetch, fetch),
     Effect.provide(NodeCrypto.layer),
   );
-  return { relay, secrets, secretReads, currentShell, shellReads, publications, catchUp };
+  return {
+    relay,
+    secrets,
+    secretReads,
+    secretWrites,
+    currentShell,
+    shellReads,
+    publications,
+    catchUp,
+  };
 });
 
 describe("AgentAwarenessRelay", () => {
@@ -611,6 +646,444 @@ describe("AgentAwarenessRelay", () => {
       assert.equal(publications[3]?.state?.phase, "completed");
     }),
   );
+
+  it.effect.each(["child", "child of a child"] as const)(
+    "publishes the parent once for an approval of a %s whose run has ended",
+    (asker) =>
+      Effect.gen(function* () {
+        const middle = waitingChild({
+          id: ThreadId.make("relay-middle-thread"),
+          pendingRuntimeRequest: null,
+          activityRunStatus: null,
+          status: "completed",
+        });
+        const ask = waitingChild(
+          asker === "child"
+            ? {}
+            : {
+                lineage: {
+                  rootThreadId: THREAD_ID,
+                  parentThreadId: middle.id,
+                  relationshipToParent: "subagent",
+                },
+              },
+        );
+        const parent = shell({ status: "completed" });
+        let child: OrchestrationV2ThreadShell = {
+          ...ask,
+          status: "completed",
+          activityRunStatus: null,
+        };
+        const { relay, publications } = yield* makeTestRelay({
+          readShell: (id) =>
+            Effect.sync(() => (id === child.id ? child : id === middle.id ? middle : parent)),
+        });
+        const phases = () => publications.map(({ state }) => state?.phase);
+        yield* relay.publishThread(CHILD_THREAD_ID);
+        assert.deepStrictEqual(phases(), ["waiting_for_approval"]);
+        assert.isTrue(publications[0]?.url.includes(`/threads/${THREAD_ID}/`) ?? false);
+
+        // Later events of the child, its run starting and ending included, ring nobody again.
+        child = { ...child, status: "running", activityRunStatus: "running" };
+        yield* relay.publishThread(CHILD_THREAD_ID);
+        child = {
+          ...child,
+          status: "completed",
+          activityRunStatus: null,
+          updatedAt: DateTime.makeUnsafe("2026-09-04T12:03:00.000Z"),
+        };
+        yield* relay.publishThread(CHILD_THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.deepStrictEqual(phases(), ["waiting_for_approval"]);
+
+        child = { ...child, pendingRuntimeRequest: null };
+        yield* relay.publishThread(CHILD_THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.deepStrictEqual(phases(), ["waiting_for_approval", "completed"]);
+      }),
+  );
+
+  it.effect.each(["before", "after"] as const)(
+    "shows the second child's wait once the first, last changed %s it, is answered",
+    (order) =>
+      Effect.gen(function* () {
+        const secondAt = "2026-09-04T12:02:00.000Z";
+        const first = waitingChild({
+          updatedAt: DateTime.makeUnsafe(`2026-09-04T12:0${order === "before" ? 1 : 3}:00.000Z`),
+        });
+        const second = waitingChild({
+          id: ThreadId.make("relay-second-child"),
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("second-request"),
+            kind: "command",
+            createdAt: DateTime.makeUnsafe(secondAt),
+          },
+          updatedAt: DateTime.makeUnsafe(secondAt),
+        });
+        const shells = new Map([shell({ status: "completed" }), first].map((it) => [it.id, it]));
+        const { relay, publications } = yield* makeTestRelay({
+          readShell: (id) => Effect.sync(() => shells.get(id) ?? null),
+        });
+        const show = Effect.fnUntraced(function* (child: OrchestrationV2ThreadShell) {
+          shells.set(child.id, child);
+          yield* relay.publishThread(child.id);
+          yield* TestClock.adjust("5 seconds");
+          yield* relay.drain;
+        });
+        yield* show(first);
+        yield* show(second);
+        yield* show({
+          ...first,
+          pendingRuntimeRequest: null,
+          updatedAt: DateTime.makeUnsafe("2026-09-04T12:04:00.000Z"),
+        });
+        assert.deepStrictEqual(
+          publications.map(({ state }) => state?.phase),
+          ["waiting_for_approval", "waiting_for_approval"],
+        );
+        assert.equal(publications[1]?.state?.updatedAt, secondAt);
+      }),
+  );
+
+  describe("a waiting row that outlives its server process", () => {
+    const NOTE = "agent-activity-waiting-rows";
+    const text = (value: string) => new TextEncoder().encode(value);
+    const request = (id: string) => ({
+      id: RuntimeRequestId.make(`request:${id}`),
+      kind: "command" as const,
+      createdAt: DateTime.makeUnsafe(NOW),
+    });
+    const asking = (id = THREAD_ID) =>
+      shell({ id, activityRunStatus: "waiting", pendingRuntimeRequest: request(id) });
+    const askingChild = (id = CHILD_THREAD_ID) =>
+      waitingChild({ ...ended, id, pendingRuntimeRequest: request(id) });
+    // Its run finished before any process of these tests started.
+    const ended = {
+      status: "completed",
+      activityRunStatus: null,
+      pendingRuntimeRequest: null,
+      latestRunCompletedAt: DateTime.makeUnsafe("1969-12-31T23:59:00.000Z"),
+    } as const;
+
+    const settle = (relay: AgentAwarenessRelay.AgentAwarenessRelay["Service"]) =>
+      TestClock.adjust("5 seconds").pipe(Effect.andThen(relay.drain), Effect.repeat({ times: 2 }));
+
+    /** One server process, up to the end of its start. */
+    const serve = Effect.fnUntraced(function* (
+      secretValues: Map<string, Uint8Array>,
+      threads: ReadonlyArray<OrchestrationV2ThreadShell>,
+      options: Parameters<typeof makeTestRelay>[0] = {},
+    ) {
+      const isChild = (thread: OrchestrationV2ThreadShell) =>
+        thread.lineage.relationshipToParent === "subagent";
+      const served = yield* makeTestRelay({
+        secretValues,
+        readShell: (id) => Effect.succeed(threads.find((thread) => thread.id === id) ?? null),
+        catchUpThreads: threads.filter((thread) => !isChild(thread)),
+        liveThreads: threads.filter(isChild),
+        ...options,
+      });
+      yield* served.relay.start();
+      yield* settle(served.relay);
+      return { ...served, phases: () => served.publications.map(({ state }) => state?.phase) };
+    });
+    /** A process that shows these threads' rows and is gone. */
+    const servedBefore = (...threads: ReadonlyArray<OrchestrationV2ThreadShell>) =>
+      Effect.gen(function* () {
+        const secretValues = linkedSecretValues().set(CLOUD_LINKED_USER_ID, text("user-1"));
+        const { phases } = yield* serve(secretValues, threads);
+        assert.include(phases(), "waiting_for_approval");
+        return secretValues;
+      }).pipe(Effect.scoped);
+    const cleared = [undefined];
+
+    it.effect.each([
+      ["the thread's own", "a crash"],
+      ["the thread's own", "a clean quit"],
+      ["a child's", "a crash"],
+      ["a child's", "a clean quit"],
+    ] as const)("clears %s question that %s ended, once and without a sound", ([owner, end]) =>
+      Effect.gen(function* () {
+        const secretValues = linkedSecretValues();
+        const threads = owner === "a child's" ? [shell(ended), askingChild()] : [asking()];
+        const first = serve(secretValues, threads);
+        const { phases } = yield* end === "a crash" ? first : Effect.scoped(first);
+        assert.deepStrictEqual(phases(), ["waiting_for_approval"]);
+
+        const recovered = threads.map((thread) => ({
+          ...thread,
+          ...ended,
+          ...(thread.activityRunStatus === null ? {} : { status: "interrupted" as const }),
+        }));
+        const second = yield* serve(secretValues, recovered).pipe(Effect.scoped);
+        assert.deepStrictEqual(second.phases(), cleared);
+        assert.isTrue(second.publications[0]?.url.includes(`/threads/${THREAD_ID}/`));
+        assert.isFalse(secretValues.has(NOTE));
+
+        const third = yield* serve(secretValues, recovered).pipe(Effect.scoped);
+        assert.deepStrictEqual(third.phases(), []);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("keeps the row noted until the relay has taken the clearing", () =>
+      Effect.gen(function* () {
+        const secretValues = yield* servedBefore(asking());
+        let online = false;
+        const respond = () => {
+          if (!online) throw new Error("offline");
+          return Response.json({ ok: true, deliveries: [] });
+        };
+        const offline = yield* serve(secretValues, [shell(ended)], { respond }).pipe(Effect.scoped);
+        assert.isNotEmpty(offline.publications);
+        assert.isTrue(secretValues.has(NOTE));
+
+        const { relay, phases } = yield* serve(secretValues, [shell(ended)], { respond });
+        assert.isTrue(secretValues.has(NOTE));
+        const tries = phases().length;
+        online = true;
+        yield* TestClock.adjust("16 seconds");
+        yield* relay.drain;
+        assert.deepStrictEqual(phases().slice(tries), cleared);
+        assert.isFalse(secretValues.has(NOTE));
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("sends nothing for threads that showed no waiting row", () =>
+      Effect.gen(function* () {
+        const secretValues = yield* servedBefore(asking());
+        const others = Array.from({ length: 60 }, (_, index) =>
+          shell({ ...ended, id: ThreadId.make(`old-${index}`) }),
+        );
+        const { publications } = yield* serve(secretValues, [shell(ended), ...others]);
+        assert.lengthOf(publications, 1);
+        assert.isTrue(publications[0]?.url.includes(`/threads/${THREAD_ID}/`));
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect.each([
+      ["running", shell(), false],
+      ["waiting_for_approval", { ...asking(), pendingRuntimeRequest: request("new") }, true],
+    ] as const)("keeps a newer state, %s", ([phase, thread, noted]) =>
+      Effect.gen(function* () {
+        const secretValues = yield* servedBefore(asking());
+        const { phases } = yield* serve(secretValues, [thread]);
+        assert.deepStrictEqual(phases(), [phase]);
+        assert.equal(secretValues.has(NOTE), noted);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("keeps the parent's row while another child still asks", () =>
+      Effect.gen(function* () {
+        const other = ThreadId.make("relay-other-child");
+        const secretValues = yield* servedBefore(shell(ended), askingChild(), askingChild(other));
+        const { phases } = yield* serve(secretValues, [
+          shell(ended),
+          { ...askingChild(), pendingRuntimeRequest: null },
+          askingChild(other),
+        ]);
+        assert.deepStrictEqual(phases(), ["waiting_for_approval"]);
+        assert.isTrue(secretValues.has(NOTE));
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("notes the row before sending it, and sends it when it cannot be noted", () =>
+      Effect.gen(function* () {
+        for (const diskFull of [false, true]) {
+          const secretValues = linkedSecretValues();
+          const noted: Array<boolean> = [];
+          const { phases } = yield* serve(secretValues, [asking()], {
+            failSecretWrite: () => diskFull,
+            respond: () => {
+              noted.push(secretValues.has(NOTE));
+              return Response.json({ ok: true, deliveries: [] });
+            },
+          }).pipe(Effect.scoped);
+          assert.deepStrictEqual(phases(), ["waiting_for_approval"]);
+          assert.deepStrictEqual(noted, [!diskFull]);
+        }
+      }),
+    );
+
+    it.effect("notes the row at the next publish when the first write failed", () =>
+      Effect.gen(function* () {
+        const secretValues = linkedSecretValues();
+        let diskFull = true;
+        let title = "First title";
+        const { relay } = yield* serve(secretValues, [asking()], {
+          failSecretWrite: () => diskFull,
+          readShell: () => Effect.sync(() => ({ ...asking(), title })),
+        });
+        assert.isFalse(secretValues.has(NOTE));
+        diskFull = false;
+        title = "Another title";
+        yield* relay.publishThread(THREAD_ID);
+        assert.isTrue(secretValues.has(NOTE));
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("starts an empty note when another account links without a restart", () =>
+      Effect.gen(function* () {
+        const secretValues = linkedSecretValues().set(CLOUD_LINKED_USER_ID, text("user-1"));
+        const note = () => JSON.parse(new TextDecoder().decode(secretValues.get(NOTE)));
+        const { relay } = yield* serve(secretValues, [asking(), asking(SECOND_THREAD_ID)]);
+        const before = note();
+        assert.sameMembers(before.rows, [THREAD_ID, SECOND_THREAD_ID]);
+        secretValues.set(RELAY_ENVIRONMENT_CREDENTIAL_SECRET, text("credential-2"));
+        secretValues.set(CLOUD_LINKED_USER_ID, text("user-2"));
+        yield* relay.publishThread(SECOND_THREAD_ID);
+        assert.deepStrictEqual(note().rows, [SECOND_THREAD_ID]);
+        assert.notEqual(note().link, before.link);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect.each(["half a file", "an empty file", "another format", "a failed read"] as const)(
+      "starts and publishes with %s for a note",
+      (state) =>
+        Effect.gen(function* () {
+          const secretValues = yield* servedBefore(asking());
+          const whole = secretValues.get(NOTE)!;
+          if (state === "half a file") secretValues.set(NOTE, whole.slice(0, whole.length / 2));
+          if (state === "an empty file") secretValues.set(NOTE, new Uint8Array());
+          if (state === "another format") secretValues.set(NOTE, text(`{"version":2,"rows":[]}`));
+          const { phases, publications } = yield* serve(
+            secretValues,
+            [shell(ended), asking(SECOND_THREAD_ID)],
+            { failSecretRead: (name) => state === "a failed read" && name === NOTE },
+          );
+          assert.deepStrictEqual(phases(), ["waiting_for_approval"]);
+          assert.isTrue(publications[0]?.url.includes(`/threads/${SECOND_THREAD_ID}/`));
+          const rewritten = new TextDecoder().decode(secretValues.get(NOTE));
+          assert.include(rewritten, SECOND_THREAD_ID);
+        }).pipe(Effect.scoped),
+    );
+
+    it.effect.each(["30 hours", "30 days"] as const)(
+      "after %s clears every noted row with one silent message, and none at the next start",
+      (age) =>
+        Effect.gen(function* () {
+          const ids = [THREAD_ID, SECOND_THREAD_ID, ThreadId.make("relay-third-thread")];
+          const secretValues = yield* servedBefore(...ids.map((id) => asking(id)));
+          yield* TestClock.adjust(age);
+          const later = ids.map((id) => shell({ ...ended, id }));
+          const { phases, publications } = yield* serve(secretValues, later).pipe(Effect.scoped);
+          assert.deepStrictEqual(phases(), [undefined, undefined, undefined]);
+          for (const id of ids)
+            assert.isTrue(publications.some(({ url }) => url.includes(`/threads/${id}/`)));
+          assert.isFalse(secretValues.has(NOTE));
+          const second = yield* serve(secretValues, later);
+          assert.deepStrictEqual(second.phases(), []);
+        }).pipe(Effect.scoped),
+    );
+
+    it.effect("writes thread ids only, and only when the set of waiting threads changes", () =>
+      Effect.gen(function* () {
+        const secretValues = linkedSecretValues();
+        const ids = Array.from({ length: 40 }, (_, index) => ThreadId.make(`waiting-${index}`));
+        let title = "Secret title";
+        const { relay, secretWrites, publications } = yield* serve(secretValues, [], {
+          readShell: (id) => Effect.sync(() => ({ ...asking(id), title })),
+        });
+        yield* Effect.forEach(ids, relay.publishThread, { concurrency: "unbounded" });
+        title = "Another title";
+        yield* Effect.forEach(ids, relay.publishThread, { concurrency: "unbounded" });
+        assert.lengthOf(publications, 80);
+        assert.lengthOf(secretWrites, 40);
+        const note = JSON.parse(new TextDecoder().decode(secretValues.get(NOTE)));
+        assert.sameMembers(Object.keys(note), ["link", "rows"]);
+        assert.match(note.link, /^[0-9a-f]{16}$/);
+        assert.sameMembers(note.rows, ids);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect.each(["no account", "another account", "the same account, linked again"] as const)(
+      "after a restart with %s sends nothing to the wrong place",
+      (link) =>
+        Effect.gen(function* () {
+          const secretValues = yield* servedBefore(asking());
+          if (link === "no account") {
+            secretValues.delete(RELAY_URL_SECRET);
+            secretValues.delete(RELAY_ENVIRONMENT_CREDENTIAL_SECRET);
+          } else {
+            secretValues.set(RELAY_ENVIRONMENT_CREDENTIAL_SECRET, text("credential-2"));
+          }
+          if (link === "another account") secretValues.set(CLOUD_LINKED_USER_ID, text("user-2"));
+          const { phases } = yield* serve(secretValues, [shell(ended)]);
+          assert.deepStrictEqual(
+            phases(),
+            link === "the same account, linked again" ? cleared : [],
+          );
+        }).pipe(Effect.scoped),
+    );
+
+    // The relay keeps the rows of an unlinked account and shows them once it links again.
+    it.effect.each([
+      ["the same account", "user-1", cleared],
+      ["another account", "user-2", []],
+    ] as const)("keeps the note unchanged while unlinked, until %s links", ([, userId, expected]) =>
+      Effect.gen(function* () {
+        const secretValues = yield* servedBefore(asking());
+        const linked = new Map(secretValues);
+        const link = [RELAY_URL_SECRET, RELAY_ENVIRONMENT_CREDENTIAL_SECRET, CLOUD_LINKED_USER_ID];
+        for (const name of link) secretValues.delete(name);
+        yield* Effect.gen(function* () {
+          const threads = [shell(ended), asking(SECOND_THREAD_ID)];
+          const { relay, phases } = yield* serve(secretValues, threads);
+          yield* relay.publishThread(SECOND_THREAD_ID);
+          assert.deepStrictEqual(phases(), []);
+        }).pipe(Effect.scoped);
+        assert.deepStrictEqual(secretValues.get(NOTE), linked.get(NOTE));
+
+        for (const name of link) secretValues.set(name, linked.get(name)!);
+        secretValues.set(CLOUD_LINKED_USER_ID, text(userId));
+        const { relay, phases } = yield* serve(secretValues, [shell(ended)]);
+        yield* relay.publishThread(THREAD_ID);
+        assert.deepStrictEqual(phases(), [...expected]);
+        assert.isFalse(secretValues.has(NOTE));
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("keeps the note while the link is only half removed", () =>
+      Effect.gen(function* () {
+        const secretValues = yield* servedBefore(asking());
+        secretValues.delete(CLOUD_LINKED_USER_ID);
+        const { relay, phases } = yield* serve(secretValues, [shell(ended)]);
+        yield* relay.publishThread(THREAD_ID);
+        assert.deepStrictEqual(phases(), []);
+        assert.isTrue(secretValues.has(NOTE));
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("clears the row once publishing is switched on again", () =>
+      Effect.gen(function* () {
+        const secretValues = yield* servedBefore(asking());
+        secretValues.set(PUBLISH_AGENT_ACTIVITY_SECRET, text("false"));
+        const { relay, phases } = yield* serve(secretValues, [shell(ended)]);
+        assert.deepStrictEqual(phases(), []);
+        secretValues.set(PUBLISH_AGENT_ACTIVITY_SECRET, text("true"));
+        yield* relay.requestCatchUp();
+        yield* settle(relay);
+        assert.deepStrictEqual(phases(), cleared);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect.each(["deleted", "archived", "without its project"] as const)(
+      "clears the row of a thread that came back %s",
+      (state) =>
+        Effect.gen(function* () {
+          const secretValues = yield* servedBefore(asking());
+          const archived = shell({ ...ended, archivedAt: DateTime.makeUnsafe(NOW) });
+          const { phases } = yield* serve(
+            secretValues,
+            state === "deleted" ? [] : [state === "archived" ? archived : shell(ended)],
+            { projectRemoved: state === "without its project" },
+          );
+          assert.deepStrictEqual(phases(), cleared);
+          assert.isFalse(secretValues.has(NOTE));
+        }).pipe(Effect.scoped),
+    );
+  });
 
   it.effect("keeps a Squire's thread quiet while a subagent below it waits", () =>
     Effect.gen(function* () {

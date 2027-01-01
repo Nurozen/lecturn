@@ -5841,7 +5841,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   (node.run_id IS NULL AND node.kind = 'root_turn')
                   OR node.node_id IN (
                     SELECT node_id FROM orchestration_v2_projection_runtime_requests
-                    WHERE thread_id = ${threadId} AND status = 'pending' AND kind = 'user_input'
+                    WHERE thread_id = ${threadId} AND status = 'pending'
                   )
                   OR node.run_id IN (
                     SELECT run_id FROM orchestration_v2_projection_runs
@@ -5999,6 +5999,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                     )
                   )
                 )
+                -- The ended turn of an open approval's card shows whether it was asked later.
+                OR (provider_turn.thread_id = ${threadId}
+                  AND provider_turn.provider_turn_id IN (
+                    SELECT provider_turn_id FROM orchestration_v2_projection_turn_items
+                    WHERE thread_id = ${threadId} AND type = 'approval_request'
+                      AND status = 'waiting'
+                  ))
               ORDER BY provider_turn.provider_thread_id ASC, provider_turn.ordinal ASC
             `,
             runtimeRequests: sql<PayloadRow>`
@@ -6028,10 +6035,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   )
                   OR item.type IN ('command_execution', 'dynamic_tool', 'subagent')
                   OR (
-                    item.type = 'user_input_request'
+                    item.type IN ('approval_request', 'user_input_request')
                     AND json_extract(item.payload_json, '$.requestId') IN (
                       SELECT runtime_request_id FROM orchestration_v2_projection_runtime_requests
-                      WHERE thread_id = ${threadId} AND status = 'pending' AND kind = 'user_input'
+                      WHERE thread_id = ${threadId} AND status = 'pending'
                     )
                   )
                   OR (

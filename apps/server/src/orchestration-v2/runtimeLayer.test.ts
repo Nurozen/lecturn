@@ -11743,14 +11743,20 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       }),
   );
 
-  it.effect.each(["startup", "shutdown"] as const)(
-    "sends a delegated task's prompt again after a %s cut it before the provider accepted it",
-    (trigger) =>
+  it.effect.each([
+    ["startup", "no open question"],
+    ["shutdown", "no open question"],
+    ["startup", "an older turn's open question"],
+    ["shutdown", "an older turn's open question"],
+  ] as const)(
+    "sends a delegated task's prompt again after a %s cut it before the provider accepted it, beside %s",
+    ([trigger, beside]) =>
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
         const outbox = yield* EffectOutbox.EffectOutboxV2;
-        const parentThreadId = ThreadId.make(`delegate-resend-${trigger}`);
+        const asks = beside === "an older turn's open question";
+        const parentThreadId = ThreadId.make(`delegate-resend-${trigger}-${asks}`);
         yield* orchestrator.dispatch({
           type: "thread.create",
           createdBy: "user",
@@ -11830,6 +11836,94 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             },
           ],
         });
+        if (asks) {
+          const requestId = RuntimeRequestId.make(`${threadId}:old-request`);
+          const nodeId = NodeId.make(`${threadId}:old-question`);
+          const providerTurnId = ProviderTurnId.make(`${threadId}:old-turn`);
+          const askedAt = DateTime.subtract(startedAt, { minutes: 1 });
+          const event = { threadId, nodeId, occurredAt: startedAt };
+          const question = {
+            threadId,
+            runId: null,
+            providerThreadId: run.providerThreadId,
+            providerTurnId,
+            nativeItemRef: null,
+            status: "waiting" as const,
+            startedAt: askedAt,
+            completedAt: null,
+          };
+          yield* (yield* EventSink.EventSinkV2).write({
+            events: [
+              {
+                ...event,
+                id: EventId.make(`${threadId}:old-turn`),
+                type: "provider-turn.updated",
+                payload: {
+                  id: providerTurnId,
+                  providerThreadId: run.providerThreadId!,
+                  nodeId: rootNode.id,
+                  runAttemptId: null,
+                  nativeTurnRef: null,
+                  ordinal: 1,
+                  status: "completed",
+                  startedAt: DateTime.subtract(startedAt, { minutes: 3 }),
+                  completedAt: DateTime.subtract(startedAt, { minutes: 2 }),
+                },
+              },
+              {
+                ...event,
+                id: EventId.make(`${threadId}:old-question`),
+                type: "node.updated",
+                payload: {
+                  ...question,
+                  id: nodeId,
+                  parentNodeId: null,
+                  rootNodeId: nodeId,
+                  kind: "approval_request",
+                  countsForRun: false,
+                  runtimeRequestId: requestId,
+                  checkpointScopeId: null,
+                },
+              },
+              {
+                ...event,
+                id: EventId.make(`${threadId}:old-request`),
+                type: "runtime-request.updated",
+                payload: {
+                  id: requestId,
+                  nodeId,
+                  providerTurnId: null,
+                  nativeRequestRef: null,
+                  kind: "command",
+                  status: "pending",
+                  responseCapability: {
+                    type: "live",
+                    providerSessionId: ProviderSessionId.make(`${threadId}:old-session`),
+                  },
+                  createdAt: askedAt,
+                  resolvedAt: null,
+                },
+              },
+              {
+                ...event,
+                id: EventId.make(`${threadId}:old-card`),
+                type: "turn-item.updated",
+                payload: {
+                  ...question,
+                  id: TurnItemId.make(`${threadId}:old-card`),
+                  nodeId,
+                  parentItemId: null,
+                  ordinal: 1,
+                  title: null,
+                  updatedAt: askedAt,
+                  type: "approval_request",
+                  requestId,
+                  requestKind: "command",
+                },
+              },
+            ],
+          });
+        }
         const expectResent = Effect.gen(function* () {
           const child = yield* orchestrator.getThreadProjection(threadId);
           assert.deepEqual(

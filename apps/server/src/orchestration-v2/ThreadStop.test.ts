@@ -3,6 +3,8 @@ import {
   CommandId,
   ContextTransferId,
   EventId,
+  GuestMessageId,
+  GuestShareId,
   MessageId,
   NodeId,
   type OrchestrationV2DomainEvent,
@@ -43,6 +45,7 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import { subagentAwaitsUser } from "@lecturn/shared/agentAwareness";
 import { checkpointWorkspace } from "@lecturn/provider-testing/replayWorkspace";
 import type * as ProviderAdapter from "@lecturn/provider-core/server/ProviderAdapter";
 
@@ -164,6 +167,186 @@ const threadState = (threadId: ThreadId) =>
         .map((link) => link.number),
     };
   });
+
+it.effect.each(["web", "phone", "queue", "scheduled task", "other thread", "guest"] as const)(
+  "a message from the %s leaves an approval that outlived its run open",
+  (sender) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = ThreadId.make(`thread:open-approval:${sender}`);
+      const requestId = RuntimeRequestId.make(`request:open-approval:${sender}`);
+      yield* createWatchingThread(threadId, 1);
+      yield* send(threadId, "first", "start_immediately");
+      const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      const now = yield* DateTime.now;
+      const apply = (event: Omit<OrchestrationV2DomainEvent, "id">) =>
+        projections.apply({
+          ...event,
+          id: EventId.make(`event:open-approval:${sender}:${event.type}`),
+        } as OrchestrationV2DomainEvent);
+      yield* apply({
+        type: "run.updated",
+        threadId,
+        occurredAt: now,
+        payload: { ...run, status: "completed", completedAt: now },
+      });
+      yield* apply({
+        type: "runtime-request.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: requestId,
+          nodeId: run.rootNodeId!,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "command",
+          status: "pending",
+          responseCapability: {
+            type: "live",
+            providerSessionId: ProviderSessionId.make("session:open-approval"),
+          },
+          createdAt: now,
+          resolvedAt: null,
+        },
+      });
+      const guestMessageId = GuestMessageId.make("guest-message:open-approval");
+      if (sender === "guest") {
+        const share = { threadId, shareId: GuestShareId.make("share:open-approval") };
+        yield* orchestrator.dispatch({
+          ...share,
+          type: "thread.guest-share.open",
+          commandId: CommandId.make("open-approval:share"),
+          host: "env.lecturn.test",
+          expiresAt: DateTime.formatIso(DateTime.add(now, { hours: 24 })),
+        });
+        yield* orchestrator.dispatch({
+          ...share,
+          type: "thread.guest-share.redeem",
+          commandId: CommandId.make("open-approval:redeem"),
+          guestName: "Sam",
+        });
+        yield* orchestrator.dispatch({
+          ...share,
+          type: "thread.guest-message.submit",
+          commandId: CommandId.make("open-approval:submit"),
+          guestMessageId,
+          text: "Why?",
+        });
+      }
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`open-approval:${sender}`),
+        threadId,
+        messageId: MessageId.make(`message:open-approval:${sender}`),
+        text: "Next.",
+        attachments: [],
+        dispatchMode: {
+          type:
+            sender === "queue" || sender === "scheduled task"
+              ? "queue_after_active"
+              : "start_immediately",
+        },
+        createdBy: sender === "other thread" ? "agent" : "user",
+        creationSource: sender === "phone" ? "mobile" : sender === "other thread" ? "mcp" : "web",
+        ...(sender === "scheduled task"
+          ? { scheduledTaskId: ScheduledTaskId.make("task:open-approval") }
+          : {}),
+        ...(sender === "other thread"
+          ? { senderThreadId: ThreadId.make("thread:open-approval:sender") }
+          : {}),
+        ...(sender === "guest" ? { guestMessageId } : {}),
+      });
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(after.runtimeRequests[0]?.status, "pending");
+      // The message does not wait in Lecturn: its run starts, and Claude holds it.
+      assert.equal(after.runs.length, 2);
+      assert.notInclude(["queued", "completed"], after.runs[1]!.status);
+      assert.equal(
+        (yield* orchestrator.getThreadShell(threadId))?.pendingRuntimeRequest?.id,
+        requestId,
+      );
+      const sql = yield* SqlClient.SqlClient;
+      assert.isEmpty(
+        yield* sql`SELECT command_id FROM orchestration_v2_effect_outbox
+          WHERE effect_type = 'runtime-request.respond'`,
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each(["accept", "decline"] as const)(
+  "a delegated child stops asking for its parent when the user answers %s after its run",
+  (decision) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const parentThreadId = ThreadId.make(`thread:answered-parent:${decision}`);
+      const requestId = RuntimeRequestId.make(`request:answered-child:${decision}`);
+      const providerSessionId = ProviderSessionId.make(`session:answered-child:${decision}`);
+      yield* createWatchingThread(parentThreadId, 1);
+      yield* send(parentThreadId, "parent", "start_immediately");
+      const threadId = yield* delegate(parentThreadId, "ask later");
+      const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      const now = yield* DateTime.now;
+      const apply = (event: Omit<OrchestrationV2DomainEvent, "id">) =>
+        projections.apply({
+          ...event,
+          id: EventId.make(`event:answered-child:${decision}:${event.type}`),
+        } as OrchestrationV2DomainEvent);
+      const asksUser = projections
+        .getAgentAwarenessSnapshot(threadId)
+        .pipe(Effect.map(({ threads }) => subagentAwaitsUser(threads[0]!)));
+      yield* apply({
+        type: "run.updated",
+        threadId,
+        occurredAt: now,
+        payload: { ...run, status: "completed", completedAt: now },
+      });
+      yield* apply({
+        type: "provider-session.attached",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: providerSessionId,
+          driver: ProviderDriverKind.make("codex"),
+          providerInstanceId: instanceId,
+          status: "ready",
+          cwd: "/workspace",
+          model: modelSelection.model,
+          capabilities: CodexProviderCapabilitiesV2,
+          createdAt: now,
+          updatedAt: now,
+          lastError: null,
+        },
+      });
+      yield* apply({
+        type: "runtime-request.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: requestId,
+          nodeId: run.rootNodeId!,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "command",
+          status: "pending",
+          responseCapability: { type: "live", providerSessionId },
+          createdAt: now,
+          resolvedAt: null,
+        },
+      });
+      assert.isTrue(yield* asksUser);
+      yield* orchestrator.dispatch({
+        type: "runtime-request.respond",
+        commandId: CommandId.make(`answered-child:${decision}`),
+        threadId,
+        requestId,
+        decision,
+      });
+      assert.isFalse(yield* asksUser);
+      assert.isNull((yield* orchestrator.getThreadShell(threadId))?.pendingRuntimeRequest);
+    }).pipe(Effect.provide(layerTest)),
+);
 
 it.effect.each([
   ["idle", "thread.stop"],

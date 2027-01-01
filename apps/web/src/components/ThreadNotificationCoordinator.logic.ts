@@ -3,10 +3,12 @@ import {
   type ThreadSnoozeShell,
 } from "@lecturn/client-runtime/state/thread-settled";
 
+import type { BackgroundThreadSnapshot } from "./backgroundThreadAnnouncement";
+
 export type ThreadNotificationKind = "input" | "completion";
 
 export interface ThreadNotificationObservation {
-  /** Status and request key, or status and run without a request, while the thread needs attention. */
+  /** See `threadAttention`; null while the thread does not need the user. */
   readonly attention: string | null;
   /** The pending request's id, when it has one; null whenever attention is. */
   readonly requestId: string | null;
@@ -16,6 +18,20 @@ export interface ThreadNotificationObservation {
   readonly completedAt: number | null;
   /** The latest run answers a background-work progress wake, like a Monitor line. */
   readonly backgroundWake: boolean;
+}
+
+/** The attention key of a thread that needs the user; a new key announces again. */
+export function threadAttention(
+  status: string,
+  { request, requestId }: Pick<BackgroundThreadSnapshot, "request" | "requestId">,
+  latestRunId: string | null,
+): string {
+  // Queued messages become the latest run while a request stays pending, so a request
+  // with an id is keyed by that id alone and announces once.
+  if (requestId !== null) return `${status}:${requestId}`;
+  // A subagent's request has no id here and can outlive many of its parent's runs.
+  if (request !== null) return `${status}:subagent`;
+  return `${latestRunId ?? ""}:${status}`;
 }
 
 /** Matches the push relay's completion confirmation: a final wake can start right after a progress wake. */

@@ -4,7 +4,7 @@ import type { ClientSettings } from "@lecturn/contracts/settings";
 import type { AnyRouter } from "@tanstack/react-router";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { fakeTimers, stubGlobal } from "../../test/render";
@@ -134,6 +134,13 @@ function mockThreads() {
 
 // Read lazily by the mocks: their factories run before this module's own bindings exist.
 const shellAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
+// What a subagent asks reaches its parent through this one.
+const shellResultAtom = Atom.family((id: string) =>
+  Atom.make((get) => {
+    const shell = get(shellAtom(id));
+    return shell === null ? AsyncResult.initial() : AsyncResult.success(shell);
+  }),
+);
 const environmentIdsAtom = Atom.make<ReadonlyArray<string>>(["env-1"]);
 // Made in the mock factories: a module export is read as soon as its module evaluates.
 const forkAtoms = vi.hoisted(() => ({
@@ -149,6 +156,7 @@ vi.mock(import("../state/shell"), async (original) => {
     environmentShell: {
       ...actual.environmentShell,
       stateValueAtom: ((id: string) => shellAtom(id)) as never,
+      stateAtom: ((id: string) => shellResultAtom(id)) as never,
     },
   };
 });
@@ -348,6 +356,24 @@ describe("squire notifications", () => {
     expect(state.close).not.toHaveBeenCalled();
     registry.set(environmentIdsAtom, ["env-2"]);
     expect(state.close).toHaveBeenCalledExactlyOnceWith("toast-1");
+  });
+});
+
+describe("subagent request notifications", () => {
+  it("alerts once for a subagent's approval while its parent starts new runs", async () => {
+    await using app = setup();
+    state.delegatedChild = "running";
+    await app.render();
+    expect(state.add).not.toHaveBeenCalled();
+    state.delegatedChild = "approval";
+    await app.render();
+    for (const latestRunId of ["run-2", "run-3"]) {
+      stableParent = { ...mockThreadShell(), latestRunId };
+      await app.render();
+    }
+    expect(state.add.mock.calls.map(([toast]) => [toast.title, toast.description])).toEqual([
+      ["Approval needed", "Fix the login form"],
+    ]);
   });
 });
 
