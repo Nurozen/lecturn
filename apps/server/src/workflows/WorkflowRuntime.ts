@@ -30,6 +30,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
+import { makeClientFiles } from "../assets/MediaFile.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { engineTag, text, type WorkflowDefinition } from "./workflow.ts";
@@ -301,6 +302,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const clientFiles = yield* makeClientFiles;
   const target = path.resolve(where);
   const single = DEFINITION_FILE.test(path.basename(target));
   const directory = single ? path.dirname(target) : target;
@@ -355,6 +357,19 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   const definitionNames = (all: ReadonlyArray<string>) =>
     all.filter((entry) => DEFINITION_FILE.test(entry));
   const names = Effect.map(entries, definitionNames);
+  /** The text of a definition file, or null when it cannot be read or is the server's own. */
+  const readSource = (name: string) =>
+    fileSystem.realPath(path.join(directory, name)).pipe(
+      Effect.flatMap((file) => clientFiles.open(file)),
+      Effect.flatMap((file) =>
+        file
+          ? Effect.tryPromise({ try: () => file.handle.readFile(), catch: () => null })
+          : Effect.succeed(null),
+      ),
+      Effect.map((bytes) => bytes && new TextDecoder().decode(bytes)),
+      Effect.scoped,
+      Effect.orElseSucceed(() => null),
+    );
 
   /** A fresh engine for these definitions in its own scope, or the failure that stopped it. */
   const build = Effect.fn("WorkflowRuntime.build")(function* (
@@ -463,9 +478,9 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     }
     for (const name of present) {
       const file = path.join(directory, name);
-      const source = yield* fileSystem.readFileString(file).pipe(Effect.option);
-      if (Option.isNone(source) || seen.get(name) === source.value) continue;
-      seen.set(name, source.value);
+      const source = yield* readSource(name);
+      if (source === null || seen.get(name) === source) continue;
+      seen.set(name, source);
       changed = true;
       const loaded = yield* load(file, name);
       if (loaded.definitions === undefined) {
@@ -702,9 +717,17 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     const no = refused(name);
     if (no !== undefined) return refusal([no]);
     const file = path.join(directory, name);
+    const isThere = Effect.isSuccess(
+      Effect.catch(fileSystem.stat(file), () => fileSystem.readLink(file)),
+    );
+    if ((yield* readSource(name)) === null && (yield* isThere)) {
+      return refusal([{ message: `${name} could not be read, so it was not changed.` }]);
+    }
     // Beside the real file, so what it imports resolves the same way. The dot keeps it out.
     const draft = path.join(directory, `.${name}.check-${loads + 1}${path.extname(name)}`);
-    const checked = yield* fileSystem.writeFileString(draft, source).pipe(
+    // Made new, so that it is never written through a link.
+    const checked = yield* fileSystem.remove(draft, { force: true }).pipe(
+      Effect.andThen(fileSystem.writeFileString(draft, source, { flag: "wx" })),
       Effect.andThen(load(draft, name)),
       Effect.ensuring(Effect.ignore(fileSystem.remove(draft))),
       Effect.catchTags({
@@ -745,15 +768,17 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
           const files = yield* Effect.forEach(
             yield* Effect.orElseSucceed(names, () => []),
             (name) =>
-              fileSystem.readFileString(path.join(directory, name)).pipe(
-                Effect.orElseSucceed(() => ""),
+              readSource(name).pipe(
                 Effect.map((source) => {
                   const problem = broken.get(name);
                   return {
                     name,
-                    source,
+                    source: source ?? "",
                     workflows: (good.get(name) ?? []).map(engineTag),
                     problems: [
+                      ...(source === null
+                        ? [{ message: "It could not be read.", file: name }]
+                        : []),
                       ...(problem === undefined ? [] : [problem]),
                       ...(held.get(name) ?? []),
                     ],
