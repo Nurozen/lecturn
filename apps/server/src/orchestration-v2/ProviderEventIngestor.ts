@@ -789,6 +789,7 @@ export const layer: Layer.Layer<
             case "runtime_request.updated": {
               const { runtimeRequest } = input.event;
               const threadId = input.event.threadId ?? input.threadId;
+              if (runtimeRequest.status !== "pending") keptUnstored.delete(runtimeRequest.id);
               const { providerTurns } =
                 takesFeedback(runtimeRequest) && runtimeRequest.providerTurnId !== null
                   ? yield* projections.getThreadRecords(threadId, ["providerTurns"], {
