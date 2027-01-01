@@ -215,14 +215,20 @@ export const make = Effect.gen(function* () {
   ) {
     const indexKey = WorkspaceSearchIndex.workspaceSearchIndexKey(root, variant);
     markSearched(indexKey, yield* Clock.currentTimeMillis);
+    // The map would keep a failed index, and its finder, until it is idle for long enough.
+    const dropFailed = (error: unknown) =>
+      isCreateFailed(error) ? workspaceSearchIndexes.invalidate(indexKey) : Effect.void;
     return yield* Effect.gen(function* () {
       const index = yield* WorkspaceSearchIndex.WorkspaceSearchIndex;
       return yield* Effect.tap(use(index), index.checkFolder);
     }).pipe(
       Effect.provide(workspaceSearchIndexes.get(indexKey)),
-      // The map would keep a failed index, and its finder, until it is idle for long enough.
-      Effect.tapError((error) =>
-        isCreateFailed(error) ? workspaceSearchIndexes.invalidate(indexKey) : Effect.void,
+      Effect.tapError(dropFailed),
+      // The index goes on being made when its request is given up, and can still fail.
+      Effect.onInterrupt(() =>
+        workspaceSearchIndexes
+          .contextEffectOption(indexKey)
+          .pipe(Effect.scoped, Effect.tapError(dropFailed), Effect.ignore, Effect.forkDetach),
       ),
     );
   });

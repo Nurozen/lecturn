@@ -6,6 +6,7 @@ import { FileFinder } from "@ff-labs/fff-node";
 import { it, afterEach, describe, expect } from "@effect/vitest";
 import { symlinksSupported } from "@lecturn/shared/testing/symlinks";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
@@ -1758,6 +1759,55 @@ describe("the server's own files", () => {
           expect(log).toEqual({ created: 2, open: 1 });
         }),
       ),
+  );
+
+  it.live.each([
+    { name: "after an index is refused that nobody waits for", refused: true, created: 2 },
+    { name: "from the one index that given-up requests asked for", refused: false, created: 1 },
+  ])("let the next search answer $name", ({ refused: isRefused, created }) =>
+    withHome("home", (base) => {
+      const scanning = Promise.withResolvers<void>();
+      const scanned = Promise.withResolvers<void>();
+      const replaced = Promise.withResolvers<void>();
+      const logger = Logger.make(({ message }) => {
+        if (String(message).includes("was replaced")) replaced.resolve();
+      });
+      return Effect.gen(function* () {
+        const { cwd, turnAway, turnBack } = yield* makeReplacedFolder(base);
+        const log = watchFinders({
+          change: (finder) => {
+            finder.waitForScanBlocking(5_000);
+            const wait = finder.waitForIndexReady.bind(finder);
+            finder.waitForIndexReady = async (timeout) => {
+              scanning.resolve();
+              await scanned.promise;
+              return wait(timeout);
+            };
+          },
+        });
+        const notes = ["example-note.png", "example-note.txt"];
+        const requests = yield* Effect.forEach([1, 2, 3], () => Effect.forkChild(ownNames(cwd)));
+        yield* Effect.promise(() => scanning.promise);
+        yield* Fiber.interruptAll(requests);
+        if (isRefused) turnAway();
+        scanned.resolve();
+        if (isRefused) yield* Effect.promise(() => replaced.promise);
+        turnBack();
+        expect((yield* ownNames(cwd)).toSorted()).toEqual(notes);
+        expect(log).toEqual({ created, open: 1 });
+
+        const searching = Promise.withResolvers<void>();
+        vi.spyOn(FileFinder.prototype, "fileSearchAsync").mockImplementationOnce(() => {
+          searching.resolve();
+          return new Promise(() => {});
+        });
+        const request = yield* Effect.forkChild(ownNames(cwd));
+        yield* Effect.promise(() => searching.promise);
+        yield* Fiber.interrupt(request);
+        expect((yield* ownNames(cwd)).toSorted()).toEqual(notes);
+        expect(log).toEqual({ created, open: 1 });
+      }).pipe(Effect.provide(Logger.layer([logger])));
+    }),
   );
 
   it.live.skipIf(!symlinksSupported)(
