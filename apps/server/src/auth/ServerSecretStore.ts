@@ -8,8 +8,13 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as PlatformError from "effect/PlatformError";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+
+import { isWindowsRenameLock } from "@lecturn/shared/atomicWrite";
+import * as HostProcess from "@lecturn/shared/HostProcess";
+import * as KeyedLock from "@lecturn/shared/KeyedLock";
 
 import * as ServerConfig from "../config.ts";
 
@@ -170,6 +175,7 @@ export const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const serverConfig = yield* ServerConfig.ServerConfig;
+  const isWindows = (yield* HostProcess.Platform) === "win32";
 
   yield* fileSystem.makeDirectory(serverConfig.secretsDir, { recursive: true });
   yield* fileSystem.chmod(serverConfig.secretsDir, 0o700).pipe(
@@ -211,9 +217,28 @@ export const make = Effect.gen(function* () {
       Effect.withSpan("ServerSecretStore.get"),
     );
 
+  const changes = yield* KeyedLock.make<string>();
+  /** A store that tries again must not undo a later store or removal of the same secret. */
+  const inOrder = <A, E, R>(name: string, change: Effect.Effect<A, E, R>) =>
+    isWindows ? changes.withLock(name, change) : change;
+  /** Windows replaces no file that is open, and a look at it can open it. Tries for half a second. */
+  const replace = (tempPath: string, secretPath: string) => {
+    const rename = fileSystem.rename(tempPath, secretPath);
+    if (!isWindows) return rename;
+    return rename.pipe(
+      Effect.uninterruptible,
+      Effect.retry({
+        times: 6,
+        while: isWindowsRenameLock,
+        schedule: Schedule.exponential("8 millis"),
+      }),
+      Effect.onInterrupt(() => fileSystem.remove(tempPath).pipe(Effect.ignore)),
+    );
+  };
+
   const set: ServerSecretStore["Service"]["set"] = (name, value) =>
     resolveSecretPath(name).pipe(
-      Effect.flatMap((secretPath) => setAt(name, secretPath, value)),
+      Effect.flatMap((secretPath) => inOrder(name, setAt(name, secretPath, value))),
       Effect.withSpan("ServerSecretStore.set"),
     );
 
@@ -231,7 +256,7 @@ export const make = Effect.gen(function* () {
         return Effect.gen(function* () {
           yield* fileSystem.writeFile(tempPath, value);
           yield* fileSystem.chmod(tempPath, 0o600);
-          yield* fileSystem.rename(tempPath, secretPath);
+          yield* replace(tempPath, secretPath);
           yield* fileSystem.chmod(secretPath, 0o600);
         }).pipe(
           Effect.catch((cause) =>
@@ -377,7 +402,7 @@ export const make = Effect.gen(function* () {
   const remove: ServerSecretStore["Service"]["remove"] = (name) =>
     resolveSecretPath(name).pipe(
       Effect.flatMap((secretPath) =>
-        fileSystem.remove(secretPath).pipe(
+        inOrder(name, fileSystem.remove(secretPath)).pipe(
           Effect.catch((cause) =>
             cause.reason._tag === "NotFound"
               ? Effect.void

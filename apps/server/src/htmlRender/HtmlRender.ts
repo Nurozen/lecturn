@@ -31,10 +31,9 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import { openMediaFile } from "../assets/MediaFile.ts";
+import { makeClientFiles, streamMediaFile } from "../assets/MediaFile.ts";
 import { resolveAttachmentRelativePath } from "../attachmentPaths.ts";
 import { createAttachmentId } from "../attachmentStore.ts";
-import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
 import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerConfig from "../config.ts";
 import * as HeadlessChrome from "./headlessChrome.ts";
@@ -288,7 +287,7 @@ const afterDoctype = (text: string, from: number) => {
 
 const inlineLocalImages = Effect.fn("HtmlRender.inlineLocalImages")(function* (
   html: string,
-  isServerInternalPath: (path: string) => Effect.Effect<boolean>,
+  clientFiles: Effect.Success<typeof makeClientFiles>,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const references = findLocalImages(html);
@@ -296,10 +295,15 @@ const inlineLocalImages = Effect.fn("HtmlRender.inlineLocalImages")(function* (
     [...new Set(references.map((reference) => reference.path))],
     (path) =>
       Effect.gen(function* () {
-        if (yield* isServerInternalPath(filePathFor(path))) return { path, size: undefined };
-        const info = yield* fileSystem.stat(filePathFor(path));
-        return { path, size: info.type === "File" ? Number(info.size) : undefined };
-      }).pipe(Effect.orElseSucceed(() => ({ path, size: undefined }))),
+        const realPath = yield* fileSystem.realPath(filePathFor(path));
+        const file = yield* clientFiles.look(realPath);
+        if (!file) return { path, size: undefined };
+        const { dev, ino, size } = file.info;
+        return { path, size: Number(size), realPath, device: `${dev}`, inode: `${ino}` };
+      }).pipe(
+        Effect.scoped,
+        Effect.orElseSucceed(() => ({ path, size: undefined })),
+      ),
     { concurrency: 8 },
   );
   const oversized = files.find((file) => file.size !== undefined && file.size > MAX_IMAGE_BYTES);
@@ -328,9 +332,13 @@ const inlineLocalImages = Effect.fn("HtmlRender.inlineLocalImages")(function* (
     files.filter((file) => file.size !== undefined),
     (file) =>
       Effect.gen(function* () {
-        const read = yield* fileSystem
-          .stream(filePathFor(file.path), { bytesToRead: MAX_IMAGE_BYTES + 1 })
-          .pipe(Stream.mkUint8Array, Effect.option);
+        // The file that was measured, closed in between so that a page of many holds few open.
+        const open = yield* clientFiles
+          .open(file.realPath, file)
+          .pipe(Effect.orElseSucceed(() => null));
+        const body = open && streamMediaFile(open, 0n, BigInt(MAX_IMAGE_BYTES + 1));
+        if (!body) return [];
+        const read = yield* body.pipe(Stream.mkUint8Array, Effect.option);
         if (Option.isNone(read) || !isImageBytes(read.value)) return [];
         const bytes = read.value;
         if (bytes.byteLength > MAX_IMAGE_BYTES) {
@@ -344,7 +352,7 @@ const inlineLocalImages = Effect.fn("HtmlRender.inlineLocalImages")(function* (
           return yield* new HtmlRenderPageTooLargeError({ sizeBytes: readBytes });
         }
         return [{ path: file.path, bytes }];
-      }),
+      }).pipe(Effect.scoped),
     { concurrency: 4 },
   ).pipe(Effect.map((entries) => entries.flat()));
   const dataUris = new Map(
@@ -422,7 +430,7 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const config = yield* ServerConfig.ServerConfig;
-  const isServerInternalPath = yield* makeIsServerInternalPath;
+  const clientFiles = yield* makeClientFiles;
   const previewBrowser = yield* PreviewBrowser.PreviewBrowser;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const services = yield* Effect.context<
@@ -499,15 +507,13 @@ const make = Effect.gen(function* () {
     const realPath = yield* fileSystem
       .realPath(filePath)
       .pipe(Effect.mapError((cause) => new HtmlRenderFileError({ path: filePath, cause })));
-    if (!HTML_FILE_EXTENSION.test(realPath) || (yield* isServerInternalPath(realPath))) {
-      return yield* unreadable;
-    }
+    if (!HTML_FILE_EXTENSION.test(realPath)) return yield* unreadable;
     // Open without following links and recheck the path, so a link or FIFO swapped in is refused.
     const html = yield* Effect.scoped(
       Effect.gen(function* () {
-        const file = yield* openMediaFile(realPath).pipe(
-          Effect.mapError((cause) => new HtmlRenderFileError({ path: filePath, cause })),
-        );
+        const file = yield* clientFiles
+          .open(realPath)
+          .pipe(Effect.mapError((cause) => new HtmlRenderFileError({ path: filePath, cause })));
         // Unlike client reads, the caller may be sandboxed: a second hard link could give any
         // file an .html name.
         if (file === null || file.info.nlink !== 1n) return yield* unreadable;
@@ -546,7 +552,7 @@ const make = Effect.gen(function* () {
 
   // The bootstrap goes in first so its head scan never runs over inlined image data.
   const inline = (html: string) =>
-    inlineLocalImages(injectHtmlRenderBootstrap(html), isServerInternalPath).pipe(
+    inlineLocalImages(injectHtmlRenderBootstrap(html), clientFiles).pipe(
       Effect.provideContext(services),
     );
 

@@ -5109,6 +5109,23 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("loads none of the server's own files", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const { secretsDir } = yield* ServerConfig.ServerConfig;
+        yield* writeTextFile(secretsDir, "example.bin", "server\n");
+        yield* fileSystem.remove(`${cwd}/README.md`);
+        yield* fileSystem.link(`${secretsDir}/example.bin`, `${cwd}/README.md`);
+        const error = yield* driver
+          .getReviewDiffFileContents(makeReviewDiffFileContentsInput(cwd))
+          .pipe(Effect.flip);
+        assert.include(error.message, "is not available");
+      }),
+    );
+
     it.effect("loads merge-base and disk contents for Changes expansion", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
