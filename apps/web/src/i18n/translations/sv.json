@@ -4057,6 +4057,7 @@
   "2e48bc42b04612ab": "Det gick inte att ångra arkiveringen",
   "bff2365bd65aa15a": "Den här anslutningen kan inte längre ta bort worktrees.",
   "8ee3a766d980745f": "Mappen innehåller Lecturns egna filer.",
+  "e0da823351c81962": "Mappen innehåller Lecturns egna filer. En del av mappen har redan tagits bort.",
   "ecd9e7575ee0b911": "Det gick inte att ta bort worktree:n",
   "7af14a50260479e4": "Worktree:n togs bort, men Git-statusen kunde inte uppdateras",
   "034e8410360c8eb2": "Kunde inte ta bort {path}. {message}",

@@ -775,9 +775,11 @@ export function useThreadActions() {
       const message =
         isGitCommandError(error) && error.reason === "holds_server_files"
           ? m(msg("It holds Lecturn's own files."))
-          : (staveAdmissionErrorMessage(error, m) ??
-            thrownErrorMessage(error, m) ??
-            m(msg("An error occurred.")));
+          : isGitCommandError(error) && error.reason === "holds_server_files_partly_removed"
+            ? m(msg("It holds Lecturn's own files. Part of it was already removed."))
+            : (staveAdmissionErrorMessage(error, m) ??
+              thrownErrorMessage(error, m) ??
+              m(msg("An error occurred.")));
       console.error("Worktree cleanup failed after thread deletion", {
         threadId: threadRef.threadId,
         projectCwd: threadProject.workspaceRoot,

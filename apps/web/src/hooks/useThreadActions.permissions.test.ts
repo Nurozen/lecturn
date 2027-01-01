@@ -707,7 +707,13 @@ describe("thread action permissions", () => {
     expect(actions).not.toContain("removeWorktree");
   });
 
-  it("deletes the thread and says why its worktree stays", async () => {
+  it.each([
+    { reason: "holds_server_files", sentence: "It holds Lecturn's own files." },
+    {
+      reason: "holds_server_files_partly_removed",
+      sentence: "It holds Lecturn's own files. Part of it was already removed.",
+    },
+  ] as const)("deletes the thread and says why its worktree stays: $reason", async (kept) => {
     state.scopes
       .get(secondary)!
       .add(AuthOrchestrationOperateScope)
@@ -717,7 +723,7 @@ describe("thread action permissions", () => {
       operation: "GitVcsDriver.removeWorktree",
       command: "git worktree remove",
       cwd: "/repo",
-      reason: "holds_server_files",
+      reason: kept.reason,
       detail: "the server's own words",
     });
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -729,9 +735,7 @@ describe("thread action permissions", () => {
         "removeWorktree",
       ]);
       expect(state.toasts).toEqual(["Failed to delete worktree"]);
-      expect(state.toastDescriptions).toEqual([
-        "Could not remove thread. It holds Lecturn's own files.",
-      ]);
+      expect(state.toastDescriptions).toEqual([`Could not remove thread. ${kept.sentence}`]);
       expect(state.localEffects).toContain("clear-terminal-ui");
     } finally {
       consoleError.mockRestore();
