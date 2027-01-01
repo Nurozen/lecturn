@@ -8,6 +8,7 @@ import { symlinksSupported } from "@lecturn/shared/testing/symlinks";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import type * as Scope from "effect/Scope";
@@ -824,6 +825,29 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
       }),
     );
 
+    it.effect("is searched under every name that the system accepts for its folder", () =>
+      Effect.gen(function* () {
+        const { base, link, log, names } = yield* setUp();
+        yield* writeTextFile(base, "Caf\u00e9/one-file.ts");
+        yield* writeTextFile(base, "Cafe\u0301/one-file.ts");
+        NodeFS.symlinkSync(link, `${base}/second-link`);
+        for (const cwd of [
+          `${base}/ONE`,
+          `${base}/second-link`,
+          `${base}/one/`,
+          `/System/Volumes/Data${base}/one`,
+          `${base}/Caf\u00e9`,
+          `${base}/Cafe\u0301`,
+          `${base}/CAFE\u0301`,
+        ]) {
+          if (!NodeFS.existsSync(cwd)) continue;
+          expect(yield* names(cwd)).toEqual(["one-file.ts"]);
+          expect(yield* names(cwd)).toEqual(["one-file.ts"]);
+        }
+        expect(log.destroyed).toEqual([]);
+      }),
+    );
+
     it.effect("is searched in its new folder once the link leads there", () =>
       Effect.gen(function* () {
         const { link, pointTo, names, listed, contents } = yield* setUp();
@@ -1592,6 +1616,254 @@ describe("the server's own files", () => {
     turnBack();
     return { cwd, turnAway: () => pointTo(secretsDir), turnBack };
   });
+
+  /** The folder `src`, which is a link to the server's own files between two calls. */
+  const makeReplacedFolder = Effect.fn(function* (base: string) {
+    const { secretsDir } = yield* ServerConfig.ServerConfig;
+    const cwd = `${base}/src`;
+    let isAway = false;
+    const turnAway = () => {
+      NodeFS.renameSync(cwd, `${base}/moved`);
+      NodeFS.symlinkSync(secretsDir, cwd);
+      isAway = true;
+    };
+    const turnBack = () => {
+      if (!isAway) return;
+      NodeFS.rmSync(cwd);
+      NodeFS.renameSync(`${base}/moved`, cwd);
+      isAway = false;
+    };
+    return { cwd, turnAway, turnBack };
+  });
+
+  /** Counts the finders. The first one is changed, and the later ones are as they come. */
+  const watchFinders = (on: {
+    readonly change?: (finder: FileFinder) => void;
+    readonly beforeCreate?: () => void;
+    readonly afterDestroy?: () => void;
+  }) => {
+    const log = { created: 0, open: 0 };
+    const create = FileFinder.create.bind(FileFinder);
+    vi.spyOn(FileFinder, "create").mockImplementation((options) => {
+      const isFirst = log.created === 0;
+      if (isFirst) on.beforeCreate?.();
+      const created = create(options);
+      if (!created.ok) return created;
+      log.created += 1;
+      log.open += 1;
+      const destroy = created.value.destroy.bind(created.value);
+      created.value.destroy = () => {
+        destroy();
+        log.open -= 1;
+        on.afterDestroy?.();
+      };
+      if (isFirst) on.change?.(created.value);
+      return created;
+    });
+    return log;
+  };
+  /** Calls `after` once the finder has listed its folders, which comes before the answer. */
+  const afterFolders = (finder: FileFinder, after: () => void) => {
+    const run = finder.directorySearchAsync.bind(finder);
+    finder.directorySearchAsync = async (...args) => {
+      const result = await run(...args);
+      after();
+      return result;
+    };
+  };
+  const ownNames = (cwd: string) =>
+    searchWorkspaceEntries({ cwd, query: "example", limit: 20, kind: "file" }).pipe(
+      Effect.map((found) => found.entries.map((entry) => entry.path)),
+      Effect.catchTags({
+        WorkspaceSearchIndexCreateFailed: (error) => Effect.succeed([error._tag as string]),
+      }),
+    );
+  const refused = ["WorkspaceSearchIndexCreateFailed"];
+
+  it.live.each([
+    { when: "from before the finder is made", late: false },
+    { when: "while the finder scans", late: true },
+  ])("are left out when the workspace folder is replaced $when", ({ late }) =>
+    withHome("home", (base) =>
+      Effect.gen(function* () {
+        const { cwd, turnAway, turnBack } = yield* makeReplacedFolder(base);
+        const log = watchFinders({
+          ...(late ? {} : { beforeCreate: turnAway }),
+          change: (finder) => {
+            finder.waitForScanBlocking(5_000);
+            const wait = finder.waitForIndexReady.bind(finder);
+            finder.waitForIndexReady = async (timeout) => {
+              if (late) {
+                turnAway();
+                await finder.scanFilesAsync();
+                finder.waitForScanBlocking(5_000);
+              }
+              return wait(timeout);
+            };
+            // The folder is back before the names are compared with its path.
+            afterFolders(finder, turnBack);
+          },
+          afterDestroy: turnBack,
+        });
+        expect(yield* ownNames(cwd)).toEqual(refused);
+        expect(log).toEqual({ created: 1, open: 0 });
+        expect((yield* ownNames(cwd)).toSorted()).toEqual(["example-note.png", "example-note.txt"]);
+        expect(log).toEqual({ created: 2, open: 1 });
+      }),
+    ),
+  );
+
+  it.live.skipIf(!symlinksSupported)(
+    "are left out when the workspace folder is replaced in a scan that outlasts the wait",
+    () =>
+      withHome("home", (base) =>
+        Effect.gen(function* () {
+          const { cwd, turnAway, turnBack } = yield* makeReplacedFolder(base);
+          let searches = 0;
+          let isScanning = true;
+          const log = watchFinders({
+            afterDestroy: turnBack,
+            change: (finder) => {
+              finder.waitForIndexReady = async () => {
+                finder.waitForScanBlocking(5_000);
+                return { ok: true, value: false };
+              };
+              finder.getScanProgressAsync = async () => ({
+                ok: true,
+                value: {
+                  scannedFilesCount: 0,
+                  isScanning,
+                  isWatcherReady: true,
+                  isWarmupComplete: true,
+                },
+              });
+              const search = finder.fileSearchAsync.bind(finder);
+              finder.fileSearchAsync = async (...args) => {
+                searches += 1;
+                if (searches === 2) {
+                  turnAway();
+                  await finder.scanFilesAsync();
+                  finder.waitForScanBlocking(5_000);
+                  isScanning = false;
+                }
+                return search(...args);
+              };
+            },
+          });
+          const notes = ["example-note.png", "example-note.txt"];
+          expect((yield* ownNames(cwd)).toSorted()).toEqual(notes);
+          expect(yield* ownNames(cwd)).toEqual(refused);
+          expect(log).toEqual({ created: 1, open: 0 });
+          expect((yield* ownNames(cwd)).toSorted()).toEqual(notes);
+          expect(log).toEqual({ created: 2, open: 1 });
+        }),
+      ),
+  );
+
+  it.live.skipIf(!symlinksSupported)(
+    "are left out when the workspace link is missing as it is looked up",
+    () =>
+      withHome("home", (base) =>
+        Effect.gen(function* () {
+          const { cwd, turnAway, turnBack } = yield* makeTurningLink(base);
+          const realpath = NodeFSP.realpath;
+          let isMissing = true;
+          vi.spyOn(NodeFSP, "realpath").mockImplementation((async (file: string) => {
+            if (file !== cwd || !isMissing) return realpath(file);
+            isMissing = false;
+            NodeFS.rmSync(cwd);
+            return realpath(file).finally(turnAway);
+          }) as typeof NodeFSP.realpath);
+          const log = watchFinders({
+            change: (finder) => {
+              finder.waitForScanBlocking(5_000);
+              afterFolders(finder, turnBack);
+            },
+            afterDestroy: turnBack,
+          });
+          expect(yield* ownNames(cwd)).toEqual(refused);
+          expect(log).toEqual({ created: 1, open: 0 });
+          expect((yield* ownNames(cwd)).toSorted()).toEqual([
+            "example-note.png",
+            "example-note.txt",
+          ]);
+          expect(log).toEqual({ created: 2, open: 1 });
+        }),
+      ),
+  );
+
+  it.live.skipIf(!symlinksSupported)(
+    "are left out when the workspace folder is replaced before Git searches, and back after",
+    () =>
+      withHome("home", (base) =>
+        Effect.gen(function* () {
+          const { cwd, turnAway, turnBack } = yield* makeReplacedFolder(base);
+          yield* git(base, ["init", "-q"]);
+          watchFinders({
+            change: (finder) => {
+              let isFirst = true;
+              finder.getScanProgressAsync = async () => {
+                if (isFirst) turnAway();
+                isFirst = false;
+                return { ok: false, error: "not ready" };
+              };
+            },
+          });
+          const entries = yield* WorkspaceEntries.WorkspaceEntries;
+          const vcsProcess = yield* VcsProcess.VcsProcess;
+          const run = vcsProcess.run.bind(vcsProcess);
+          const answers: Array<string> = [];
+          vi.spyOn(vcsProcess, "run").mockImplementation((input) => {
+            if (!input.args.includes("grep")) return run(input);
+            return run(input).pipe(
+              Effect.tap(({ stdout }) =>
+                Effect.sync(() => {
+                  answers.push(stdout);
+                  turnBack();
+                }),
+              ),
+            );
+          });
+          const { matches } = yield* entries.searchContents({
+            cwd,
+            query: WORD,
+            limit: 50,
+            caseSensitive: true,
+            wholeWord: false,
+            useRegex: false,
+          });
+          expect(answers).toEqual([expect.stringContaining(`${WORD} key`)]);
+          expect(matches).toEqual([]);
+        }),
+      ),
+  );
+
+  it.live.skipIf(!symlinksSupported)(
+    "keep a workspace folder from being searched that always leads elsewhere, with one line in the log",
+    () =>
+      withHome("home", (base) => {
+        const warnings: Array<string> = [];
+        const logger = Logger.make(({ message }) => warnings.push(String(message)));
+        return Effect.gen(function* () {
+          const cwd = `${base}/src`;
+          const realpath = NodeFSP.realpath;
+          let answers = 0;
+          vi.spyOn(NodeFSP, "realpath").mockImplementation((async (file: string) =>
+            file === cwd
+              ? `${cwd}${answers++ % 2 ? "/b" : ""}`
+              : realpath(file)) as typeof NodeFSP.realpath);
+          const log = watchFinders({});
+          for (let run = 0; run < 3; run += 1) {
+            const error = yield* Effect.flip(searchWorkspaceEntries({ cwd, query: "x", limit: 1 }));
+            expect(error.message).toContain(cwd);
+          }
+          expect(log).toEqual({ created: 3, open: 0 });
+          expect(warnings.filter((line) => line.includes(cwd))).toEqual([
+            `Workspace folder was replaced: ${cwd} leads to ${cwd}/b`,
+          ]);
+        }).pipe(Effect.provide(Logger.layer([logger])));
+      }),
+  );
 
   it.live.skipIf(!symlinksSupported)(
     "are left out when the workspace link leads to them only while the scan starts",

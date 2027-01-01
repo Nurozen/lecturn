@@ -162,6 +162,8 @@ const SYMLINK_TARGET_STAT_TIMEOUT = Duration.seconds(1);
 // so cap target stats in flight to leave most of the pool to other fs work.
 const MAX_PENDING_SYMLINK_TARGET_STATS = 2;
 
+const isCreateFailed = Schema.is(WorkspaceSearchIndex.WorkspaceSearchIndexCreateFailed);
+
 /** @public */
 export const make = Effect.gen(function* () {
   const path = yield* Path.Path;
@@ -205,6 +207,25 @@ export const make = Effect.gen(function* () {
     }
     lastSearchedAt.set(indexKey, now);
   };
+
+  const withIndex = Effect.fn("WorkspaceEntries.withIndex")(function* <A, E>(
+    root: string,
+    variant: WorkspaceSearchIndex.WorkspaceSearchIndexVariant,
+    use: (index: WorkspaceSearchIndex.WorkspaceSearchIndex["Service"]) => Effect.Effect<A, E>,
+  ) {
+    const indexKey = WorkspaceSearchIndex.workspaceSearchIndexKey(root, variant);
+    markSearched(indexKey, yield* Clock.currentTimeMillis);
+    return yield* Effect.gen(function* () {
+      const index = yield* WorkspaceSearchIndex.WorkspaceSearchIndex;
+      return yield* Effect.tap(use(index), index.checkFolder);
+    }).pipe(
+      Effect.provide(workspaceSearchIndexes.get(indexKey)),
+      // The map would keep a failed index, and its finder, until it is idle for long enough.
+      Effect.tapError((error) =>
+        isCreateFailed(error) ? workspaceSearchIndexes.invalidate(indexKey) : Effect.void,
+      ),
+    );
+  });
 
   const refresh: WorkspaceEntries["Service"]["refresh"] = Effect.fn("WorkspaceEntries.refresh")(
     function* (cwd) {
@@ -327,12 +348,9 @@ export const make = Effect.gen(function* () {
       const normalizedQuery = normalizeSearchQuery(input.query, {
         trimLeadingPattern: /^[@./]+/,
       });
-      const indexKey = WorkspaceSearchIndex.workspaceSearchIndexKey(root, "paths");
-      markSearched(indexKey, yield* Clock.currentTimeMillis);
-      const result = yield* Effect.gen(function* () {
-        const searchIndex = yield* WorkspaceSearchIndex.WorkspaceSearchIndex;
-        return yield* searchIndex.search(normalizedQuery, input.limit, input.kind, input.imageOnly);
-      }).pipe(Effect.provide(workspaceSearchIndexes.get(indexKey)));
+      const result = yield* withIndex(root, "paths", (index) =>
+        index.search(normalizedQuery, input.limit, input.kind, input.imageOnly),
+      );
       if (input.kind === "directory" || input.imageOnly) return result;
       const worktreeFiles = yield* findNestedWorktreeFiles(root, input.query, result.entries);
       if (worktreeFiles.length === 0) return result;
@@ -423,12 +441,7 @@ export const make = Effect.gen(function* () {
     "WorkspaceEntries.searchContents",
   )(function* (input) {
     const root = yield* indexRoot(input.cwd);
-    const indexKey = WorkspaceSearchIndex.workspaceSearchIndexKey(root, "content");
-    markSearched(indexKey, yield* Clock.currentTimeMillis);
-    return yield* Effect.gen(function* () {
-      const searchIndex = yield* WorkspaceSearchIndex.WorkspaceSearchIndex;
-      return yield* searchIndex.searchContents(input);
-    }).pipe(Effect.provide(workspaceSearchIndexes.get(indexKey)));
+    return yield* withIndex(root, "content", (index) => index.searchContents(input));
   });
 
   const list: WorkspaceEntries["Service"]["list"] = Effect.fn("WorkspaceEntries.list")(
@@ -610,12 +623,7 @@ export const make = Effect.gen(function* () {
         };
       }
       const root = yield* indexRoot(input.cwd);
-      const indexKey = WorkspaceSearchIndex.workspaceSearchIndexKey(root, "paths");
-      markSearched(indexKey, yield* Clock.currentTimeMillis);
-      return yield* Effect.gen(function* () {
-        const searchIndex = yield* WorkspaceSearchIndex.WorkspaceSearchIndex;
-        return yield* searchIndex.list();
-      }).pipe(Effect.provide(workspaceSearchIndexes.get(indexKey)));
+      return yield* withIndex(root, "paths", (index) => index.list());
     },
   );
 
