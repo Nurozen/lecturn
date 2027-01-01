@@ -167,7 +167,7 @@ export const layer = Layer.effectDiscard(
 
     // A run stays `running` while it waits for a person's approval, answer or secret, and
     // `starting` while a Contextual conflict awaits review. Both can take all night. A question
-    // the agent does not wait for (`message`) stops nothing.
+    // the agent does not wait for (`message`), or that a background agent asked, stops nothing.
     const hasActiveRun = sql<{ readonly active: number }>`
       SELECT EXISTS (
         SELECT 1 FROM orchestration_v2_projection_runs run
@@ -178,6 +178,7 @@ export const layer = Layer.effectDiscard(
             WHERE request.thread_id = run.thread_id AND request.status = 'pending'
               AND node.run_id = run.run_id
               AND json_extract(request.payload_json, '$.responseCapability.type') <> 'message'
+              AND json_extract(request.payload_json, '$.background') IS NULL
           )
           AND NOT EXISTS (
             SELECT 1 FROM orchestration_v2_projection_subagents subagent
