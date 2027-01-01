@@ -935,12 +935,14 @@ const make = Effect.gen(function* () {
       force: input.force && !automatic,
       childrenOf: places.childrenOf,
     });
-    /** Whether a server's own files keep the folder; `kept` then names where they are. */
+    /** Whether a server's own files keep the folder; `kept` then says where they are. */
     const mustStay = Effect.gen(function* () {
       const held = yield* serverFolder;
       if (held === null) return false;
-      if (input.automatic === true) yield* Effect.logWarning(SERVER_FILES_KEPT, { path: held });
-      kept.push({ path: held, reason: HOLDS_SERVER_FILES, failure: "holds_server_files" });
+      const own = held.reason === HOLDS_SERVER_FILES;
+      if (own && input.automatic === true)
+        yield* Effect.logWarning(SERVER_FILES_KEPT, { path: held.path });
+      kept.push({ ...held, ...(own ? { failure: "holds_server_files" } : {}) });
       return true;
     });
     // Before anything goes, the project's teardown included: the folder stays whole.

@@ -26,7 +26,7 @@ import { withoutRemoteUrlCredentials } from "@lecturn/shared/cloneUrl";
 import { resolveProjectSettings } from "@lecturn/shared/projectSettings";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 
-import { isServerFilesReason } from "../auth/serverInternalPaths.ts";
+import { makeFindServerFolder } from "../auth/serverInternalPaths.ts";
 import * as ServerConfig from "../config.ts";
 import * as PullRequestReviewGuides from "../persistence/PullRequestReviewGuides.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -74,6 +74,7 @@ const make = Effect.gen(function* () {
   const git = yield* GitVcsDriver.GitVcsDriver;
   const fileSystem = yield* FileSystem.FileSystem;
   const config = yield* ServerConfig.ServerConfig;
+  const findServerFolder = yield* makeFindServerFolder;
   const serviceScope = yield* Effect.scope;
   const runs = yield* Ref.make<ReadonlyMap<string, PullRequestReviewGuideRun>>(new Map());
   let runCounter = 0;
@@ -299,13 +300,15 @@ const make = Effect.gen(function* () {
       },
       { concurrency: 4 },
     );
-    let keepDirectory = false;
     const directory = yield* Effect.acquireRelease(
       fileSystem.makeTempDirectory({ directory: config.worktreesDir, prefix: "review-guide-" }),
       (made) =>
-        keepDirectory
-          ? Effect.void
-          : fileSystem.remove(made, { recursive: true }).pipe(Effect.ignore({ log: true })),
+        findServerFolder([made], { force: false, childrenOf: [made] }).pipe(
+          Effect.flatMap((held) =>
+            held === null ? fileSystem.remove(made, { recursive: true }) : Effect.void,
+          ),
+          Effect.ignore({ log: true }),
+        ),
     );
     const path = `${directory}/checkout`;
     yield* git.execute({
@@ -315,12 +318,9 @@ const make = Effect.gen(function* () {
       timeoutMs: 5 * 60_000,
     });
     yield* Effect.addFinalizer(() =>
-      git.removeWorktree({ cwd: workspaceRoot, path, force: true, automatic: true }).pipe(
-        Effect.tapError((error) =>
-          Effect.sync(() => void (keepDirectory = isServerFilesReason(error.reason))),
-        ),
-        Effect.ignore({ log: true }),
-      ),
+      git
+        .removeWorktree({ cwd: workspaceRoot, path, force: true, automatic: true })
+        .pipe(Effect.ignore({ log: true })),
     );
     const mergeBase = yield* git.execute({
       operation: "PullRequestReviewGuideService.mergeBase",

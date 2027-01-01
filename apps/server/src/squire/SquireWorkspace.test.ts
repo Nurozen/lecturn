@@ -21,6 +21,7 @@ import {
 } from "@lecturn/contracts";
 import * as IdAllocator from "@lecturn/provider-core/server/IdAllocator";
 import * as TestProviderHost from "@lecturn/provider-testing/TestProviderHost";
+import { symlinksSupported } from "@lecturn/shared/testing/symlinks";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -243,14 +244,25 @@ describe("SquireWorkspace", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.live("keeps a workspace while another server runs in it", () =>
+  it.live.each([
+    ["it", []],
+    ["a folder of it", ["tool"]],
+    ...(symlinksSupported ? ([["it, below a link", []]] as const) : []),
+  ] as const)("keeps a workspace while another server runs in %s", ([what, below]) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "squire-workspace-server-" });
       yield* Effect.gen(function* () {
         const workspaces = yield* SquireWorkspace.SquireWorkspace;
         const workspace = yield* workspaces.ensure(squireId);
-        const stateDir = NodePath.join(workspace, ".lecturn", "dev");
+        const parent = NodePath.dirname(workspace);
+        const moved = NodePath.join(baseDir, "moved");
+        if (what === "it, below a link") {
+          NodeFS.renameSync(parent, moved);
+          NodeFS.symlinkSync(moved, parent);
+        }
+        NodeFS.writeFileSync(NodePath.join(parent, "beside.txt"), "stays");
+        const stateDir = NodePath.join(workspace, ...below, ".lecturn", "dev");
         NodeFS.mkdirSync(stateDir, { recursive: true });
         yield* Effect.scoped(
           Effect.gen(function* () {
@@ -262,7 +274,7 @@ describe("SquireWorkspace", () => {
           }),
         );
         yield* workspaces.remove(squireId);
-        assert.isFalse(yield* fs.exists(workspace));
+        assert.deepEqual(NodeFS.readdirSync(parent), ["beside.txt"]);
       }).pipe(Effect.provide(workspaceLayer(baseDir)));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );

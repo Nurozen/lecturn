@@ -5,10 +5,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
-import {
-  SERVER_FILES_KEPT,
-  SERVER_FILES_KEPT_PARTLY_REMOVED,
-} from "../auth/serverInternalPaths.ts";
+import { HOLDS_SERVER_FILES } from "../auth/serverInternalPaths.ts";
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
 import { removeEmptyDirectory } from "./removeEmptyDirectory.ts";
 
@@ -56,7 +53,7 @@ export const isLinkedWorktree = Effect.fn("WorktreeRemoval.isLinkedWorktree")(fu
  * Git drops a worktree's metadata even when it fails to delete the folder partway, leaving a
  * folder no repository lists; Git for Windows before 2.54 also follows NTFS junctions. So mirror
  * Git's removal checks, delete with Node's `rm`, which unlinks junctions without following them,
- * and only then let Git remove the metadata.
+ * and only then let Git remove the metadata. Null when the folder is already gone.
  */
 export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorktree")(function* <
   A,
@@ -67,18 +64,13 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
   readonly cwd: string;
   readonly worktreePath: string;
   readonly force: boolean;
-  /** Asked about the folder that is deleted, before the first change and before each entry. */
-  readonly holdsServerFiles: (folder: string) => Effect.Effect<boolean>;
+  /** Why the folder that is deleted must stay; asked before the first change and each entry. */
+  readonly holdsServerFiles: (folder: string) => Effect.Effect<string | null>;
   readonly execute: GitVcsDriver.GitVcsDriver["Service"]["execute"];
   readonly run: (args: ReadonlyArray<string>, cwd: string) => Effect.Effect<A, E, R>;
 }) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  // Deleting through a symlink would only unlink the alias and leave the checkout.
-  const worktreePath = yield* fileSystem
-    .realPath(input.worktreePath)
-    .pipe(Effect.orElseSucceed(() => input.worktreePath));
-  const gitFile = path.join(worktreePath, ".git");
   // Git refuses to remove a worktree with untracked files unless forced, but
   // its check honors `status.showUntrackedFiles=no` and would delete them.
   const statusConfig = ["-c", "status.showUntrackedFiles=normal"];
@@ -91,15 +83,33 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
       detail: `fatal: ${message}`,
       ...(cause === undefined ? {} : { cause }),
     });
+  // Deleting through a symlink would only unlink the alias and leave the checkout. An unresolved
+  // path is never deleted: a link in it could lead somewhere else by then.
+  const worktreePath = yield* fileSystem.realPath(input.worktreePath).pipe(
+    Effect.catch((cause) =>
+      fileSystem.lstat(input.worktreePath).pipe(
+        Effect.flip,
+        Effect.filterOrFail((error) => error.reason._tag === "NotFound"),
+        Effect.mapError(() => refuse(`cannot resolve '${input.worktreePath}'`, cause)),
+        Effect.as(null),
+      ),
+    ),
+  );
+  if (worktreePath === null) return null;
+  const gitFile = path.join(worktreePath, ".git");
   let partlyRemoved = false;
   const keepServerFiles = Effect.gen(function* () {
-    if (!(yield* input.holdsServerFiles(worktreePath))) return;
+    const held = yield* input.holdsServerFiles(worktreePath);
+    if (held === null) return;
     return yield* new GitCommandError({
       operation: input.operation,
       command: "git worktree remove",
       cwd: input.cwd,
-      reason: partlyRemoved ? "holds_server_files_partly_removed" : "holds_server_files",
-      detail: partlyRemoved ? SERVER_FILES_KEPT_PARTLY_REMOVED : SERVER_FILES_KEPT,
+      detail: `This folder ${held}${partlyRemoved ? ". Part of it was already removed." : ", so it was not removed."}`,
+      // Clients translate these two, and say nothing of a data folder that was not found.
+      ...(held === HOLDS_SERVER_FILES
+        ? { reason: partlyRemoved ? "holds_server_files_partly_removed" : "holds_server_files" }
+        : {}),
     });
   });
   yield* keepServerFiles;

@@ -1150,6 +1150,7 @@ const make = Effect.gen(function* () {
         cwd,
         detail: result.stderr.trim().split(/\r?\n/)[0]?.slice(0, 1000) || "command failed",
       });
+    return result.stdout !== "";
   });
 
   // Git deletes a checkout before its metadata under `<repository>/.git/worktrees`. When the
@@ -1254,8 +1255,10 @@ const make = Effect.gen(function* () {
     folders: readonly [string, ...string[]],
     childrenOf: ReadonlyArray<string> = [],
   ) {
-    const folder = yield* findServerFolder(folders, { force: false, childrenOf });
-    return folder === null ? null : yield* keptServerFolder(folder, HOLDS_SERVER_FILES);
+    const held = yield* findServerFolder(folders, { force: false, childrenOf });
+    return held?.reason === HOLDS_SERVER_FILES
+      ? yield* keptServerFolder(held.path, HOLDS_SERVER_FILES)
+      : (held?.reason ?? null);
   });
   const keptServerFolder = Effect.fn("StorageCleanup.keptServerFolder")(function* (
     folder: string,
@@ -1987,11 +1990,12 @@ const make = Effect.gen(function* () {
               if (changes !== null) return keep(changes);
             }
             const repository = yield* worktreeRepository(worktreePath);
+            let cleaned = false;
             // Forced removal already discards local files; do not widen its final-check window.
             if (settings.worktreeKeepWhen === "tracked-changes" && !submodules.force) {
               const serverFiles = yield* serverFilesReason([worktreePath]);
               if (serverFiles !== null) return keep(serverFiles);
-              yield* cleanupGit(worktreePath, ["clean", "-ffdx"], "git clean");
+              cleaned = yield* cleanupGit(worktreePath, ["clean", "-ffdx"], "git clean");
             }
             const adminDir = yield* worktreeAdminDir(worktreePath);
             const stays = yield* removeLinkedWorktree({
@@ -1999,7 +2003,10 @@ const make = Effect.gen(function* () {
               cwd: repository,
               worktreePath,
               holdsServerFiles: (folder) =>
-                Effect.map(findServerFolder([folder], { force: false }), (held) => held !== null),
+                Effect.map(
+                  findServerFolder([folder], { force: false }),
+                  (held) => held?.reason ?? null,
+                ),
               // Git requires force for submodules; recursive checks above cannot make removal atomic.
               force: submodules.force,
               execute: git.execute,
@@ -2013,7 +2020,8 @@ const make = Effect.gen(function* () {
                 (error) =>
                   keptServerFolder(
                     worktreePath,
-                    "reason" in error && error.reason === "holds_server_files_partly_removed"
+                    cleaned ||
+                      ("reason" in error && error.reason === "holds_server_files_partly_removed")
                       ? HOLDS_SERVER_FILES_PARTLY_REMOVED
                       : HOLDS_SERVER_FILES,
                   ),

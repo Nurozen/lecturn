@@ -156,18 +156,12 @@ const holdsOtherServer = async (folder: string, force: boolean) => {
   return false;
 };
 
-/** Whether another server runs from a folder that lies in this server's state folder. */
-export const isOtherServerRunningIn = (folder: string) =>
-  Effect.promise(() => holdsOtherServer(folder, true).catch(() => true));
-
 /** Why a clean-up kept a folder. */
 export const HOLDS_SERVER_FILES = "holds Lecturn's own files";
+const DATA_FOLDER_MISSING = "cannot be checked because Lecturn cannot find its own data folder";
 export const HOLDS_SERVER_FILES_PARTLY_REMOVED = `${HOLDS_SERVER_FILES}, and part of it was already removed`;
 
-/** Clients translate these two by the reasons `holds_server_files` and `..._partly_removed`. */
-export const SERVER_FILES_KEPT = "This folder holds Lecturn's own files, so it was not removed.";
-export const SERVER_FILES_KEPT_PARTLY_REMOVED =
-  "This folder holds Lecturn's own files. Part of it was already removed.";
+export const SERVER_FILES_KEPT = `This folder ${HOLDS_SERVER_FILES}, so it was not removed.`;
 
 export const isServerFilesReason = (reason: GitCommandFailureReason | undefined) =>
   reason === "holds_server_files" || reason === "holds_server_files_partly_removed";
@@ -181,26 +175,38 @@ const childFolders = async (folder: string) => {
     .map((entry) => NodePath.join(folder, entry.name));
 };
 
+/** Whether another server runs from a folder in this server's state folder, or from its children. */
+export const isOtherServerRunningIn = (folder: string) =>
+  Effect.promise(async () => {
+    for (const entry of [folder, ...(await childFolders(folder))])
+      if (await holdsOtherServer(entry, true)) return true;
+    return false;
+  }).pipe(Effect.catchDefect(() => Effect.succeed(true)));
+
+const reportedMissing = new Set<string>();
+
 /**
- * The first folder that a server's state files keep: this server's own in any way, or another
- * server's in it or in a direct child of `childrenOf`. `force` lets a stopped server's state go; a
- * worktree's own dev home needs no force for that. Anything that cannot be read counts as held.
+ * The first folder that a server's state files keep, and why: this server's own in any way, or
+ * another server's in it or in a direct child of `childrenOf`. `force` lets a stopped server's
+ * state go; a worktree's own dev home needs no force for that. What cannot be read counts as held.
  */
 export const makeFindServerFolder = Effect.gen(function* () {
   const { stateDir } = yield* ServerConfig.ServerConfig;
   const holds = async (stateWalk: Promise<WalkedPath>, folder: string, force: boolean) => {
     const [state, walked] = await Promise.all([stateWalk, walkPath(folder)]);
     // Already gone, so there is nothing to keep.
-    if (walked.entry === null) return false;
+    if (walked.entry === null) return null;
+    // A running server has its state folder, so one that is not found was moved, perhaps in here.
+    if (state.target === null) return DATA_FOLDER_MISSING;
     if (
-      // A running server has its state folder, so one that is not found was moved, perhaps in here.
-      state.target === null ||
       state.passed.has(walked.entry) ||
       (walked.target !== null && state.passed.has(walked.target.key)) ||
       walked.passed.has(state.target.key)
     )
-      return true;
-    return walked.target !== null && holdsOtherServer(walked.target.path, force);
+      return HOLDS_SERVER_FILES;
+    return walked.target !== null && (await holdsOtherServer(walked.target.path, force))
+      ? HOLDS_SERVER_FILES
+      : null;
   };
   return Effect.fn("ServerInternalPaths.findServerFolder")(
     (
@@ -209,22 +215,34 @@ export const makeFindServerFolder = Effect.gen(function* () {
     ) =>
       Effect.promise(async () => {
         const state = walkPath(stateDir);
-        for (const folder of new Set(folders))
-          if (await holds(state, folder, options.force).catch(() => true)) return folder;
-        for (const parent of new Set(options.childrenOf)) {
-          const children = await childFolders(parent).catch(() => null);
-          if (children === null) return parent;
+        for (const path of new Set(folders)) {
+          const reason = await holds(state, path, options.force).catch(() => HOLDS_SERVER_FILES);
+          if (reason !== null) return { path, reason };
+        }
+        for (const path of new Set(options.childrenOf)) {
+          const children = await childFolders(path).catch(() => null);
+          if (children === null) return { path, reason: HOLDS_SERVER_FILES };
           for (const child of children)
-            if (await holdsOtherServer(child, options.force).catch(() => true)) return child;
+            if (await holdsOtherServer(child, options.force).catch(() => true))
+              return { path: child, reason: HOLDS_SERVER_FILES };
         }
         return null;
-      }),
+      }).pipe(
+        Effect.tap((held) => {
+          if (held?.reason !== DATA_FOLDER_MISSING || reportedMissing.has(stateDir))
+            return Effect.void;
+          reportedMissing.add(stateDir);
+          return Effect.logWarning("Lecturn cannot find its own data folder and removes nothing", {
+            path: stateDir,
+          });
+        }),
+      ),
   );
 });
 
-/** Whether one folder must stay; see `makeFindServerFolder`. */
+/** Why one folder must stay, or null; see `makeFindServerFolder`. */
 export const makeHoldsServerFiles = Effect.map(
   makeFindServerFolder,
   (find) => (folder: string, options: { readonly force: boolean }) =>
-    Effect.map(find([folder], options), (held) => held !== null),
+    Effect.map(find([folder], options), (held) => held?.reason ?? null),
 );

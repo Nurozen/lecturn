@@ -13,7 +13,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
-import { HOLDS_SERVER_FILES, makeHoldsServerFiles } from "../auth/serverInternalPaths.ts";
+import { makeHoldsServerFiles } from "../auth/serverInternalPaths.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
@@ -123,7 +123,10 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
               ),
               Effect.flatMap((leftovers) =>
                 leftovers.every(Boolean)
-                  ? Effect.map(holdsServerFiles(worktreePath, { force: false }), (holds) => !holds)
+                  ? Effect.map(
+                      holdsServerFiles(worktreePath, { force: false }),
+                      (held) => held === null,
+                    )
                   : Effect.succeed(false),
               ),
             ),
@@ -138,11 +141,12 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
   ) {
     for (const entry of yield* fileSystem.readDirectory(worktreePath)) {
       if (!LEFTOVER_WORKTREE_ENTRIES.has(entry)) continue;
-      if (yield* holdsServerFiles(worktreePath, { force: false }))
+      const held = yield* holdsServerFiles(worktreePath, { force: false });
+      if (held !== null)
         return yield* new WorktreeRecreateError({
           worktreePath,
           branch,
-          cause: new Error(`The folder ${HOLDS_SERVER_FILES}.`),
+          cause: new Error(`The folder ${held}.`),
         });
       yield* fileSystem.remove(path.join(worktreePath, entry), { recursive: true });
     }

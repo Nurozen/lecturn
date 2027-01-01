@@ -21,7 +21,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
-import { HOLDS_SERVER_FILES, makeHoldsServerFiles } from "../auth/serverInternalPaths.ts";
+import { makeHoldsServerFiles } from "../auth/serverInternalPaths.ts";
 import type * as ServerConfig from "../config.ts";
 import type * as ServerSettings from "../serverSettings.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
@@ -405,15 +405,14 @@ export const layer: Layer.Layer<
             );
             if (leftover) {
               if (!(yield* isolated)) return yield* sharedWorkspace();
-              if (yield* holdsServerFiles(worktreePath, { force: false }))
+              const held = yield* holdsServerFiles(worktreePath, { force: false });
+              if (held !== null)
                 return yield* new CheckpointRollbackExecutionError({
                   reason: "restore-refused",
                   threadId: input.threadId,
                   providerThreadId: input.providerThreadId,
                   checkpointId: input.checkpointId,
-                  cause: new Error(
-                    `The thread's folder ${HOLDS_SERVER_FILES}, so its files were not restored.`,
-                  ),
+                  cause: new Error(`The thread's folder ${held}, so its files were not restored.`),
                 });
               // Lecturn: the folder can hold the user's own files, so it is renamed, never deleted.
               // A checkout that fails puts it back.
@@ -440,8 +439,8 @@ export const layer: Layer.Layer<
                     ? reportMoved
                     : holdsServerFiles(worktreePath, { force: false }).pipe(
                         Effect.filterOrFail(
-                          (holds) => !holds,
-                          () => new Error(`The new folder ${HOLDS_SERVER_FILES}.`),
+                          (held) => held === null,
+                          (held) => new Error(`The new folder ${held}.`),
                         ),
                         Effect.andThen(
                           fileSystem.remove(worktreePath, { recursive: true, force: true }),

@@ -9361,14 +9361,17 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const home = pathService.join(homeParent, "home");
         NodeFS.mkdirSync(pathService.join(home, "userdata", "themes"), { recursive: true });
         const during: {
+          resolving?: Effect.Effect<unknown, PlatformError.PlatformError, Scope.Scope>;
           resolved?: Effect.Effect<unknown, never, Scope.Scope>;
+          missed?: Effect.Effect<unknown, never, Scope.Scope>;
           listing?: Effect.Effect<unknown, never, Scope.Scope>;
           deleting?: Effect.Effect<unknown, never, Scope.Scope>;
           emptied?: Effect.Effect<unknown, never, Scope.Scope>;
         } = {};
         const change = (step: keyof typeof during) =>
           Effect.suspend(() => {
-            const effect = during[step] ?? Effect.void;
+            const effect: Effect.Effect<unknown, PlatformError.PlatformError, Scope.Scope> =
+              during[step] ?? Effect.void;
             delete during[step];
             return Effect.provideService(effect, Scope.Scope, scope);
           });
@@ -9377,7 +9380,13 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           Effect.provide(ServerConfig.layerTest(cwd, home)),
           Effect.provideService(FileSystem.FileSystem, {
             ...fileSystem,
-            realPath: (target) => fileSystem.realPath(target).pipe(Effect.tap(change("resolved"))),
+            realPath: (target) =>
+              change("resolving").pipe(
+                Effect.andThen(fileSystem.realPath(target)),
+                Effect.tap(change("resolved")),
+              ),
+            lstat: (target) =>
+              fileSystem.lstat(target).pipe(Effect.tapError(() => change("missed"))),
             readDirectory: (target, options) =>
               (target === worktreePath ? change("listing") : Effect.void).pipe(
                 Effect.andThen(fileSystem.readDirectory(target, options)),
@@ -9428,6 +9437,66 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
 
           assert.equal(error.reason, "holds_server_files");
           assert.deepEqual([readFolderState(worktreePath), gitEntry()], before);
+        }),
+      );
+
+      it.effect.each(
+        symlinksSupported ? (["cannot be looked up", "is missing for a moment"] as const) : [],
+      )("nothing goes when its path %s", (what) =>
+        Effect.gen(function* () {
+          const { cwd, root, worktreePath, driver, during, gitEntry } =
+            yield* makeChangingRemoval();
+          const alias = NodePath.join(root, "alias");
+          const link = Effect.sync(() => NodeFS.symlinkSync(worktreePath, alias));
+          yield* link;
+          const before = [readFolderState(worktreePath), gitEntry()];
+          if (what === "cannot be looked up") {
+            during.resolving = Effect.fail(
+              PlatformError.systemError({
+                _tag: "PermissionDenied",
+                module: "FileSystem",
+                method: "realPath",
+              }),
+            );
+          } else {
+            during.resolving = Effect.sync(() => NodeFS.unlinkSync(alias));
+            during.missed = link;
+          }
+
+          const result = yield* Effect.exit(
+            driver.removeWorktree({ cwd, path: alias, force: true }),
+          );
+
+          assert.equal(Exit.isSuccess(result), what === "is missing for a moment");
+          assert.deepEqual([readFolderState(worktreePath), gitEntry()], before);
+        }),
+      );
+
+      it.effect("stays while the server's own folder is not at its place", () =>
+        Effect.gen(function* () {
+          const { cwd, worktreePath, home, driver } = yield* makeChangingRemoval();
+          const before = readFolderState(worktreePath);
+          const logged: unknown[] = [];
+          NodeFS.renameSync(home, `${home}-moved`);
+
+          for (const automatic of [true, false]) {
+            const error = yield* driver
+              .removeWorktree({ cwd, path: worktreePath, force: true, automatic })
+              .pipe(
+                Effect.flip,
+                Effect.provide(
+                  Logger.layer([Logger.make(({ message }) => void logged.push(message))]),
+                ),
+              );
+            assert.isUndefined(error.reason);
+            assert.include(error.detail, "Lecturn cannot find its own data folder");
+          }
+
+          assert.deepEqual(readFolderState(worktreePath), before);
+          assert.lengthOf(logged, 1);
+          NodeFS.renameSync(`${home}-moved`, home);
+          yield* driver.removeWorktree({ cwd, path: worktreePath, force: true });
+          assert.isFalse(NodeFS.existsSync(worktreePath));
         }),
       );
 
@@ -9516,7 +9585,13 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             entryBefore.map((entry) => entry.split(" ")[0]),
           );
           assert.include(yield* git(cwd, ["worktree", "list", "--porcelain"]), worktreePath);
-          assert.equal(error.reason, "holds_server_files_partly_removed");
+          assert.equal(
+            error.reason,
+            // Then the data folder is not at its place, which has no reason of its own.
+            what === "this server's home moves into it"
+              ? undefined
+              : "holds_server_files_partly_removed",
+          );
           assert.include(error.detail, "Part of it was already removed");
           assert.isFalse(NodeFS.existsSync(readme));
 

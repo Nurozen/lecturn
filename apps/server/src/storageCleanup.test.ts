@@ -1359,6 +1359,51 @@ describe("a worktree with the server's own files", () => {
       ),
   );
 
+  it.live("says that ignored files are gone when a server starts after they went", () =>
+    runWithStateIn("unused", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const config = yield* ServerConfig.ServerConfig;
+        yield* fs.makeDirectory(config.worktreesDir, { recursive: true });
+        yield* fs.makeDirectory(config.stateDir, { recursive: true });
+        const path = `${yield* fs.realPath(config.worktreesDir)}/feature`;
+        const stateDir = `${path}/.lecturn/dev`;
+        const scope = yield* Effect.scope;
+        let starts = false;
+        const { service, setThreads, setPolicy } = yield* cleanupFixture().pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            realPath: (target) =>
+              Effect.gen(function* () {
+                if (starts && target === path && !(yield* fs.exists(`${path}/dist`))) {
+                  starts = false;
+                  yield* fs.makeDirectory(stateDir, { recursive: true });
+                  yield* holdServerOwnershipLock(`${stateDir}/server-runtime.json`).pipe(
+                    Effect.provideService(Scope.Scope, scope),
+                    Effect.orDie,
+                  );
+                }
+                return yield* fs.realPath(target);
+              }),
+          }),
+        );
+        yield* fs.makeDirectory(`${path}/dist`);
+        yield* fs.writeFileString(`${path}/dist/out.js`, "built");
+        starts = true;
+        setPolicy("tracked-changes");
+        setThreads([shell({ branch: "feature", worktreePath: path })]);
+
+        const report = yield* service.runNow;
+
+        expect(report.entries.find((entry) => entry.path === path)).toMatchObject({
+          outcome: "kept",
+          reason: "Holds Lecturn's own files, and part of it was already removed",
+        });
+        expect(yield* fs.exists(`${path}/tracked.txt`)).toBe(true);
+      }),
+    ),
+  );
+
   it.live("keeps a task folder whole", () =>
     runWithStateIn("task", ({ holder }) =>
       Effect.gen(function* () {

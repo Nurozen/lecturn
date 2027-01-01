@@ -8,6 +8,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as Scope from "effect/Scope";
 import * as Queue from "effect/Queue";
 import * as Tracer from "effect/Tracer";
 import {
@@ -19,6 +20,7 @@ import {
   type PullRequestRef,
   type RepositoryOrigin,
 } from "@lecturn/contracts";
+import { symlinksSupported } from "@lecturn/shared/testing/symlinks";
 
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -222,7 +224,9 @@ const makeLayer = (input: {
 
 const layerBase = Layer.mergeAll(
   GitVcsDriver.layer.pipe(
-    Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-review-guide-git-" })),
+    Layer.provideMerge(
+      ServerConfig.layerTest(process.cwd(), { prefix: "lecturn-review-guide-git-" }),
+    ),
     Layer.provideMerge(VcsProcess.layer),
   ),
   SqlitePersistence.layerMemory,
@@ -556,47 +560,75 @@ it.layer(layerBase, { excludeTestServices: true })("PullRequestReviewGuideServic
     }),
   );
 
-  it.effect.each([{ stopped: false }, { stopped: true }])(
-    "removes its checkout, unless a server's own files are in it (stopped: $stopped)",
-    ({ stopped }) =>
-      Effect.gen(function* () {
-        const repositories = yield* makeRepositories;
-        const fs = yield* FileSystem.FileSystem;
-        const stored = yield* Deferred.make<void>();
-        let checkout = "";
-        const context = yield* Layer.build(
-          makeLayer({
-            ...repositories,
-            stored,
-            generate: ({ cwd }) => {
-              checkout = cwd;
-              const stateDir = `${cwd}/userdata`;
-              return (
-                stopped
-                  ? fs
-                      .makeDirectory(stateDir)
-                      .pipe(
-                        Effect.andThen(holdServerOwnershipLock(`${stateDir}/server-runtime.json`)),
-                        Effect.scoped,
-                      )
-                  : Effect.void
-              ).pipe(Effect.orDie, Effect.as({ stops: [] }));
-            },
-          }),
-        );
-        const service = Context.get(
-          context,
-          PullRequestReviewGuideService.PullRequestReviewGuideService,
-        );
-        const runs = yield* watchRuns;
-        yield* runs.generate(service, reference);
-        const result = yield* runs.settled(service, reference);
-        assert.notStrictEqual(result.run?._tag, "Failed", JSON.stringify(result.run));
-        assert.strictEqual(yield* fs.exists(`${checkout}/userdata/server-owner.sqlite`), stopped);
-        assert.strictEqual(yield* fs.exists(checkout.replace(/\/checkout$/, "")), stopped);
-        const listed = yield* git(repositories.workspace, ["worktree", "list", "--porcelain"]);
-        assert.strictEqual(listed.includes("/checkout"), stopped);
-      }),
+  it.effect.each([
+    { what: "nothing else is in it", stays: false },
+    ...(symlinksSupported
+      ? ([{ what: "the worktrees folder was moved and linked", stays: false }] as const)
+      : []),
+    { what: "a stopped server's files are in it", stays: true },
+    { what: "the server's own folder is not at its place", stays: true },
+  ] as const)("its checkout stays: $stays, when $what", ({ what, stays }) =>
+    Effect.gen(function* () {
+      const repositories = yield* makeRepositories;
+      const fs = yield* FileSystem.FileSystem;
+      const stored = yield* Deferred.make<void>();
+      let checkout = "";
+      // The driver of this layer and the service have a home each.
+      const gitHome = (yield* ServerConfig.ServerConfig).stateDir;
+      const change = Effect.fnUntraced(function* (cwd: string) {
+        const worktrees = yield* fs.realPath(`${cwd}/../..`);
+        const stateDirs = [gitHome, `${worktrees}/../userdata`];
+        switch (what) {
+          case "nothing else is in it":
+            return;
+          case "the worktrees folder was moved and linked":
+            yield* fs.rename(worktrees, `${worktrees}-moved`);
+            yield* fs.symlink(`${worktrees}-moved`, worktrees);
+            yield* fs.writeFileString(`${worktrees}/beside.txt`, "stays");
+            return;
+          case "a stopped server's files are in it":
+            yield* fs.makeDirectory(`${cwd}/userdata`);
+            yield* Effect.scoped(holdServerOwnershipLock(`${cwd}/userdata/server-runtime.json`));
+            return;
+          case "the server's own folder is not at its place":
+            for (const folder of stateDirs)
+              yield* Effect.acquireRelease(fs.rename(folder, `${folder}-moved`), () =>
+                fs.rename(`${folder}-moved`, folder).pipe(Effect.orDie),
+              );
+        }
+      });
+      const testScope = yield* Effect.scope;
+      const context = yield* Layer.build(
+        makeLayer({
+          ...repositories,
+          stored,
+          generate: ({ cwd }) => {
+            checkout = cwd;
+            return change(cwd).pipe(
+              Effect.provideService(Scope.Scope, testScope),
+              Effect.orDie,
+              Effect.as({ stops: [] }),
+            );
+          },
+        }),
+      );
+      const service = Context.get(
+        context,
+        PullRequestReviewGuideService.PullRequestReviewGuideService,
+      );
+      const runs = yield* watchRuns;
+      yield* runs.generate(service, reference);
+      const result = yield* runs.settled(service, reference);
+      assert.notStrictEqual(result.run?._tag, "Failed", JSON.stringify(result.run));
+      assert.strictEqual(yield* fs.exists(`${checkout}/.git`), stays);
+      assert.strictEqual(yield* fs.exists(checkout.replace(/\/checkout$/, "")), stays);
+      const listed = yield* git(repositories.workspace, ["worktree", "list", "--porcelain"]);
+      assert.strictEqual(listed.includes("/checkout"), stays);
+      if (what === "the worktrees folder was moved and linked") {
+        const worktrees = checkout.replace(/\/[^/]+\/checkout$/, "");
+        assert.deepEqual(yield* fs.readDirectory(worktrees), ["beside.txt"]);
+      }
+    }),
   );
 
   it.effect("refuses generation when the verified remote disappeared despite a usable origin", () =>

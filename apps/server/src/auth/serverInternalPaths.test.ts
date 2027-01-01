@@ -31,7 +31,14 @@ const makeHome = Effect.gen(function* () {
   const repository = path.join(top, "repository");
   const home = path.join(repository, "home");
   const check = (baseDir = home) =>
-    makeHoldsServerFiles.pipe(Effect.provide(ServerConfig.layerTest(top, baseDir)));
+    makeHoldsServerFiles.pipe(
+      Effect.map(
+        (why): ((...input: Parameters<typeof why>) => Effect.Effect<boolean>) =>
+          (...input) =>
+            Effect.map(why(...input), (reason) => reason !== null),
+      ),
+      Effect.provide(ServerConfig.layerTest(top, baseDir)),
+    );
   const makeDirectory = (...names: ReadonlyArray<string>) => {
     const folder = path.join(top, ...names);
     return fileSystem.makeDirectory(folder, { recursive: true }).pipe(Effect.as(folder));
@@ -96,7 +103,14 @@ describe("holdsServerFiles for this server", () => {
     Effect.gen(function* () {
       const { top, home, holds, makeDirectory, fileSystem, path } = yield* makeHome;
       const other = yield* makeDirectory("other");
+      const find = yield* makeFindServerFolder.pipe(
+        Effect.provide(ServerConfig.layerTest(top, home)),
+      );
       yield* fileSystem.rename(path.join(home, "userdata"), path.join(other, "moved"));
+      expect(yield* find([other], { force: true })).toEqual({
+        path: other,
+        reason: "cannot be checked because Lecturn cannot find its own data folder",
+      });
       for (const force of FORCES) {
         expect(yield* holds(other, { force })).toBe(true);
         expect(yield* holds(path.join(top, "missing"), { force })).toBe(false);
@@ -265,7 +279,10 @@ setInterval(() => db, 1000);`,
       yield* Effect.scoped(
         Effect.gen(function* () {
           yield* holdServerOwnershipLock(path.join(child, "server-runtime.json"));
-          expect(yield* find([space], { ...options, force: true })).toBe(held);
+          expect(yield* find([space], { ...options, force: true })).toEqual({
+            path: held,
+            reason: "holds Lecturn's own files",
+          });
         }),
       );
       expect(yield* find([space], options)).toBeNull();

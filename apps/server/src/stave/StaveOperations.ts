@@ -52,7 +52,7 @@ import {
   StaveLifecycleRepository,
   type StaveLifecycleRow,
 } from "../persistence/StaveLifecycleRepository.ts";
-import { HOLDS_SERVER_FILES, makeFindServerFolder } from "../auth/serverInternalPaths.ts";
+import { makeFindServerFolder } from "../auth/serverInternalPaths.ts";
 import { TerminalManager } from "../terminal/Manager.ts";
 import { WorkspacePaths } from "../workspace/WorkspacePaths.ts";
 import { isPathUnder, StaveSpaceLock } from "./StaveSpaceLock.ts";
@@ -339,13 +339,13 @@ export const make = Effect.fn("StaveOperations.make")(function* (
     childrenOf: ReadonlyArray<string> = [],
   ) =>
     findServerFolder(folders, { force, childrenOf }).pipe(
-      Effect.flatMap((folder) =>
-        folder === null
+      Effect.flatMap((held) =>
+        held === null
           ? Effect.void
           : Effect.fail(
               refuse(
                 "invalid_arguments",
-                `The folder ${folder} ${HOLDS_SERVER_FILES}, so nothing was changed.`,
+                `The folder ${held.path} ${held.reason}, so nothing was changed.`,
               ),
             ),
       ),

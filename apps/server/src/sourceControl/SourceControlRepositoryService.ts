@@ -23,11 +23,7 @@ import {
   type SourceControlRepositoryLookupInput,
 } from "@lecturn/contracts";
 
-import {
-  HOLDS_SERVER_FILES,
-  makeHoldsServerFiles,
-  makeIsServerInternalPath,
-} from "../auth/serverInternalPaths.ts";
+import { makeHoldsServerFiles, makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
 import * as ServerConfig from "../config.ts";
 import { expandHomePath } from "@lecturn/provider-core/server/pathExpansion";
 import * as SourceControlRateLimit from "@lecturn/source-control-core/server/SourceControlRateLimit";
@@ -526,11 +522,12 @@ export const make = Effect.gen(function* () {
       });
     }
     const keepServerFiles = Effect.gen(function* () {
-      if (!(yield* holdsServerFiles(normalized, { force: false }))) return;
+      const held = yield* holdsServerFiles(normalized, { force: false });
+      if (held === null) return;
       return yield* new SourceControlRepositoryError({
         operation: "discardClone",
         provider: SourceControlProviderKind.make("unknown"),
-        detail: `The clone destination ${HOLDS_SERVER_FILES}.`,
+        detail: `The clone destination ${held}.`,
       });
     });
     // Preserve the workspace directory after removing partial contents; retry while interrupted git closes files.
