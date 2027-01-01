@@ -30,6 +30,7 @@ import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 import { htmlRenderFileName } from "@lecturn/shared/htmlRender";
 
 import { eventStreamResponse } from "../eventStreamResponse.ts";
+import { type OpenMediaFile, streamMediaFile } from "../assets/MediaFile.ts";
 import { assetFileResponse, downloadContentDisposition } from "../http.ts";
 import type { GuestUpload } from "./guestAttachments.ts";
 import { GuestShareAccessError, GuestShareService } from "./GuestShareService.ts";
@@ -40,6 +41,13 @@ const FILE_HEADERS = {
   ...NO_STORE,
   "x-content-type-options": "nosniff",
   "content-security-policy": "default-src 'none'; sandbox",
+};
+
+const openFileResponse = (file: OpenMediaFile, headers: Record<string, string>) => {
+  const { size } = file.info;
+  const body = streamMediaFile(file, 0n, size);
+  const options = { headers: { ...FILE_HEADERS, ...headers, "content-length": `${size}` } };
+  return body ? HttpServerResponse.stream(body, options) : HttpServerResponse.empty(options);
 };
 
 const decodeRedeem = Schema.decodeUnknownEffect(GuestRedeemRequest);
@@ -237,8 +245,8 @@ const renderRoute = HttpRouter.add(
     if (!itemId) return yield* badRequest;
     const guestShares = yield* GuestShareService;
     return yield* guestShares.render(yield* sessionToken, itemId).pipe(
-      Effect.flatMap(({ path, title }) =>
-        assetFileResponse({ path, mimeType: "text/html", fileName: htmlRenderFileName(title) }),
+      Effect.flatMap(({ title, ...page }) =>
+        assetFileResponse({ ...page, mimeType: "text/html", fileName: htmlRenderFileName(title) }),
       ),
       // Each load re-checks the share, so a closed, replaced, or expired link stops it at once.
       Effect.map((response) => HttpServerResponse.setHeaders(response, NO_STORE)),
@@ -313,19 +321,17 @@ const attachmentRoute = HttpRouter.add(
     if (!attachmentId) return yield* badRequest;
     const guestShares = yield* GuestShareService;
     return yield* guestShares.attachment(yield* sessionToken, attachmentId).pipe(
-      Effect.flatMap(({ path, attachment }) =>
-        HttpServerResponse.file(path, {
-          headers: {
-            ...FILE_HEADERS,
-            ...(attachment.type === "image" &&
+      Effect.map(({ file, attachment }) =>
+        openFileResponse(
+          file,
+          attachment.type === "image" &&
             isProviderSendTurnSupportedImageMimeType(attachment.mimeType)
-              ? { "content-type": attachment.mimeType }
-              : {
-                  "content-type": "application/octet-stream",
-                  "content-disposition": downloadContentDisposition(attachment.name),
-                }),
-          },
-        }),
+            ? { "content-type": attachment.mimeType }
+            : {
+                "content-type": "application/octet-stream",
+                "content-disposition": downloadContentDisposition(attachment.name),
+              },
+        ),
       ),
       Effect.catchTags({ GuestShareAccessError: errorResponse }),
       Effect.orElseSucceed(() => HttpServerResponse.empty({ status: 500, headers: NO_STORE })),
@@ -343,9 +349,7 @@ const mediaRoute = HttpRouter.add(
     if (!path) return yield* badRequest;
     const guestShares = yield* GuestShareService;
     return yield* guestShares.media(yield* sessionToken, path).pipe(
-      Effect.flatMap(({ path, mimeType }) =>
-        HttpServerResponse.file(path, { headers: { ...FILE_HEADERS, "content-type": mimeType } }),
-      ),
+      Effect.map(({ file, mimeType }) => openFileResponse(file, { "content-type": mimeType })),
       Effect.catchTags({ GuestShareAccessError: errorResponse }),
       Effect.orElseSucceed(() => HttpServerResponse.empty({ status: 500, headers: NO_STORE })),
     );

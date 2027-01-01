@@ -1,6 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import { symlinksSupported } from "@lecturn/shared/testing/symlinks";
 import * as NodeSqliteClient from "@lecturn/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -85,9 +86,67 @@ const setup = Effect.fn("setup")(function* (
     ),
     directory,
     Effect.succeed(true),
-  ).pipe(Effect.provideService(FileSystem.FileSystem, wrap(fileSystem)));
-  return { fileSystem, at, directory, made, runtime: Layer.effectContext(made) };
+  ).pipe(
+    Effect.provideService(FileSystem.FileSystem, wrap(fileSystem)),
+    Effect.provide(ServerConfig.ServerConfig.layerTest(home, home)),
+  );
+  return { fileSystem, at, directory, made, home, runtime: Layer.effectContext(made) };
 });
+
+it.effect("neither loads nor shows a definition file that is one of the server's own", () =>
+  Effect.gen(function* () {
+    const { fileSystem, at, home, runtime } = yield* setup();
+    const { secretsDir } = yield* Effect.provide(
+      ServerConfig.ServerConfig,
+      ServerConfig.ServerConfig.layerTest(home, home),
+    );
+    yield* fileSystem.makeDirectory(secretsDir, { recursive: true });
+    yield* fileSystem.writeFileString(`${secretsDir}/own.ts`, greet("the server's"));
+    yield* fileSystem.writeFileString(`${home}/elsewhere.ts`, greet("hello"));
+    yield* fileSystem.link(`${secretsDir}/own.ts`, at("hard.ts"));
+    const own = ["hard.ts"];
+    if (symlinksSupported) {
+      yield* fileSystem.symlink(`${secretsDir}/own.ts`, at("own.ts"));
+      yield* fileSystem.symlink(`${home}/elsewhere.ts`, at("linked.ts"));
+      own.push("own.ts");
+    }
+    yield* Effect.gen(function* () {
+      const { files } = yield* (yield* WorkflowRuntime.WorkflowDefinitions).read;
+      for (const file of files) {
+        const isOwn = own.includes(file.name);
+        assert.equal(file.source === "", isOwn, file.name);
+        assert.deepStrictEqual(
+          file.problems,
+          isOwn ? [{ message: "It could not be read.", file: file.name }] : [],
+        );
+        assert.lengthOf(file.workflows, isOwn ? 0 : 1);
+      }
+      assert.includeMembers(
+        files.map((file) => file.name),
+        own,
+      );
+      assert.equal(files.length, symlinksSupported ? 4 : 2);
+
+      const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+      for (const name of own) {
+        assert.deepStrictEqual(yield* definitions.save(name, greet("changed")), {
+          changed: false,
+          problems: [{ message: `${name} could not be read, so it was not changed.` }],
+        });
+      }
+      if (symlinksSupported) {
+        assert.isTrue((yield* definitions.save("linked.ts", greet("changed"))).changed);
+        assert.equal(yield* fileSystem.readFileString(`${home}/elsewhere.ts`), greet("changed"));
+        // Where the next save writes the draft that it checks.
+        for (let nth = 1; nth < 20; nth++) {
+          yield* fileSystem.symlink(`${secretsDir}/own.ts`, at(`.hold.ts.check-${nth}.ts`));
+        }
+        assert.isTrue((yield* definitions.save("hold.ts", hold)).changed);
+      }
+      assert.equal(yield* fileSystem.readFileString(`${secretsDir}/own.ts`), greet("the server's"));
+    }).pipe(Effect.provide(runtime));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
 
 it.effect(
   "every file in the folder defines workflows, and a saved file is verified before it runs",

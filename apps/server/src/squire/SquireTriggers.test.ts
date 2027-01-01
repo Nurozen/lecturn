@@ -73,9 +73,18 @@ const layerConfig = (squireEnabled: boolean) =>
     SquireSwitch.layerTest(squireEnabled),
   ).pipe(Layer.provide(NodeServices.layer));
 
+/** The real store, whose secrets are files. */
+const storedSecrets = ServerSecretStore.layer.pipe(
+  Layer.provide(Layer.merge(PlatformCrypto.layer, NodeServices.layer)),
+);
+
 const withTriggers = <A, E, R>(
   effect: Effect.Effect<A, E, R>,
-  options: { readonly enabled?: boolean; readonly inactivityDays?: number } = {},
+  options: {
+    readonly enabled?: boolean;
+    readonly inactivityDays?: number;
+    readonly secrets?: typeof storedSecrets;
+  } = {},
 ) =>
   Effect.gen(function* () {
     yield* TestClock.setTime(Date.parse(START));
@@ -87,7 +96,7 @@ const withTriggers = <A, E, R>(
         Layer.provideMerge(SquirePolicyLock.layer),
         Layer.provideMerge(SquireRepository.layer),
         Layer.provideMerge(SqlitePersistence.layerMemory),
-        Layer.provideMerge(memorySecrets),
+        Layer.provideMerge(options.secrets ?? memorySecrets),
         Layer.provideMerge(
           ServerSettings.layerTest(
             options.inactivityDays === undefined
@@ -524,6 +533,41 @@ describe("SquireTriggers webhooks", () => {
         );
         assert.lengthOf(yield* events, 2);
       }),
+    ),
+  );
+
+  it.effect("refuses every delivery while the trigger has no stored secret", () =>
+    withTriggers(
+      Effect.gen(function* () {
+        yield* seed();
+        const store = yield* ServerSecretStore.ServerSecretStore;
+        const { trigger, secret } = yield* webhook();
+        const signed = body();
+        const send = (headers: Record<string, string>) =>
+          receive(trigger.id, headers, Effect.succeed(signed));
+        assert.equal(yield* send(bearer(secret)), "queued");
+        assert.equal(yield* send(hubSignature(secret, signed)), "queued");
+
+        const name = `squire-trigger:${trigger.id}:0`;
+        assert.isTrue(Option.isSome(yield* store.get(name)));
+        for (const lose of [store.set(name, new Uint8Array()), store.remove(name)]) {
+          yield* lose;
+          const answers = yield* Effect.forEach(
+            [
+              hubSignature("", signed),
+              bearer(""),
+              { Authorization: "Bearer" },
+              {},
+              hubSignature(secret, signed),
+              bearer(secret),
+            ],
+            send,
+          );
+          assert.deepStrictEqual([...new Set(answers)], ["unauthorized"]);
+        }
+        assert.lengthOf(yield* events, 2);
+      }),
+      { secrets: storedSecrets },
     ),
   );
 

@@ -14,7 +14,10 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
+import { vi } from "vite-plus/test";
 import * as NodeDgram from "node:dgram";
+import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodeURL from "node:url";
 
@@ -24,6 +27,12 @@ import * as HtmlRender from "./HtmlRender.ts";
 import { HtmlRenderBrowserError } from "./headlessChrome.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import * as PreviewBrowserHost from "../preview/PreviewBrowserHost.ts";
+import { replaceOpenFile } from "../testUtils/openFiles.ts";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof NodeFSP>();
+  return { ...actual, open: vi.fn(actual.open), readdir: vi.fn(actual.readdir) };
+});
 
 const TEST_BROWSER_ENV = "LECTURN_TEST_HEADLESS_SHELL";
 
@@ -34,7 +43,7 @@ const layerHtmlRender = (
   ),
 ) =>
   HtmlRender.layer.pipe(
-    Layer.provide(
+    Layer.provideMerge(
       Layer.succeed(
         PreviewBrowser.PreviewBrowser,
         PreviewBrowser.PreviewBrowser.of({
@@ -241,6 +250,8 @@ describe("HtmlRender", () => {
       yield* fileSystem.makeDirectory(secretsDir, { recursive: true });
       yield* fileSystem.makeDirectory(`${stateDir}/unfinished-saves`, { recursive: true });
       for (const image of [ordinary, ...internal]) yield* fileSystem.writeFile(image, PNG_BYTES);
+      yield* fileSystem.link(`${secretsDir}/shot.png`, `${stateDir}/hard.png`);
+      internal.push(`${stateDir}/hard.png`);
       yield* fileSystem.truncate(large, 11 * 1024 * 1024);
       if (yield* fileSystem.exists(secretsDir.toUpperCase())) {
         internal.push(`${stateDir}/SECRETS/shot.png`, `${stateDir}/shot.SQLITE.png`);
@@ -260,6 +271,64 @@ describe("HtmlRender", () => {
         .pipe(Effect.flip);
       expect(error._tag === "HtmlRenderImagesNotFoundError" && error.paths).toEqual(internal);
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("looks at the server's own files once for each image", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const { secretsDir } = yield* ServerConfig.ServerConfig;
+      yield* fileSystem.makeDirectory(secretsDir, { recursive: true });
+      const secrets = yield* fileSystem.realPath(secretsDir);
+      const directory = yield* fileSystem.makeTempDirectoryScoped();
+      const path = yield* Path.Path;
+      const images = [1, 2, 3].map((name) => path.join(directory, `${name}.png`));
+      for (const image of images) yield* fileSystem.writeFile(image, PNG_BYTES);
+      const htmlRender = yield* HtmlRender.HtmlRender;
+      vi.mocked(NodeFSP.readdir).mockClear();
+      yield* htmlRender.prepare(images.map((image) => `<img src="${image}">`).join(""));
+      const looks = vi.mocked(NodeFSP.readdir).mock.calls.filter(([folder]) => folder === secrets);
+      expect(looks).toHaveLength(images.length);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("inlines only the image that it measured", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const services = yield* Effect.context<Layer.Services<typeof HtmlRender.layer>>();
+      const native = yield* Effect.promise(() =>
+        vi.importActual<typeof NodeFSP>("node:fs/promises"),
+      );
+      const directory = yield* fileSystem.realPath(yield* fileSystem.makeTempDirectoryScoped());
+      const { join } = yield* Path.Path;
+      const image = join(directory, "shot.png");
+      yield* fileSystem.writeFile(image, PNG_BYTES);
+      const replace = () => replaceOpenFile(native, image, Uint8Array.of(...PNG_BYTES, 7));
+      // Another image takes its place right before the read, by name or through an open file.
+      let opens = 0;
+      const open = vi.mocked(NodeFSP.open).mockImplementation(async (path, ...args) => {
+        if (path === image && ++opens === 2) await replace();
+        return native.open(path, ...args);
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(() => open.mockImplementation(native.open)));
+      const layerReplacing = Layer.succeed(FileSystem.FileSystem, {
+        ...fileSystem,
+        stream: (path, options) =>
+          Stream.unwrap(Effect.as(Effect.promise(replace), fileSystem.stream(path, options))),
+      });
+      const error = yield* Effect.flatMap(HtmlRender.HtmlRender, (htmlRender) =>
+        htmlRender.prepare(`<img src="${image}">`),
+      ).pipe(
+        Effect.provide(
+          HtmlRender.layer.pipe(
+            Layer.provide(layerReplacing),
+            Layer.provide(Layer.succeedContext(services)),
+          ),
+        ),
+        Effect.flip,
+      );
+      expect(opens).toBeGreaterThanOrEqual(2);
+      expect(error._tag === "HtmlRenderImagesNotFoundError" && error.paths).toEqual([image]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
   it.effect("publishes the prepared page as an html thread attachment", () =>

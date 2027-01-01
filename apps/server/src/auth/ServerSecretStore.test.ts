@@ -4,12 +4,15 @@ import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as PlatformError from "effect/PlatformError";
 import * as TestClock from "effect/testing/TestClock";
+
+import * as HostProcess from "@lecturn/shared/HostProcess";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
@@ -125,7 +128,6 @@ const layerConcurrentCreateContext = () =>
   Layer.merge(layerServerConfig(), layerConcurrentReadMissFileSystem);
 
 // Real pauses, so concurrent callers actually overlap on the filesystem.
-// oxlint-disable-next-line lecturn/no-real-time-wait-in-tests -- real pauses so concurrent callers overlap on the real filesystem.
 const realDelay = (ms: number) => TestClock.withLive(Effect.sleep(Duration.millis(ms)));
 
 // Widens the window between a secret file appearing and its bytes landing, which
@@ -197,7 +199,124 @@ const layerConcurrentEmptyRepairSecretStore = (firstReturned: Deferred.Deferred<
     Layer.provideMerge(layerConcurrentEmptyRepairFileSystem(firstReturned)),
   );
 
+/** A store with a secret "old", whose file the system refuses to replace as often as `codes` says. */
+const makeLockedStore = Effect.fnUntraced(function* (
+  platform: NodeJS.Platform,
+  codes: ReadonlyArray<string>,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const firstRefusal = yield* Deferred.make<void>();
+  let isLocked = false;
+  let renames = 0;
+  const store = yield* ServerSecretStore.make.pipe(
+    Effect.provideService(HostProcess.Platform, platform),
+    Effect.provideService(FileSystem.FileSystem, {
+      ...fileSystem,
+      rename: (from, to) =>
+        Effect.suspend(() => {
+          const code = isLocked ? codes[renames++] : undefined;
+          if (code === undefined) return fileSystem.rename(from, to);
+          const refusal = PlatformError.systemError({
+            _tag: code === "EBUSY" ? "Busy" : "PermissionDenied",
+            module: "FileSystem",
+            method: "rename",
+            pathOrDescriptor: to,
+            cause: Object.assign(new Error("made by the test"), { code }),
+          });
+          return Deferred.succeed(firstRefusal, void 0).pipe(Effect.andThen(Effect.fail(refusal)));
+        }),
+    }),
+  );
+  const set = (value: string) => store.set("sign-in", new TextEncoder().encode(value));
+  yield* set("old");
+  isLocked = true;
+  return {
+    store,
+    set,
+    firstRefusal: Deferred.await(firstRefusal),
+    renames: () => renames,
+    /** The stored text, undefined when there is none. Nothing else may lie in the folder. */
+    stored: Effect.gen(function* () {
+      const names = yield* fileSystem.readDirectory(store.directory!);
+      if (names.length === 0) return undefined;
+      assert.deepEqual(names, ["sign-in.bin"]);
+      return yield* fileSystem.readFileString(`${store.directory!}/sign-in.bin`);
+    }),
+  };
+});
+
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerSecretStore.layer", (it) => {
+  it.effect("stores a secret that another program has open for a moment on Windows", () =>
+    Effect.gen(function* () {
+      const { set, stored, firstRefusal, renames } = yield* makeLockedStore("win32", [
+        "EPERM",
+        "EACCES",
+        "EBUSY",
+      ]);
+      const saving = yield* Effect.forkChild(set("new"));
+      yield* firstRefusal;
+      yield* TestClock.adjust("1 second");
+      yield* Fiber.join(saving);
+      assert.equal(renames(), 4);
+      assert.equal(yield* stored, "new");
+    }).pipe(Effect.provide(layerServerConfig())),
+  );
+
+  it.effect.each([
+    { platform: "win32", code: "EPERM", renames: 7 },
+    { platform: "win32", code: "EIO", renames: 1 },
+    { platform: "darwin", code: "EPERM", renames: 1 },
+    { platform: "linux", code: "EBUSY", renames: 1 },
+  ] as const)(
+    "keeps the old secret when the new one cannot replace it ($platform, $code)",
+    ({ platform, code, renames }) =>
+      Effect.gen(function* () {
+        const test = yield* makeLockedStore(
+          platform,
+          Array.from({ length: 100 }, () => code),
+        );
+        const saving = yield* test.set("new").pipe(Effect.flip, Effect.forkChild);
+        yield* test.firstRefusal;
+        if (renames > 1) yield* TestClock.adjust("504 millis");
+        const error = yield* Fiber.join(saving);
+        assert.instanceOf(error, ServerSecretStore.SecretStorePersistError);
+        assert.equal(test.renames(), renames);
+        assert.equal(yield* test.stored, "old");
+      }).pipe(Effect.provide(layerServerConfig())),
+  );
+
+  it.effect("ends with the last store or removal when an earlier store had to wait", () =>
+    Effect.gen(function* () {
+      for (const last of ["later", undefined]) {
+        const { store, set, stored, firstRefusal } = yield* makeLockedStore("win32", ["EPERM"]);
+        const earlier = yield* Effect.forkChild(set("earlier"));
+        yield* firstRefusal;
+        const later = yield* (last === undefined ? store.remove("sign-in") : set(last)).pipe(
+          Effect.forkChild({ startImmediately: true }),
+        );
+        // Another secret does not wait for this one.
+        yield* store.set("other", new Uint8Array([1]));
+        yield* store.remove("other");
+        yield* TestClock.adjust("1 second");
+        yield* Fiber.join(earlier);
+        yield* Fiber.join(later);
+        assert.equal(yield* stored, last);
+      }
+    }).pipe(Effect.provide(layerServerConfig())),
+  );
+
+  it.effect("leaves no temporary file when a store is interrupted while it waits", () =>
+    Effect.gen(function* () {
+      const { set, stored, firstRefusal } = yield* makeLockedStore("win32", ["EPERM"]);
+      const saving = yield* Effect.forkChild(set("new"));
+      yield* firstRefusal;
+      yield* Fiber.interrupt(saving);
+      assert.equal(yield* stored, "old");
+      yield* set("next");
+      assert.equal(yield* stored, "next");
+    }).pipe(Effect.provide(layerServerConfig())),
+  );
+
   it.effect("reuses an existing secret instead of regenerating it", () =>
     Effect.gen(function* () {
       const secretStore = yield* ServerSecretStore.ServerSecretStore;

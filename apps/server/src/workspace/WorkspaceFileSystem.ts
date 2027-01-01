@@ -28,7 +28,14 @@ import * as Result from "effect/Result";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Schema from "effect/Schema";
 
-import { makeIsServerInternalPath, UNFINISHED_SAVES_FOLDER } from "../auth/serverInternalPaths.ts";
+import {
+  isRefusedAs,
+  isServerInternalFileError,
+  logRefusal,
+  makeIsServerInternalPath,
+  makeServerInternalFiles,
+  UNFINISHED_SAVES_FOLDER,
+} from "../auth/serverInternalPaths.ts";
 import * as ServerConfig from "../config.ts";
 import * as KnownWorkspaces from "./KnownWorkspaces.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
@@ -185,8 +192,8 @@ export const make = Effect.gen(function* () {
   const knownWorkspaces = yield* KnownWorkspaces.KnownWorkspaces;
   const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
   const isServerInternalPath = yield* makeIsServerInternalPath;
+  const serverFiles = yield* makeServerInternalFiles;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
   const writeLocks = yield* KeyedLock.make<string>();
   const { stateDir } = yield* ServerConfig.ServerConfig;
   const copiesFolder = path.join(stateDir, UNFINISHED_SAVES_FOLDER);
@@ -468,6 +475,31 @@ export const make = Effect.gen(function* () {
     };
   });
 
+  const causeOf = (error: object) => ("cause" in error ? error.cause : undefined);
+  /**
+   * Another program can replace a file by renaming while it is opened here. Nothing is written
+   * then, and all is done once more, except for a new file, which is there by then. A file that is
+   * the server's own answers like its path.
+   */
+  const checkedAgain = <A, E extends object, R>(
+    effect: Effect.Effect<A, E, R>,
+    input: { readonly cwd: string; readonly relativePath: string },
+  ) =>
+    effect.pipe(
+      Effect.retry({ times: 1, while: (error) => isRefusedAs(causeOf(error), "replaced") }),
+      Effect.tapError((error) =>
+        logRefusal(path.join(input.cwd, input.relativePath), causeOf(error)),
+      ),
+      Effect.mapError((error) =>
+        isRefusedAs(causeOf(error), "own")
+          ? new WorkspacePaths.WorkspacePathOutsideRootError({
+              workspaceRoot: input.cwd,
+              relativePath: input.relativePath,
+            })
+          : error,
+      ),
+    );
+
   const readFile: WorkspaceFileSystem["Service"]["readFile"] = Effect.fn(
     "WorkspaceFileSystem.readFile",
   )(function* (input) {
@@ -495,7 +527,7 @@ export const make = Effect.gen(function* () {
         try: () =>
           NodeFSP.open(
             realTargetPath,
-            NodeFS.constants.O_RDONLY | (NodeFS.constants.O_NONBLOCK ?? 0),
+            NodeFS.constants.O_RDONLY | UnfinishedSaves.REAL_PATH_GUARDS,
           ),
         catch: (cause) =>
           new WorkspaceFileSystemOperationError({
@@ -517,7 +549,10 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           if (handle === null) return absentResult;
           const stat = yield* Effect.tryPromise({
-            try: () => handle.stat(),
+            try: async () => {
+              await serverFiles.refuse(handle, realTargetPath);
+              return handle.stat();
+            },
             catch: (cause) =>
               new WorkspaceFileSystemOperationError({
                 workspaceRoot: input.cwd,
@@ -596,7 +631,7 @@ export const make = Effect.gen(function* () {
                 }),
             }),
     );
-  });
+  }, checkedAgain);
 
   // Resolve existing ancestors and reject dangling links so creation cannot follow symlinks outside root.
   const resolveWriteTarget = Effect.fn("WorkspaceFileSystem.resolveWriteTarget")(function* (
@@ -685,12 +720,12 @@ export const make = Effect.gen(function* () {
     target: Effect.Success<ReturnType<typeof resolveWriteTarget>>,
   ) {
     const realTargetPath = target.realTargetPath;
+    const outside = new WorkspacePaths.WorkspacePathOutsideRootError({
+      workspaceRoot: input.cwd,
+      relativePath: input.relativePath,
+    });
     const refuseServerFile = Effect.gen(function* () {
-      if (!(yield* isServerInternalPath(realTargetPath))) return;
-      return yield* new WorkspacePaths.WorkspacePathOutsideRootError({
-        workspaceRoot: input.cwd,
-        relativePath: input.relativePath,
-      });
+      if (yield* isServerInternalPath(realTargetPath)) return yield* outside;
     });
     yield* refuseServerFile;
     const failed = (cause: unknown, serverDiskUnwritable?: boolean) =>
@@ -704,7 +739,7 @@ export const make = Effect.gen(function* () {
         cause,
       });
     const current = yield* Effect.tryPromise({
-      try: () => UnfinishedSaves.readSnapshot(realTargetPath),
+      try: () => UnfinishedSaves.readSnapshot(realTargetPath, serverFiles.refuse),
       catch: (cause) => failed(cause),
     }).pipe(Effect.result);
     const existing = Result.isSuccess(current) ? current.success : undefined;
@@ -726,6 +761,9 @@ export const make = Effect.gen(function* () {
     const versionOf = (bytes: Buffer | undefined) =>
       bytes ? textVersion(bytes) : PROJECT_FILE_ABSENT_VERSION;
     const isChecked = input.expectedVersion !== undefined;
+    if (Result.isFailure(current) && isServerInternalFileError(current.failure.cause)) {
+      return yield* current.failure;
+    }
     if (isChecked) {
       const currentVersion = existing || isAbsent ? versionOf(existing?.bytes) : undefined;
       if (
@@ -760,8 +798,12 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         if (existing) {
           const result = yield* Effect.promise(() =>
-            UnfinishedSaves.replaceFile(copiesFolder, existing, contents, isChecked, () =>
-              runPromise(refuseServerFile),
+            UnfinishedSaves.replaceFile(
+              copiesFolder,
+              existing,
+              contents,
+              isChecked,
+              serverFiles.refuse,
             ),
           );
           if (result.outcome === "failed" && result.keptCopy) {
@@ -778,13 +820,22 @@ export const make = Effect.gen(function* () {
           }
           if (result.outcome === "failed") return yield* failed(result.cause);
         } else if (isAbsent) {
-          yield* Effect.tryPromise({
-            try: () => UnfinishedSaves.createFile(realTargetPath, contents),
-            catch: (cause) =>
-              isChecked && (cause as NodeJS.ErrnoException).code === "EEXIST"
-                ? changed(undefined)
-                : failed(cause),
-          });
+          const unmade = yield* Effect.promise(() =>
+            UnfinishedSaves.createFile(realTargetPath, contents, serverFiles.refuse),
+          );
+          if (unmade) {
+            const { cause, isLeft } = unmade;
+            const refusal = isServerInternalFileError(cause) ? cause : undefined;
+            if (isLeft) {
+              const file = realTargetPath;
+              yield* Effect.logWarning("An unfinished new file may be left.", { file, ...refusal });
+            }
+            yield* refuseServerFile;
+            if (refusal?.reason === "own") return yield* outside;
+            if (refusal) return yield* failed(new Error("The new file was refused.", { cause }));
+            const isThere = (cause as NodeJS.ErrnoException).code === "EEXIST";
+            return yield* isChecked && isThere ? changed(undefined) : failed(cause);
+          }
         } else if (Result.isFailure(current)) {
           return yield* current.failure;
         }
@@ -809,7 +860,7 @@ export const make = Effect.gen(function* () {
     const target = yield* resolveWriteTarget(input);
     yield* awaitPutBack(target.realTargetPath);
     return yield* writeLocks.withLock(target.realTargetPath, writeTarget(input, target));
-  });
+  }, checkedAgain);
 
   return WorkspaceFileSystem.of({ getMetadata, readFile, writeFile });
 });
