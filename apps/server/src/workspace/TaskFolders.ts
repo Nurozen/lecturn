@@ -264,6 +264,11 @@ const failureDetail = (cause: unknown) =>
       ? cause.message
       : String(cause);
 
+const BEHIND_A_LINK =
+  "is reached through a link, so Lecturn does not delete it; delete the link yourself if you no longer want it there";
+const NOT_A_WORKTREE =
+  "is not a worktree that Git can remove; delete the folder yourself if you no longer want it";
+
 /** Where the removal of a task folder can meet a server: its checkouts, and what lies beside them. */
 export const taskFolderPlaces = (path: Path.Path, taskFolder: TaskFolder) => {
   const { root, projectPath } = taskFolder;
@@ -947,9 +952,21 @@ const make = Effect.gen(function* () {
     });
     // Before anything goes, the project's teardown included: the folder stays whole.
     if (yield* mustStay) return { removed, kept } satisfies TaskFolderRemoval;
+    /** A folder the thread got lies in the task folder itself, not where a link below it leads. */
+    const isInPlace = (folder: string) =>
+      Effect.all([fileSystem.realPath(taskFolder.root), fileSystem.realPath(folder)]).pipe(
+        Effect.map(
+          ([root, real]) => real === path.join(root, path.relative(taskFolder.root, folder)),
+        ),
+        Effect.orElseSucceed(() => false),
+      );
+    /** The same for a folder that is unlinked when it is a link itself. */
+    const isAboveInPlace = (folder: string) =>
+      isInPlace(folder === taskFolder.root ? folder : path.dirname(folder));
     /** Null when `kept` already says why the folder stays. */
     const removeForced = Effect.fnUntraced(function* (folder: string) {
       if (yield* mustStay) return null;
+      if (!(yield* isAboveInPlace(folder))) return false;
       return yield* fileSystem.remove(folder, { recursive: true, force: true }).pipe(
         Effect.as(true),
         Effect.orElseSucceed(() => false),
@@ -959,6 +976,7 @@ const make = Effect.gen(function* () {
     let remaining = taskFolder.repositories;
     const verdicts = new Map<string, { readonly keep: string | null; readonly force: boolean }>();
     const verdict = Effect.fnUntraced(function* (checkout: TaskFolderCheckout) {
+      if (!(yield* isInPlace(checkout.worktreePath))) return { keep: BEHIND_A_LINK, force: false };
       const known = verdicts.get(checkout.worktreePath);
       if (known !== undefined) return known;
       const decided =
@@ -1027,13 +1045,10 @@ const make = Effect.gen(function* () {
         kept.push({ path: checkout.worktreePath, reason: keep });
         return false;
       }
-      // Git removes only its own worktrees; a layout command can have made a clone.
-      if (forced && !automatic && !(yield* isLinked(checkout.worktreePath))) {
-        const gone = yield* removeForced(checkout.worktreePath);
-        if (gone) removed.push(checkout.worktreePath);
-        else if (gone === false)
-          kept.push({ path: checkout.worktreePath, reason: "could not be deleted" });
-        return gone === true;
+      // Git removes only its own worktrees, and nobody here deletes what Git would not.
+      if (!(yield* isLinked(checkout.worktreePath))) {
+        kept.push({ path: checkout.worktreePath, reason: NOT_A_WORKTREE });
+        return false;
       }
       return yield* removeCheckout(
         checkout,
@@ -1085,6 +1100,12 @@ const make = Effect.gen(function* () {
           repositoryPath: taskFolder.projectRoot,
         });
       }
+    } else if (
+      !projectHoldsKept &&
+      (yield* fileSystem.lstat(projectPath).pipe(Effect.isSuccess)) &&
+      !(yield* isAboveInPlace(projectPath))
+    ) {
+      kept.push({ path: projectPath, reason: BEHIND_A_LINK });
     } else if (!projectHoldsKept) {
       // A folder that stays keeps its links: restoring relinks only a folder that is gone.
       projectGone = yield* holdsOnlyLinks(projectPath).pipe(

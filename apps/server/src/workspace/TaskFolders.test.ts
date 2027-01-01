@@ -10,6 +10,7 @@ import {
   ThreadId,
   type TaskFolder,
 } from "@lecturn/contracts";
+import { symlinksSupported } from "@lecturn/shared/testing/symlinks";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -39,6 +40,7 @@ import {
 } from "./TaskFolders.testkit.ts";
 
 const threadId = ThreadId.make("thread:task-folders");
+const isOutsideGit = (entry: string) => !/(^|[\\/ ])\.git[\\/]/.test(entry);
 
 const layerFor = (state: TaskFoldersTestState, policy?: ManagedPolicyDocument) =>
   layerTaskFoldersWithGit(state, policy).pipe(
@@ -881,12 +883,17 @@ it.live(
 );
 
 it.live.each([
-  { made: "a clone", command: 'git clone -q "$LECTURN_PROJECT_ROOT/api" "$checkout"' },
+  {
+    made: "a clone",
+    command: 'git clone -q "$LECTURN_PROJECT_ROOT/api" "$checkout"',
+    linked: false,
+  },
   {
     made: "a worktree on another branch",
     command: 'git -C "$LECTURN_PROJECT_ROOT/api" worktree add -q -b other "$checkout"',
+    linked: true,
   },
-])("keeps a server's own files in $made that the layout command made", ({ command }) =>
+])("keeps a server's own files in $made that the layout command made", ({ command, linked }) =>
   withState((state) =>
     Effect.gen(function* () {
       const { fileSystem, path, tmp, repository } = yield* fixture;
@@ -922,19 +929,23 @@ it.live.each([
       );
       assert.deepInclude(logged, [SERVER_FILES_KEPT, { path: checkout }]);
 
-      // By hand: refused without force and while that server runs, then it goes with the folder.
+      // By hand: refused without force and while that server runs. After that only a worktree goes.
       const recorded = yield* taskFolders.find(checkout);
       assert.isNotNull(recorded);
       const root = recorded!.root;
       const remove = (force: boolean) =>
         taskFolders.removeIfTaskFolder({ path: root, force, projectCommands: "permitted" });
-      const isRefused = Effect.fnUntraced(function* (force: boolean) {
+      const isRefused = Effect.fnUntraced(function* (
+        force: boolean,
+        reason: "holds_server_files" | null = "holds_server_files",
+      ) {
         const before = readFolderState(root);
         const error = yield* Effect.flip(remove(force));
-        assert.equal(error.reason, "holds_server_files");
+        assert.equal(error.reason ?? null, reason);
         assert.include(error.detail, checkout);
         assert.deepEqual(readFolderState(root), before);
         assert.deepEqual(yield* taskFolders.find(root), recorded);
+        return error.detail;
       });
       yield* isRefused(false);
       yield* Effect.scoped(
@@ -942,9 +953,150 @@ it.live.each([
           Effect.andThen(isRefused(true)),
         ),
       );
+      if (!linked) {
+        assert.include(yield* isRefused(true, null), "delete the folder yourself");
+        yield* fileSystem.remove(checkout, { recursive: true });
+      }
       assert.isTrue(yield* remove(true));
       assert.isFalse(yield* fileSystem.exists(root));
       assert.isNull(yield* taskFolders.find(root));
+    }),
+  ),
+);
+
+it.live.each(
+  symlinksSupported
+    ? ([
+        ["the project's own repository", "libs", false],
+        ["the user's own worktree", "libs", false],
+        ["the project's own folder", "apps", false],
+        ["the project's own repository, as the project", "apps", true],
+      ] as const)
+    : [],
+)("keeps %s when a link leads from the task folder to it", ([what, linkName, projectIsGit]) =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, run, repository } = yield* fixture;
+      const shop = projectIsGit ? yield* repository("apps/shop") : path.join(tmp, "apps", "shop");
+      yield* fileSystem.makeDirectory(shop, { recursive: true });
+      const api = yield* repository("libs/api");
+      const mine = path.join(tmp, "mine");
+      yield* run(api, "worktree", "add", "-q", "-b", "mine", path.join(mine, "api"));
+      for (const folder of [shop, api, path.join(mine, "api")])
+        yield* fileSystem.writeFileString(path.join(folder, "uncommitted.txt"), "work\n");
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(api);
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const { taskFolder } = yield* create("feature");
+      const { root } = taskFolder;
+      const link = path.join(root, linkName);
+      yield* fileSystem.rename(link, path.join(tmp, "aside"));
+      yield* fileSystem.symlink(
+        what === "the user's own worktree" ? mine : path.join(tmp, linkName),
+        link,
+      );
+      const places = ["apps", "libs", "mine"].map((name) => path.join(tmp, name));
+      const before = places.map(readFolderState);
+      const input = { root, forget: true, projectCommands: "permitted" } as const;
+      const inspected: string[] = [];
+      const kept = path.join(link, linkName === "apps" ? "shop" : "api");
+
+      for (const options of [
+        { force: true },
+        {
+          force: false,
+          inspect: ({ worktreePath }: { readonly worktreePath: string }) =>
+            Effect.sync(() => void inspected.push(worktreePath)).pipe(
+              Effect.as({ keep: null, force: true }),
+            ),
+        },
+        { force: false },
+      ]) {
+        const result = yield* taskFolders.remove({ ...input, ...options });
+        // Git's own entries of the checkouts that did go are not the user's files.
+        assert.deepEqual(
+          places.map(readFolderState).map((entries) => entries.filter(isOutsideGit)),
+          before.map((entries) => entries.filter(isOutsideGit)),
+        );
+        assert.deepEqual(
+          result.kept.map((entry) => entry.path),
+          [kept],
+        );
+        assert.include(result.kept[0]!.reason, "link");
+        assert.notInclude(inspected, kept);
+      }
+      for (const folder of [api, path.join(mine, "api")])
+        assert.include(yield* run(folder, "status", "--porcelain"), "uncommitted.txt");
+
+      // Without the link the record leads nowhere, and the folder goes.
+      yield* fileSystem.remove(link);
+      assert.deepEqual((yield* taskFolders.remove({ ...input, force: true })).kept, []);
+      assert.isFalse(yield* fileSystem.exists(root));
+      assert.isNull(yield* taskFolders.find(root));
+    }),
+  ),
+);
+
+it.live.skipIf(!symlinksSupported)(
+  "removes a task folder whose worktrees folder was moved and linked",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, tmp, repository, worktreeCount } = yield* fixture;
+        const shop = path.join(tmp, "apps", "shop");
+        yield* fileSystem.makeDirectory(shop, { recursive: true });
+        const api = yield* repository("libs/api");
+        state.workspaceRoot = shop;
+        state.trackedFolders = tracked(api);
+        const { taskFolder } = yield* create("feature");
+        const { root, projectPath } = taskFolder;
+        const moved = path.join(tmp, "moved");
+        yield* fileSystem.rename(path.dirname(root), moved);
+        yield* fileSystem.symlink(moved, path.dirname(root));
+        yield* fileSystem.writeFileString(path.join(projectPath, "notes.txt"), "notes\n");
+
+        const { removed, kept } = yield* (yield* TaskFolders.TaskFolders).remove({
+          root,
+          force: true,
+          forget: true,
+          projectCommands: "permitted",
+        });
+
+        assert.deepEqual(kept, []);
+        assert.sameMembers([...removed], [projectPath, path.join(root, "libs", "api")]);
+        assert.deepEqual(yield* fileSystem.readDirectory(moved), []);
+        assert.equal(yield* worktreeCount(api), 1);
+      }),
+    ),
+);
+
+it.live("removes nothing and says why while the server's own folder is not at its place", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, repository } = yield* fixture;
+      const shop = path.join(tmp, "shop");
+      const api = yield* repository("shop/api");
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(api);
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const { stateDir } = yield* ServerConfig.ServerConfig;
+      const { taskFolder } = yield* create("feature");
+      const { root } = taskFolder;
+      const before = readFolderState(root);
+      const remove = taskFolders.removeIfTaskFolder({
+        path: root,
+        force: true,
+        projectCommands: "permitted",
+      });
+      yield* fileSystem.rename(stateDir, path.join(tmp, "moved"));
+
+      const error = yield* Effect.flip(remove);
+
+      yield* fileSystem.rename(path.join(tmp, "moved"), stateDir);
+      assert.isUndefined(error.reason);
+      assert.include(error.detail, "Lecturn cannot find its own data folder");
+      assert.deepEqual(readFolderState(root), before);
+      assert.isTrue(yield* remove);
     }),
   ),
 );
