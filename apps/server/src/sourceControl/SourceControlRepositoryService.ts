@@ -525,26 +525,32 @@ export const make = Effect.gen(function* () {
         detail: "Destination path contains files that are not from the clone.",
       });
     }
-    if (yield* holdsServerFiles(normalized, { force: false })) {
+    const keepServerFiles = Effect.gen(function* () {
+      if (!(yield* holdsServerFiles(normalized, { force: false }))) return;
       return yield* new SourceControlRepositoryError({
         operation: "discardClone",
         provider: SourceControlProviderKind.make("unknown"),
         detail: `The clone destination ${HOLDS_SERVER_FILES}.`,
       });
-    }
+    });
     // Preserve the workspace directory after removing partial contents; retry while interrupted git closes files.
-    yield* fileSystem.remove(normalized, { recursive: true, force: true }).pipe(
+    yield* keepServerFiles.pipe(
+      Effect.andThen(fileSystem.remove(normalized, { recursive: true, force: true })),
       Effect.andThen(fileSystem.makeDirectory(normalized, { recursive: true })),
-      Effect.retry({ schedule: Schedule.spaced("200 millis"), times: 5 }),
-      Effect.mapError(
-        (cause) =>
+      Effect.retry({
+        schedule: Schedule.spaced("200 millis"),
+        times: 5,
+        while: (error) => error._tag === "PlatformError",
+      }),
+      Effect.catchTags({
+        PlatformError: (cause) =>
           new SourceControlRepositoryError({
             operation: "discardClone",
             provider: SourceControlProviderKind.make("unknown"),
             detail: "The partial clone could not be removed.",
             cause,
           }),
-      ),
+      }),
     );
   });
 

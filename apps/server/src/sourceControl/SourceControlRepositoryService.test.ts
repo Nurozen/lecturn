@@ -749,6 +749,35 @@ it.effect("keeps a clone destination with the server's own files", () =>
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
+it.live("looks for the server's own files again before each attempt to discard a clone", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const parent = yield* fs.makeTempDirectoryScoped({ prefix: "lecturn-source-control-discard-" });
+    const partial = path.join(parent, "partial");
+    yield* fs.makeDirectory(path.join(partial, ".git"), { recursive: true });
+    const stateDir = path.join(partial, "userdata");
+    let before: ReadonlyArray<string> = [];
+    // The first attempt fails while Git still closes its files, and a server starts meanwhile.
+    const busy: typeof fs.remove = (target, options) =>
+      Effect.gen(function* () {
+        if (before.length > 0) return yield* fs.remove(target, options);
+        yield* fs.makeDirectory(stateDir);
+        yield* fs.writeFileString(path.join(stateDir, "server-owner.sqlite"), "unreadable");
+        before = readFolderState(parent);
+        return yield* fs.readDirectory(path.join(parent, "missing")).pipe(Effect.asVoid);
+      });
+
+    yield* Effect.gen(function* () {
+      const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
+      const error = yield* Effect.flip(service.discardClone(partial));
+      assert.include(error.detail, "holds Lecturn's own files");
+    }).pipe(Effect.provide(layer({ fileSystem: { ...fs, remove: busy } })));
+
+    assert.deepStrictEqual(readFolderState(parent), before);
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
 it.effect("discards only a directory git wrote to", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

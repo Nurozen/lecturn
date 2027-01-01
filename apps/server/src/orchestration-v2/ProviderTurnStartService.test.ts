@@ -39,6 +39,7 @@ import {
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import { symlinksSupported } from "@lecturn/shared/testing/symlinks";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
@@ -576,6 +577,76 @@ effectIt.effect("leaves a leftover folder with the server's own files alone", ()
     expect(createWorktree).not.toHaveBeenCalled();
     expect(readFolderState(top)).toEqual(before);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+effectIt.effect.each(["the server's home moves in", "a folder is added"] as const)(
+  "clears only leftovers when %s before it starts",
+  (what) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const top = yield* fileSystem.realPath(
+        yield* fileSystem.makeTempDirectoryScoped({ prefix: "lecturn-leftover-" }),
+      );
+      const moves = what === "the server's home moves in";
+      if (moves && !symlinksSupported) return;
+      const worktreePath = `${top}/project/feature`;
+      const home = `${top}/home`;
+      const moved = `${worktreePath}/node_modules/home`;
+      const notes = `${worktreePath}/notes/today.md`;
+      yield* fileSystem.makeDirectory(`${home}/userdata`, { recursive: true });
+      yield* fileSystem.makeDirectory(`${worktreePath}/node_modules`, { recursive: true });
+      let before: ReadonlyArray<string> = [];
+      // The project is looked up between the check of the folder and its clearing.
+      const change = Effect.gen(function* () {
+        if (moves) {
+          yield* fileSystem.rename(home, moved);
+          yield* fileSystem.symlink(moved, home);
+        } else {
+          yield* fileSystem.makeDirectory(`${worktreePath}/notes`);
+          yield* fileSystem.writeFileString(notes, "mine");
+        }
+        before = readFolderState(worktreePath);
+        return Option.some({ workspaceRoot: top } as never);
+      }).pipe(Effect.orDie);
+      const createWorktree = vi.fn(() => Effect.succeed({} as never));
+      yield* Effect.gen(function* () {
+        const { restore } = yield* ThreadWorktreeRestore;
+        yield* restore(
+          {
+            id: ThreadId.make("thread_leftover_changes"),
+            projectId: ProjectId.make("project_leftover_changes"),
+            worktreePath,
+            branch: "feature/restore",
+          },
+          Effect.succeed("permitted"),
+        );
+      }).pipe(
+        Effect.exit,
+        Effect.provide(
+          layerThreadWorktreeRestore.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                layerNoTaskFolders,
+                layerWorktreeLocation(top, `${home}/userdata`),
+                Layer.mock(GitWorkflow.GitWorkflowService)({
+                  pruneWorktrees: () => Effect.void,
+                  createWorktree,
+                  listLocalBranchNames: () => Effect.succeed(["feature/restore"]),
+                }),
+                Layer.mock(ProjectService.ProjectService)({ getById: () => change }),
+              ),
+            ),
+          ),
+        ),
+      );
+      if (moves) {
+        expect(createWorktree).not.toHaveBeenCalled();
+        expect(readFolderState(worktreePath)).toEqual(before);
+      } else {
+        expect(yield* fileSystem.readFileString(notes)).toBe("mine");
+        expect(yield* fileSystem.exists(`${worktreePath}/node_modules`)).toBe(false);
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 effectIt.effect("restores into a leftover worktree folder that cannot itself be removed", () => {

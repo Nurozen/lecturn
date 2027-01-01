@@ -34,6 +34,7 @@ import * as Layer from "effect/Layer";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { readFolderState } from "../testUtils/readFolderState.ts";
 import { RepositoryHooks } from "../vcs/RepositoryHooks.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import { withTurnStartReservation, withWorkspaceLease } from "../workspace/workspaceLease.ts";
@@ -207,6 +208,13 @@ it.effect.each([
   { order: "cleanup-first", restoreFiles: true, leavesFolder: true, renameFails: true },
   { order: "cleanup-first", restoreFiles: true, leavesFolder: true, serverFiles: true },
   { order: "cleanup-first", restoreFiles: true, leavesFolder: true, createFails: true },
+  {
+    order: "cleanup-first",
+    restoreFiles: true,
+    leavesFolder: true,
+    createFails: true,
+    serverStarts: true,
+  },
   // Lecturn: a Stave space gets no worktree back, with or without its files.
   { order: "cleanup-first", restoreFiles: true, refused: true },
   { order: "cleanup-first", restoreFiles: false, refused: true },
@@ -228,6 +236,8 @@ it.effect.each([
   readonly renameFails?: boolean;
   readonly serverFiles?: boolean;
   readonly createFails?: boolean;
+  /** The checkout that fails leaves the state folder of another server. */
+  readonly serverStarts?: boolean;
   readonly refused?: boolean;
   readonly runtimeMode?: RuntimeMode;
   readonly link?: AuthMcpClientAccess | undefined;
@@ -242,6 +252,7 @@ it.effect.each([
     renameFails,
     serverFiles,
     createFails,
+    serverStarts,
     refused,
     runtimeMode,
     link,
@@ -344,6 +355,15 @@ it.effect.each([
                   calls.push("create");
                   // A person asked for the rollback, but a fenced link still runs no hooks.
                   assert.equal(yield* RepositoryHooks, link === "auto" ? "off" : "run");
+                  if (serverStarts) {
+                    const stateDir = path.join(worktreePath, "userdata");
+                    yield* fileSystem
+                      .makeDirectory(stateDir, { recursive: true })
+                      .pipe(Effect.orDie);
+                    yield* fileSystem
+                      .writeFileString(path.join(stateDir, "server-owner.sqlite"), "unreadable")
+                      .pipe(Effect.orDie);
+                  }
                   if (createFails) return yield* Effect.die("the branch is gone");
                   yield* fileSystem
                     .makeDirectory(path.join(worktreePath, ".git"), { recursive: true })
@@ -481,6 +501,23 @@ it.effect.each([
         if (createFails) {
           yield* Fiber.join(rollback).pipe(Effect.exit);
           assert.deepEqual(calls, ["cleanup", "prune", "create"]);
+          if (serverStarts) {
+            // The new folder stays, and the thread names the one that was moved aside.
+            assert.deepEqual(readFolderState(worktreePath).length, 3);
+            const aside = (yield* fileSystem.readDirectory(path.dirname(worktreePath))).filter(
+              (name) => name !== "feature",
+            );
+            assert.lengthOf(aside, 1);
+            assert.equal(
+              yield* fileSystem.readFileString(
+                path.join(path.dirname(worktreePath), aside[0]!, "unsaved.txt"),
+              ),
+              "keep",
+            );
+            assert.lengthOf(notices, 1);
+            assert.include(notices[0], aside[0]!);
+            return;
+          }
           assert.equal(
             yield* fileSystem.readFileString(path.join(worktreePath, "unsaved.txt")),
             "keep",

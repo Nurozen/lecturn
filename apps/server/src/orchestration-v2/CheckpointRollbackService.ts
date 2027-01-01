@@ -438,7 +438,14 @@ export const layer: Layer.Layer<
                 (_, exit) =>
                   Exit.isSuccess(exit)
                     ? reportMoved
-                    : fileSystem.remove(worktreePath, { recursive: true, force: true }).pipe(
+                    : holdsServerFiles(worktreePath, { force: false }).pipe(
+                        Effect.filterOrFail(
+                          (holds) => !holds,
+                          () => new Error(`The new folder ${HOLDS_SERVER_FILES}.`),
+                        ),
+                        Effect.andThen(
+                          fileSystem.remove(worktreePath, { recursive: true, force: true }),
+                        ),
                         Effect.andThen(fileSystem.rename(asidePath, worktreePath)),
                         Effect.catchCause((cause) =>
                           Effect.logWarning("Could not put a leftover worktree folder back", {

@@ -13,7 +13,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
-import { makeHoldsServerFiles } from "../auth/serverInternalPaths.ts";
+import { HOLDS_SERVER_FILES, makeHoldsServerFiles } from "../auth/serverInternalPaths.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
@@ -132,18 +132,21 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
     );
   // `git worktree add` refuses a non-empty target but accepts an empty one. Keep the folder
   // itself: Windows cannot remove a folder that is still a terminal's or provider's cwd.
-  const clearLeftovers = (worktreePath: string) =>
-    fileSystem
-      .readDirectory(worktreePath)
-      .pipe(
-        Effect.flatMap((entries) =>
-          Effect.forEach(
-            entries,
-            (entry) => fileSystem.remove(path.join(worktreePath, entry), { recursive: true }),
-            { discard: true },
-          ),
-        ),
-      );
+  const clearLeftovers = Effect.fn("restoreMissingWorktree.clearLeftovers")(function* (
+    worktreePath: string,
+    branch: string,
+  ) {
+    for (const entry of yield* fileSystem.readDirectory(worktreePath)) {
+      if (!LEFTOVER_WORKTREE_ENTRIES.has(entry)) continue;
+      if (yield* holdsServerFiles(worktreePath, { force: false }))
+        return yield* new WorktreeRecreateError({
+          worktreePath,
+          branch,
+          cause: new Error(`The folder ${HOLDS_SERVER_FILES}.`),
+        });
+      yield* fileSystem.remove(path.join(worktreePath, entry), { recursive: true });
+    }
+  });
   const taskFolders = yield* TaskFolders.TaskFolders;
 
   const resolveRecreateBase = Effect.fn("restoreMissingWorktree.resolveRecreateBase")(function* (
@@ -240,7 +243,7 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
             }).pipe(
               Effect.andThen(isLeftoverFolder(checkout.worktreePath)),
               Effect.flatMap((leftover) =>
-                leftover ? clearLeftovers(checkout.worktreePath) : Effect.void,
+                leftover ? clearLeftovers(checkout.worktreePath, branch) : Effect.void,
               ),
               Effect.andThen(
                 recreateMissingWorktree({
@@ -281,7 +284,7 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
       worktreePath,
       branch,
     });
-    yield* (leftover ? clearLeftovers(worktreePath) : Effect.void).pipe(
+    yield* (leftover ? clearLeftovers(worktreePath, branch) : Effect.void).pipe(
       Effect.andThen(
         recreateMissingWorktree({
           cwd: project.workspaceRoot,
