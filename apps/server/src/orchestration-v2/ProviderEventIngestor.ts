@@ -20,6 +20,7 @@ import {
   type RuntimeRequestId,
   ThreadId,
 } from "@lecturn/contracts";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -29,6 +30,7 @@ import * as SqlError from "effect/sql/SqlError";
 
 import { AgentScope } from "@lecturn/shared/AgentScope";
 import { modelSelectionsEqual } from "@lecturn/shared/model";
+import { causeErrorTag } from "@lecturn/shared/observability";
 import {
   ProviderTurnAnalytics,
   type ProviderTurnAnalyticsContext,
@@ -388,30 +390,51 @@ export const layer: Layer.Layer<
       },
     );
 
-    const stopFeedback = Effect.fn("ProviderEventIngestor.stopFeedback")(function* (
-      input: ProviderEventIngestInput,
-      providerTurnId: ProviderTurnId,
-      threadId = input.threadId,
-    ) {
-      const { runtimeRequests } = yield* projections.getThreadRecords(
-        threadId,
-        ["runtimeRequests"],
-        { runtimeRequestStatuses: ["pending"] },
-      );
-      const events = yield* Effect.forEach(
-        runtimeRequests.filter(
-          (request) => request.providerTurnId === providerTurnId && takesFeedback(request),
-        ),
-        (request) =>
-          makeDomainEvent(input, {
-            type: "runtime-request.updated",
-            threadId,
-            nodeId: request.nodeId,
-            payload: withoutFeedback(request),
+    /** The turn's end is already stored, so a failure here must not fail the run with it. */
+    const stopFeedback = Effect.fn("ProviderEventIngestor.stopFeedback")(
+      function* (
+        input: ProviderEventIngestInput,
+        providerTurnId: ProviderTurnId,
+        threadId: ThreadId,
+      ) {
+        const open = projections
+          .getThreadRecords(threadId, ["runtimeRequests"], { runtimeRequestStatuses: ["pending"] })
+          .pipe(
+            Effect.map(({ runtimeRequests }) =>
+              runtimeRequests.filter(
+                (request) => request.providerTurnId === providerTurnId && takesFeedback(request),
+              ),
+            ),
+          );
+        if ((yield* open).length === 0) return [];
+        // Read again and stored in one transaction, so an answer cannot land between and be undone.
+        return yield* eventSink.withProviderBatch(
+          Effect.gen(function* () {
+            const events = yield* Effect.forEach(yield* open, (request) =>
+              makeDomainEvent(input, {
+                type: "runtime-request.updated",
+                threadId,
+                nodeId: request.nodeId,
+                payload: withoutFeedback(request),
+              }),
+            );
+            return events.length === 0 ? [] : yield* eventSink.write({ events });
           }),
-      );
-      return events.length === 0 ? [] : yield* eventSink.write({ events });
-    });
+        );
+      },
+      (effect, _input, providerTurnId, threadId) =>
+        effect.pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterrupts(cause)
+              ? Effect.interrupt
+              : Effect.logWarning("Switching off feedback after a turn's end failed", {
+                  threadId,
+                  providerTurnId,
+                  error: causeErrorTag(cause),
+                }).pipe(Effect.as([])),
+          ),
+        ),
+    );
 
     /** Providers may reveal native subagent models late; lock full-row updates against concurrent thread commands. */
     const syncSubagentThreadModel = Effect.fn("ProviderEventIngestor.syncSubagentThreadModel")(
@@ -1058,22 +1081,11 @@ export const layer: Layer.Layer<
                 input.event.type !== "provider_turn.updated" ||
                 !hasEnded(input.event.providerTurn)
                   ? Effect.succeed(storedEvents)
-                  : // Read and stored in one transaction, so an answer cannot land between and be undone.
-                    eventSink
-                      .withProviderBatch(
-                        stopFeedback(input, input.event.providerTurn.id, input.event.threadId),
-                      )
-                      .pipe(
-                        Effect.map((changed) => [...storedEvents, ...changed]),
-                        Effect.mapError(
-                          (cause) =>
-                            new ProviderEventPublishError({
-                              providerSessionId: input.providerSessionId,
-                              eventCount: 1,
-                              cause,
-                            }),
-                        ),
-                      ),
+                  : stopFeedback(
+                      input,
+                      input.event.providerTurn.id,
+                      input.event.threadId ?? input.threadId,
+                    ).pipe(Effect.map((changed) => [...storedEvents, ...changed])),
               ),
               Effect.tap((storedEvents) =>
                 Effect.gen(function* () {

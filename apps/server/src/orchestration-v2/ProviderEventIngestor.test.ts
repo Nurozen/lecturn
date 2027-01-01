@@ -36,6 +36,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
@@ -1999,6 +2000,174 @@ layer("ProviderEventIngestorV2", (it) => {
         const answered = yield* Fiber.join(answers);
         assert.deepEqual(yield* asked.stored, answered);
       }),
+  );
+
+  const ingestorWith = (eventSink: EventSink.EventSinkV2["Service"]) =>
+    ProviderEventIngestor.ProviderEventIngestorV2.pipe(
+      Effect.provide(Layer.fresh(ProviderEventIngestor.layer)),
+      Effect.provideService(EventSink.EventSinkV2, eventSink),
+    );
+
+  it.effect.each(["no card", "a card that takes no feedback", "another turn's card"] as const)(
+    "ends a turn with %s open in one write",
+    (left) =>
+      Effect.gen(function* () {
+        const { eventSink, threadId, now, question, ingest, turnEnded } = yield* lateOpening(
+          "command",
+          left === "another turn's card" ? true : undefined,
+        );
+        const calls: Array<"write" | "transaction"> = [];
+        const ingestor = yield* ingestorWith({
+          ...eventSink,
+          write: (input) => {
+            calls.push("write");
+            return eventSink.write(input);
+          },
+          withProviderBatch: (effect) => {
+            calls.push("transaction");
+            return eventSink.withProviderBatch(effect);
+          },
+        });
+        if (left !== "no card") {
+          const { opening } =
+            left === "another turn's card"
+              ? question("asked", now, ProviderTurnId.make(`${threadId}:other-turn`))
+              : question("asked");
+          yield* Effect.forEach(opening, (event) => ingest(ingestor, event));
+        }
+        calls.length = 0;
+        yield* ingest(ingestor, turnEnded());
+        assert.deepEqual(calls, ["write"]);
+      }),
+  );
+
+  it.effect.each(["accept", "decline"] as const)(
+    "keeps the answer %s that arrives after the open cards were read",
+    (decision) =>
+      Effect.gen(function* () {
+        const { eventSink, question, ingest, turnEnded, answer } = yield* lateOpening(
+          "command",
+          true,
+        );
+        const asked = question("asked");
+        yield* Effect.forEach(asked.opening, (event) =>
+          Effect.flatMap(ingestorWith(eventSink), (ingestor) => ingest(ingestor, event)),
+        );
+        let answered: Effect.Success<typeof asked.stored> | undefined;
+        const ingestor = yield* ingestorWith({
+          ...eventSink,
+          withProviderBatch: (effect) =>
+            answer(asked.requestId, decision).pipe(
+              Effect.orDie,
+              Effect.tap((stored) =>
+                Effect.sync(() => {
+                  answered = stored;
+                }),
+              ),
+              Effect.andThen(eventSink.withProviderBatch(effect)),
+            ),
+        });
+        const stored = yield* ingest(ingestor, turnEnded());
+        assert.isDefined(answered);
+        assert.deepEqual(yield* asked.stored, answered);
+        assert.deepEqual(
+          stored.map(({ event }) => event.type),
+          ["provider-turn.updated"],
+        );
+      }),
+  );
+
+  it.effect.each(["a failed write", "a defect", "an unreadable card"] as const)(
+    "stores the turn's end despite %s when feedback is switched off",
+    (problem) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const { eventSink, threadId, providerTurnId, question, ingest, turnEnded } =
+          yield* lateOpening("command", true);
+        const asked = question("asked");
+        const broken = question("broken");
+        const text = "rm -rf build-output";
+        const ingestor = yield* ingestorWith({
+          ...eventSink,
+          write: (input) =>
+            problem === "an unreadable card" || input.events[0]?.type !== "runtime-request.updated"
+              ? eventSink.write(input)
+              : input.events[0].payload.responseCapability.type === "live" &&
+                  input.events[0].payload.responseCapability.supportsFeedback === true
+                ? eventSink.write(input)
+                : problem === "a defect"
+                  ? Effect.die(new Error(text))
+                  : Effect.fail(new EventSink.EventSinkWriteError({ eventCount: 1, cause: text })),
+        });
+        yield* Effect.forEach([...asked.opening, ...broken.opening], (event) =>
+          ingest(ingestor, event),
+        );
+        if (problem === "an unreadable card") {
+          yield* Effect.addFinalizer(() =>
+            sql`
+              DELETE FROM orchestration_v2_projection_runtime_requests
+              WHERE runtime_request_id = ${broken.requestId}
+            `.pipe(Effect.orDie),
+          );
+          yield* sql`
+            UPDATE orchestration_v2_projection_runtime_requests
+            SET payload_json = ${`{"kind":"${text}"}`}
+            WHERE runtime_request_id = ${broken.requestId}
+          `;
+        }
+        const warnings: Array<unknown> = [];
+        const stored = yield* ingest(ingestor, turnEnded()).pipe(
+          Effect.provide(
+            Logger.layer([
+              Logger.make(({ logLevel, message }) => {
+                if (logLevel === "Warn") warnings.push(message);
+              }),
+            ]),
+          ),
+        );
+        assert.deepEqual(
+          stored.map(({ event }) => event.type),
+          ["provider-turn.updated"],
+        );
+        assert.isTrue(yield* asked.takesFeedback);
+        assert.lengthOf(warnings, 1);
+        const logged = JSON.stringify(warnings);
+        assert.include(logged, threadId);
+        assert.include(logged, providerTurnId);
+        assert.notInclude(logged, text);
+      }),
+  );
+
+  it.effect("passes on an interrupt that arrives while feedback is being switched off", () =>
+    Effect.gen(function* () {
+      const { eventSink, question, ingest, turnEnded } = yield* lateOpening("command", true);
+      const asked = question("asked");
+      const reached = yield* Deferred.make<void>();
+      let hold = false;
+      const ingestor = yield* ingestorWith({
+        ...eventSink,
+        write: (input) =>
+          hold && input.events[0]?.type === "runtime-request.updated"
+            ? eventSink
+                .write(input)
+                .pipe(
+                  Effect.tap(Deferred.succeed(reached, undefined)),
+                  Effect.andThen(Effect.never),
+                )
+            : eventSink.write(input),
+      });
+      yield* Effect.forEach(asked.opening, (event) => ingest(ingestor, event));
+      hold = true;
+      const before = yield* eventSink.latestSequence();
+      const ends = yield* ingest(ingestor, turnEnded()).pipe(Effect.forkScoped);
+      yield* Deferred.await(reached);
+      yield* Fiber.interrupt(ends);
+      const exit = yield* Fiber.await(ends);
+      assert.isTrue(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause));
+      assert.equal(yield* eventSink.latestSequence(), before + 1, "only the turn's end is stored");
+      assert.deepEqual(yield* asked.stored, stillAsked);
+      assert.isTrue(yield* asked.takesFeedback);
+    }),
   );
 
   it.effect("persists a failed provider terminal as one expected error item", () =>
