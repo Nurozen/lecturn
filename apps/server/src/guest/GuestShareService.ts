@@ -33,6 +33,7 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import { base64UrlDecodeUtf8, base64UrlEncode, timingSafeEqualBase64Url } from "../auth/utils.ts";
@@ -44,7 +45,7 @@ import {
   resolveAttachmentPathById,
   threadHtmlRenderAttachmentIds,
 } from "../attachmentStore.ts";
-import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
+import { makeClientFiles, type OpenMediaFile, readMediaFileHeader } from "../assets/MediaFile.ts";
 import * as ServerConfig from "../config.ts";
 import { CloudManagedEndpointRuntime } from "../cloud/ManagedEndpointRuntime.ts";
 import * as CommandOutputHub from "../orchestration-v2/CommandOutputHub.ts";
@@ -171,11 +172,15 @@ export class GuestShareService extends Context.Service<
     readonly stream: (
       session: string,
     ) => Effect.Effect<Stream.Stream<GuestStreamEvent>, GuestShareAccessError>;
-    /** The file of an HTML render in the shared thread, and its title. */
+    /** The open file of an HTML render in the shared thread, and its title. */
     readonly render: (
       session: string,
       itemId: string,
-    ) => Effect.Effect<{ readonly path: string; readonly title: string }, GuestShareAccessError>;
+    ) => Effect.Effect<
+      { readonly path: string; readonly file: OpenMediaFile; readonly title: string },
+      GuestShareAccessError,
+      Scope.Scope
+    >;
     /** One item of the shared thread, as the owner's expanded row loads it, without file diffs. */
     readonly item: (
       session: string,
@@ -196,14 +201,19 @@ export class GuestShareService extends Context.Service<
       session: string,
       attachmentId: string,
     ) => Effect.Effect<
-      { readonly path: string; readonly attachment: ChatAttachment },
-      GuestShareAccessError
+      { readonly file: OpenMediaFile; readonly attachment: ChatAttachment },
+      GuestShareAccessError,
+      Scope.Scope
     >;
     /** An image on the host that an agent reply the guest sees shows, and its type. */
     readonly media: (
       session: string,
       path: string,
-    ) => Effect.Effect<{ readonly path: string; readonly mimeType: string }, GuestShareAccessError>;
+    ) => Effect.Effect<
+      { readonly file: OpenMediaFile; readonly mimeType: string },
+      GuestShareAccessError,
+      Scope.Scope
+    >;
   }
 >()("lecturn/guest/GuestShareService") {}
 
@@ -234,7 +244,7 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const managedEndpoint = yield* CloudManagedEndpointRuntime;
   const { attachmentsDir } = yield* ServerConfig.ServerConfig;
-  const isServerInternalPath = yield* makeIsServerInternalPath;
+  const clientFiles = yield* makeClientFiles;
   const fileSystem = yield* FileSystem.FileSystem;
   const random = yield* SecureRandom.SecureRandom;
   const analytics = yield* AnalyticsService.AnalyticsService;
@@ -690,6 +700,13 @@ const make = Effect.gen(function* () {
     return shared === null ? yield* unavailable : { thread, share, item: shared };
   });
 
+  /** The file to send, which closes with the request. */
+  const opened = <E, R>(open: Effect.Effect<OpenMediaFile | null, E, R>) =>
+    open.pipe(
+      Effect.mapError(() => unavailable),
+      Effect.filterOrFail(Predicate.isNotNull, () => unavailable),
+    );
+
   const render = Effect.fn("GuestShareService.render")(function* (session: string, itemId: string) {
     const { item } = yield* threadItem(session, itemId);
     if (item.type !== "dynamic_tool") return yield* unavailable;
@@ -700,7 +717,7 @@ const make = Effect.gen(function* () {
         ? null
         : resolveAttachmentPathById({ attachmentsDir, attachmentId });
     if (reference === undefined || path === null) return yield* unavailable;
-    return { path, title: reference.title };
+    return { path, file: yield* opened(clientFiles.openStored(path)), title: reference.title };
   });
 
   const item = Effect.fn("GuestShareService.item")(function* (session: string, itemId: string) {
@@ -795,8 +812,7 @@ const make = Effect.gen(function* () {
     const path =
       found === undefined ? null : resolveAttachmentPath({ attachmentsDir, attachment: found });
     if (found === undefined || path === null) return yield* unavailable;
-    const exists = yield* fileSystem.exists(path).pipe(Effect.orElseSucceed(() => false));
-    return exists ? { path, attachment: found } : yield* unavailable;
+    return { file: yield* opened(clientFiles.openStored(path)), attachment: found };
   });
 
   const media = Effect.fn("GuestShareService.media")(function* (session: string, path: string) {
@@ -814,17 +830,13 @@ const make = Effect.gen(function* () {
     ) {
       return yield* unavailable;
     }
-    if (yield* isServerInternalPath(path)) return yield* unavailable;
+    const realPath = yield* fileSystem.realPath(path).pipe(Effect.mapError(() => unavailable));
+    const file = yield* opened(clientFiles.open(realPath));
     // The bytes must be the image the name says, as for a guest's own upload.
-    const header = yield* fileSystem.open(path, { flag: "r" }).pipe(
-      Effect.flatMap((file) => file.readAlloc(GUEST_UPLOAD_HEADER_BYTES)),
-      Effect.scoped,
+    const header = yield* readMediaFileHeader(realPath, file, GUEST_UPLOAD_HEADER_BYTES).pipe(
       Effect.mapError(() => unavailable),
     );
-    if (Option.isNone(header) || !matchesImageSignature(mimeType, header.value)) {
-      return yield* unavailable;
-    }
-    return { path, mimeType };
+    return matchesImageSignature(mimeType, header) ? { file, mimeType } : yield* unavailable;
   });
 
   return GuestShareService.of({

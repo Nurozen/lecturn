@@ -4,11 +4,23 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
+import * as HostProcess from "@lecturn/shared/HostProcess";
 import * as Schema from "effect/Schema";
+
+import { isSameFile, isServerInternalFileError } from "../auth/serverInternalPaths.ts";
 
 const { O_CREAT, O_EXCL, O_RDONLY, O_RDWR, O_WRONLY } = NodeFS.constants;
 // A symlink swapped in is not followed and a pipe does not hang the open. Windows lacks both flags.
 const GUARDS = (NodeFS.constants.O_NOFOLLOW ?? 0) | (NodeFS.constants.O_NONBLOCK ?? 0);
+const O_NOFOLLOW_ANY = 0x20000000;
+/** For real paths. macOS also refuses a link in any folder, with a flag that excludes O_NOFOLLOW. */
+export const REAL_PATH_GUARDS =
+  HostProcess.Platform.defaultValue() === "darwin"
+    ? O_NOFOLLOW_ANY | NodeFS.constants.O_NONBLOCK
+    : GUARDS;
+
+/** Fails when the open file is not one to read or write. */
+type CheckFile = (handle: NodeFSP.FileHandle, filePath: string) => Promise<void>;
 
 /** The file's key, a random id, the time of a write that failed for good, and whether it is settled. */
 const COPY_NAME = /^([0-9a-f]{64})-[0-9a-f-]{36}(?:\.(\d+))?(\.done)?$/;
@@ -35,10 +47,10 @@ const remove = (filePath: string) => NodeFSP.rm(filePath, { force: true }).catch
 
 async function withFile<A>(
   filePath: string,
-  access: number,
+  flags: number,
   use: (handle: NodeFSP.FileHandle, stat: NodeFS.BigIntStats) => Promise<A>,
 ): Promise<A> {
-  const handle = await NodeFSP.open(filePath, access | GUARDS);
+  const handle = await NodeFSP.open(filePath, flags);
   try {
     const stat = await handle.stat({ bigint: true });
     if (!stat.isFile()) throw new Error("This is not a regular file.");
@@ -48,12 +60,11 @@ async function withFile<A>(
   }
 }
 
-export const readSnapshot = (filePath: string) =>
-  withFile(filePath, O_RDONLY, async (handle, stat) => ({
-    filePath,
-    inode: String(stat.ino),
-    bytes: await handle.readFile(),
-  }));
+export const readSnapshot = (filePath: string, checkFile: CheckFile) =>
+  withFile(filePath, O_RDONLY | REAL_PATH_GUARDS, async (handle, stat) => {
+    await checkFile(handle, filePath);
+    return { filePath, inode: String(stat.ino), bytes: await handle.readFile() };
+  });
 type FileSnapshot = Awaited<ReturnType<typeof readSnapshot>>;
 
 /** Writes over the file without emptying it first, and returns when the text is on the disk. */
@@ -164,7 +175,7 @@ export async function replaceFile(
   file: FileSnapshot,
   next: Buffer,
   refuseChanged: boolean,
-  checkPath: () => Promise<void>,
+  checkFile: CheckFile,
 ): Promise<Replacement> {
   let copyPath: string;
   try {
@@ -175,10 +186,11 @@ export async function replaceFile(
   let keep = false;
   try {
     // Opened only now, so a change made while the copy was written is seen.
-    return await withFile(file.filePath, O_RDWR, async (handle): Promise<Replacement> => {
-      const current = await handle.readFile();
+    const flags = O_RDWR | REAL_PATH_GUARDS;
+    return await withFile(file.filePath, flags, async (handle): Promise<Replacement> => {
       // The folders above can have changed while the copy was written.
-      await checkPath();
+      await checkFile(handle, file.filePath);
+      const current = await handle.readFile();
       if (refuseChanged && !current.equals(file.bytes)) return { outcome: "changed", current };
       try {
         await overwrite(handle, next);
@@ -208,17 +220,33 @@ export async function replaceFile(
   }
 }
 
-/** Fails with EEXIST when there is a file. A file that it cannot finish is removed again. */
-export const createFile = (filePath: string, bytes: Buffer) =>
-  withFile(filePath, O_WRONLY | O_CREAT | O_EXCL, async (handle, { dev, ino }) => {
+/** Removes the file whose writing failed. False when that is in doubt and it stays. */
+const removeMade = (made: NodeFSP.FileHandle, filePath: string) =>
+  withFile(filePath, O_RDONLY | REAL_PATH_GUARDS, async (handle, stat) => {
+    if (stat.ino === 0n || !isSameFile(stat, await made.stat({ bigint: true }))) return false;
+    await NodeFSP.rm(filePath);
+    return true;
+  }).catch(() => false);
+
+/** Undefined when it is done. `isLeft` tells that an unfinished file was not removed. */
+export async function createFile(filePath: string, bytes: Buffer, checkFile: CheckFile) {
+  const flags = O_WRONLY | O_CREAT | O_EXCL | REAL_PATH_GUARDS;
+  let isLeft = false;
+  return withFile(filePath, flags, async (handle) => {
     try {
+      await checkFile(handle, filePath);
       await overwrite(handle, bytes);
     } catch (error) {
-      const there = await NodeFSP.lstat(filePath, { bigint: true }).catch(() => undefined);
-      if (there?.ino === ino && there.dev === dev) await remove(filePath);
+      // A refused file stays, as its path may lead to another one when it is removed. Opening and
+      // closing a database would end the locks that this process has on it.
+      isLeft =
+        isServerInternalFileError(error) ||
+        NodePath.basename(filePath).toLowerCase().includes(".sqlite") ||
+        !(await removeMade(handle, filePath));
       throw error;
     }
-  });
+  }).catch((cause: unknown) => ({ cause, isLeft }));
+}
 
 /** After a good save, what earlier ones left behind must never be put back. */
 export async function forgetStoppedSaves(folder: string, filePath: string): Promise<void> {
@@ -230,7 +258,7 @@ export async function forgetStoppedSaves(folder: string, filePath: string): Prom
 
 /** Undefined when the server stopped while writing the copy, and so before it touched the file. */
 export const readCopy = (copyPath: string) =>
-  withFile(copyPath, O_RDONLY, async (handle, { size, mtimeMs }) => {
+  withFile(copyPath, O_RDONLY | GUARDS, async (handle, { size, mtimeMs }) => {
     const start = Buffer.alloc(MAX_HEADER_BYTES);
     await handle.read(start, 0, start.length, 0);
     const textStart = start.indexOf("\n") + 1;
@@ -263,7 +291,8 @@ export type Copy = NonNullable<Awaited<ReturnType<typeof readCopy>>>;
 export async function settleCopy(copy: Copy, write: boolean) {
   const { copyPath, filePath, old, next, failedAt } = copy;
   if ((await NodeFSP.realpath(filePath)) !== filePath) throw new Error("The file has moved.");
-  return withFile(filePath, write ? O_RDWR : O_RDONLY, async (handle, stat) => {
+  const flags = (write ? O_RDWR : O_RDONLY) | REAL_PATH_GUARDS;
+  return withFile(filePath, flags, async (handle, stat) => {
     const now = await handle.readFile();
     if (now.equals(old) || now.equals(next)) {
       await remove(copyPath);

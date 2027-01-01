@@ -2,10 +2,21 @@
 // or non-blocking open flags, and the response must keep the validated descriptor.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 
 import * as NodeStream from "@effect/platform-node/NodeStream";
 import * as Effect from "effect/Effect";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
+
+import {
+  isRefusedAs,
+  isSameFile,
+  logRefusal,
+  makeIsServerInternalPath,
+  makeServerInternalFiles,
+  type ServerInternalFileError,
+} from "../auth/serverInternalPaths.ts";
 
 class MediaFileOpenError extends Schema.TaggedError<MediaFileOpenError>()("MediaFileOpenError", {
   path: Schema.String,
@@ -44,21 +55,23 @@ const realpathLikeFileSystem = (filePath: string) =>
     NodeFS.realpath(filePath, (error, resolved) => (error ? reject(error) : resolve(resolved)));
   });
 
+interface FileIdentity {
+  readonly device: string;
+  readonly inode: string;
+}
+
 export const openMediaFile = Effect.fn("openMediaFile")(function* (
   filePath: string,
-  identity?: { readonly device: string; readonly inode: string },
+  identity?: FileIdentity,
+  allowsNoNumber = false,
 ) {
   return yield* Effect.acquireRelease(
     Effect.tryPromise({
       try: async () => {
         const before = await NodeFSP.lstat(filePath, { bigint: true });
-        if (!before.isFile() || before.ino === 0n) return null;
-        if (
-          identity &&
-          (before.dev.toString() !== identity.device || before.ino.toString() !== identity.inode)
-        ) {
-          return null;
-        }
+        if (!before.isFile() || (before.ino === 0n && !allowsNoNumber)) return null;
+        const { device, inode } = identity ?? { device: before.dev, inode: before.ino };
+        if (!isSameFile(before, { dev: BigInt(device), ino: BigInt(inode) })) return null;
 
         // Windows lacks these flags; the descriptor/path identity checks still apply.
         const handle = await NodeFSP.open(
@@ -70,17 +83,11 @@ export const openMediaFile = Effect.fn("openMediaFile")(function* (
         let accepted = false;
         try {
           const info = await handle.stat({ bigint: true });
-          if (!info.isFile() || info.dev !== before.dev || info.ino !== before.ino) return null;
-          if (
-            identity &&
-            (info.dev.toString() !== identity.device || info.ino.toString() !== identity.inode)
-          ) {
-            return null;
-          }
-          // Match FileSystem.realPath's JS behavior; native realpath expands Windows 8.3 names too.
+          if (!info.isFile() || !isSameFile(info, before)) return null;
+          // Callers pass real paths. On Windows theirs are native ones, which this leaves as they are.
           if ((await realpathLikeFileSystem(filePath)) !== filePath) return null;
           const after = await NodeFSP.lstat(filePath, { bigint: true });
-          if (!after.isFile() || info.dev !== after.dev || info.ino !== after.ino) return null;
+          if (!after.isFile() || !isSameFile(info, after)) return null;
           accepted = true;
           return { handle, info } satisfies OpenMediaFile;
         } finally {
@@ -91,6 +98,49 @@ export const openMediaFile = Effect.fn("openMediaFile")(function* (
     }),
     (file) => (file ? Effect.promise(() => file.handle.close()) : Effect.void),
   );
+});
+
+/** Opens files to send to clients. Null also stands for one of the server's own files. */
+export const makeClientFiles = Effect.gen(function* () {
+  const isServerInternalPath = yield* makeIsServerInternalPath;
+  const serverFiles = yield* makeServerInternalFiles;
+  /** Only to measure: a file that is sent is opened with `open`. */
+  const look = Effect.fn("lookAtClientFile")(function* (filePath: string, identity?: FileIdentity) {
+    // The path decides first, so that a database is not opened: closing it ends SQLite's locks.
+    return (yield* isServerInternalPath(filePath))
+      ? null
+      : yield* openMediaFile(filePath, identity, true);
+  });
+  /** Fails when the open file could not be told from the server's own. */
+  const open = (filePath: string, identity?: FileIdentity) =>
+    look(filePath, identity).pipe(
+      Effect.filterOrFail(Predicate.isNotNull, () => null),
+      Effect.tap((file) =>
+        Effect.tryPromise({
+          try: () => serverFiles.refuse(file.handle, filePath),
+          catch: (error) => error as ServerInternalFileError,
+        }),
+      ),
+      // Another program can replace the file by renaming while it is opened here.
+      Effect.retry({
+        times: 1,
+        while: (error) => error === null || isRefusedAs(error, "replaced"),
+      }),
+      Effect.tapError((error) => logRefusal(filePath, error)),
+      Effect.catchIf(
+        (error) => error === null || isRefusedAs(error, "own"),
+        () => Effect.succeed(null),
+      ),
+    );
+  /** For a file that the server wrote: a link is refused in its place, but not for its folder. */
+  const openStored = Effect.fn("openStoredFile")(function* (filePath: string) {
+    const folder = yield* Effect.tryPromise({
+      try: () => realpathLikeFileSystem(NodePath.dirname(filePath)),
+      catch: (cause) => new MediaFileOpenError({ path: filePath, cause }),
+    });
+    return yield* open(NodePath.join(folder, NodePath.basename(filePath)));
+  });
+  return { look, open, openStored };
 });
 
 /** Identity, size and nanosecond times, so it moves whenever the file is edited or replaced. */

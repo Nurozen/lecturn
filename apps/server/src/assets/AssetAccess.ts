@@ -67,9 +67,11 @@ import * as NativeAppIconResolver from "./NativeAppIconResolver.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import { extractIcnsPng } from "./icns.ts";
 import {
+  makeClientFiles,
   mediaFileRevision,
   openMediaFile,
   readMediaFileHeader,
+  streamMediaFile,
   type OpenMediaFile,
 } from "./MediaFile.ts";
 import * as WorkspacePreviewRevisions from "./WorkspacePreviewRevisions.ts";
@@ -283,11 +285,17 @@ function decodeRelativePath(value: string): string | null {
   }
 }
 
-export const readMcpAppHtml = Effect.fn("AssetAccess.readMcpAppHtml")(function* (filePath: string) {
+export const readMcpAppHtml = Effect.fn("AssetAccess.readMcpAppHtml")(function* (
+  filePath: string,
+  file?: OpenMediaFile,
+) {
   const fileSystem = yield* FileSystem.FileSystem;
   // Allow space for stored CSP tags, but bound reads if the attachment grows after minting.
   const limit = MCP_APP_MAX_HTML_BYTES + 128 * 1024;
-  const chunks = yield* Stream.runCollect(fileSystem.stream(filePath, { bytesToRead: limit + 1 }));
+  const body = file && streamMediaFile(file, 0n, BigInt(limit + 1));
+  const chunks = yield* body
+    ? Stream.runCollect(body)
+    : Stream.runCollect(fileSystem.stream(filePath, { bytesToRead: limit + 1 }));
   const size = chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
   if (size > limit) return null;
   const bytes = new Uint8Array(size);
@@ -313,17 +321,27 @@ const readToolOutputImage = Effect.fn("AssetAccess.readToolOutputImage")(functio
     : { mimeType: image.mimeType, bytes: Buffer.from(image.data, "base64") };
 });
 
+/** The open file, which the response is then read from. Null when a client may not have it. */
+const openClientFile = (filePath: string, kind: "open" | "openStored" = "open") =>
+  makeClientFiles.pipe(
+    Effect.flatMap((files) => files[kind](filePath)),
+    Effect.tapErrorTag("MediaFileOpenError", (cause) => Effect.logError(cause.message, cause)),
+    Effect.orElseSucceed(() => null),
+  );
+
 // Browsers cannot draw .icns; serve its embedded PNG.
 const projectFaviconAsset = Effect.fn("AssetAccess.projectFaviconAsset")(function* (
   filePath: string,
 ) {
   // Checked again here: a link can be repointed after its URL was issued.
   if (!isProjectFaviconPath(filePath)) return null;
+  const file = yield* openClientFile(filePath);
+  if (!file) return null;
   if (!filePath.toLowerCase().endsWith(".icns")) {
-    return { kind: "file", path: filePath } satisfies ResolvedAsset;
+    return { kind: "file", path: filePath, file } satisfies ResolvedAsset;
   }
-  const fileSystem = yield* FileSystem.FileSystem;
-  const bytes = yield* fileSystem.readFile(filePath).pipe(
+  const body = streamMediaFile(file, 0n, file.info.size) ?? Stream.empty;
+  const bytes = yield* Stream.mkUint8Array(body).pipe(
     Effect.tapError((cause) =>
       Effect.logError("Failed to read project icon image.", { filePath, cause }),
     ),
@@ -428,13 +446,12 @@ const readImageDimensionsFromOpenFile = (filePath: string, file: OpenMediaFile) 
   );
 
 // Non-blocking open prevents swapped-in FIFOs from hanging the request.
-const readImageDimensionsFromHeader = (filePath: string) =>
-  openMediaFile(filePath).pipe(
+const readImageDimensionsFromHeader = (filePath: string, kind?: "open" | "openStored") =>
+  openClientFile(filePath, kind).pipe(
     Effect.flatMap((file) =>
       file === null ? Effect.succeed(null) : readImageDimensionsFromOpenFile(filePath, file),
     ),
     Effect.scoped,
-    Effect.orElseSucceed((): ImageDimensions | null => null),
   );
 
 const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMediaFileAsset")(
@@ -484,9 +501,11 @@ const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMe
       return yield* new AssetPreviewTypeValidationError({ resource: input.resource });
     }
     const wantsDimensions = HEADER_IMAGE_EXTENSIONS.has(path.extname(canonicalFile).toLowerCase());
-    const opened = yield* openMediaFile(canonicalFile).pipe(
+    const clientFiles = yield* makeClientFiles;
+    const opened = yield* clientFiles.open(canonicalFile).pipe(
       Effect.flatMap((file) =>
-        file === null
+        // Its URL names the file by its number.
+        file === null || file.info.ino === 0n
           ? Effect.succeed(null)
           : Effect.map(
               wantsDimensions
@@ -774,10 +793,7 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
           ? inlinePreviewMimeTypeForExtension(extension)
           : undefined;
       if (!isGenericFile) {
-        imageDimensions = yield* fileSystem.realPath(attachmentPath).pipe(
-          Effect.flatMap(readImageDimensionsFromHeader),
-          Effect.orElseSucceed(() => null),
-        );
+        imageDimensions = yield* readImageDimensionsFromHeader(attachmentPath, "openStored");
       }
       const download = isGenericFile && !isVideo && inlinePreviewMimeType === undefined;
       // A client-named type is kept only where it cannot make the bytes render as a document.
@@ -1031,23 +1047,12 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
       attachmentId: claims.attachmentId,
     });
     if (!attachmentPath) return null;
-    const fileSystem = yield* FileSystem.FileSystem;
-    const info = yield* ProjectFaviconResolver.optionOnNotFound(
-      fileSystem.stat(attachmentPath),
-    ).pipe(
-      Effect.tapError((cause) =>
-        Effect.logError("Failed to inspect attachment asset.", {
-          attachmentId: claims.attachmentId,
-          path: attachmentPath,
-          cause,
-        }),
-      ),
-      Effect.orElseSucceed(() => Option.none()),
-    );
-    return Option.isSome(info) && info.value.type === "File"
+    const file = yield* openClientFile(attachmentPath, "openStored");
+    return file
       ? ({
           kind: "file",
           path: attachmentPath,
+          file,
           ...(claims.download ? { download: true } : {}),
           ...(claims.fileName !== undefined ? { fileName: claims.fileName } : {}),
           ...(claims.mimeType !== undefined ? { mimeType: claims.mimeType } : {}),
@@ -1139,8 +1144,9 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
       ? "application/octet-stream"
       : hostPreviewMimeTypeFromExtension(path.extname(canonicalFile));
     if (!mimeType) return null;
-    const file = yield* openMediaFile(canonicalFile, claims).pipe(
-      Effect.tapError((cause) =>
+    const clientFiles = yield* makeClientFiles;
+    const file = yield* clientFiles.open(canonicalFile, claims).pipe(
+      Effect.tapErrorTag("MediaFileOpenError", (cause) =>
         Effect.logError("Failed to open canonical media file.", { filePath: canonicalFile, cause }),
       ),
       Effect.orElseSucceed(() => null),
@@ -1162,9 +1168,9 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
       relativePath: claims.relativePath,
     });
     // Checked again here: a link can be repointed after its URL was issued.
-    return exactWorkspaceFile && isWorkspacePreviewEntryPath(exactWorkspaceFile)
-      ? ({ kind: "file", path: exactWorkspaceFile } satisfies ResolvedAsset)
-      : null;
+    if (!exactWorkspaceFile || !isWorkspacePreviewEntryPath(exactWorkspaceFile)) return null;
+    const file = yield* openClientFile(exactWorkspaceFile);
+    return file ? ({ kind: "file", path: exactWorkspaceFile, file } satisfies ResolvedAsset) : null;
   }
   if (!isPreviewDependencyPath(decodedPath, path)) return null;
   const joinedRelativePath =
@@ -1186,7 +1192,13 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
     previewBaseRelativePath: claims.baseRelativePath,
     previewEntry: decodedPath === claims.entryFileName,
   });
-  return workspaceFile
-    ? ({ kind: "file", path: workspaceFile, renderIntent: "file-preview" } satisfies ResolvedAsset)
+  const file = workspaceFile ? yield* openClientFile(workspaceFile) : null;
+  return workspaceFile && file
+    ? ({
+        kind: "file",
+        path: workspaceFile,
+        file,
+        renderIntent: "file-preview",
+      } satisfies ResolvedAsset)
     : null;
 });
