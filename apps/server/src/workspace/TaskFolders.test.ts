@@ -1037,7 +1037,10 @@ it.live.each(
   ),
 );
 
-it.live("leaves Git's entry of another missing worktree when a checkout is already gone", () =>
+it.live.each([
+  { gone: "is already gone" },
+  ...(symlinksSupported ? [{ gone: "is a link that leads nowhere" }] : []),
+])("drops only Git's entry of a checkout that $gone", ({ gone }) =>
   withState((state) =>
     Effect.gen(function* () {
       const { fileSystem, path, tmp, run, repository } = yield* fixture;
@@ -1049,7 +1052,10 @@ it.live("leaves Git's entry of another missing worktree when a checkout is alrea
       const other = path.join(tmp, "other");
       yield* run(api, "worktree", "add", "-q", "-b", "other", other);
       yield* fileSystem.rename(other, `${other}-off`);
-      yield* fileSystem.remove(path.join(taskFolder.root, "api"), { recursive: true });
+      const checkout = path.join(taskFolder.root, "api");
+      yield* fileSystem.remove(checkout, { recursive: true });
+      if (gone === "is a link that leads nowhere")
+        yield* fileSystem.symlink(path.join(tmp, "nowhere"), checkout);
 
       const { kept } = yield* (yield* TaskFolders.TaskFolders).remove({
         root: taskFolder.root,

@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import type * as PlatformError from "effect/PlatformError";
 
 import { HOLDS_SERVER_FILES } from "../auth/serverInternalPaths.ts";
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
@@ -112,14 +113,12 @@ const refuseLocked = Effect.fn("WorktreeRemoval.refuseLocked")(function* (
   );
 });
 
-/** Only an entry that is not there counts: a link that leads nowhere is there. */
-const isMissing = Effect.fn("WorktreeRemoval.isMissing")(function* (target: string) {
-  const fileSystem = yield* FileSystem.FileSystem;
-  return yield* fileSystem.lstat(target).pipe(
+/** Whether a look at a path finds nothing there; one that fails otherwise finds something. */
+const isMissing = (look: Effect.Effect<unknown, PlatformError.PlatformError>) =>
+  look.pipe(
     Effect.as(false),
     Effect.catch((error) => Effect.succeed(error.reason._tag === "NotFound")),
   );
-});
 
 interface MissingPlace {
   /** The nearest folder that exists, and what is missing below it. */
@@ -162,11 +161,12 @@ export const dropMissingWorktree = Effect.fn("WorktreeRemoval.dropMissingWorktre
   const { stdout } = yield* input.execute({
     operation: input.operation,
     cwd: input.cwd,
-    args: ["rev-parse", "--git-common-dir"],
+    // A relative answer would count from the real folder, not from a link to it.
+    args: ["rev-parse", "--path-format=absolute", "--git-common-dir"],
   });
   // A relative `gitdir` counts from the entry's real folder.
   const entries = yield* fileSystem
-    .realPath(path.resolve(input.cwd, stdout.trim(), "worktrees"))
+    .realPath(path.join(stdout.trim(), "worktrees"))
     .pipe(Effect.option);
   if (Option.isNone(entries)) return;
   const platform = yield* HostProcess.Platform;
@@ -196,8 +196,9 @@ export const dropMissingWorktree = Effect.fn("WorktreeRemoval.dropMissingWorktre
     )
       continue;
     yield* refuseLocked(input, adminDir);
-    // A disk can be connected, or a link turned, since the folder was looked for.
-    if (!(yield* isMissing(input.worktreePath)))
+    // A disk can be connected, or a link turned, since the folder was looked for. A link that leads
+    // nowhere, as one left where the worktree was moved from, is no folder.
+    if (!(yield* isMissing(fileSystem.stat(input.worktreePath))))
       return yield* refuse(`'${input.worktreePath}' is there again, so nothing was removed`);
     return yield* fileSystem
       .remove(adminDir, { recursive: true })
@@ -234,7 +235,7 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
     .realPath(input.worktreePath)
     .pipe(
       Effect.catch((cause) =>
-        Effect.flatMap(isMissing(input.worktreePath), (missing) =>
+        Effect.flatMap(isMissing(fileSystem.lstat(input.worktreePath)), (missing) =>
           missing
             ? Effect.succeed(null)
             : Effect.fail(
@@ -333,7 +334,11 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
   );
   const commonDir = path.resolve(
     input.cwd,
-    (yield* gitOutput(input.cwd, ["rev-parse", "--git-common-dir"])).trim(),
+    (yield* gitOutput(input.cwd, [
+      "rev-parse",
+      "--path-format=absolute",
+      "--git-common-dir",
+    ])).trim(),
   );
   const pointsBack = yield* fileSystem.readFileString(path.join(adminDir, "gitdir")).pipe(
     // Folders, not `.git` files: a hard-linked copy of the checkout shares its `.git` file.

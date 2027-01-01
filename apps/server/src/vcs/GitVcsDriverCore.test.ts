@@ -9844,6 +9844,44 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
       );
 
+      it.effect.skipIf(!symlinksSupported)("also goes when it was moved and a link was left", () =>
+        Effect.gen(function* () {
+          const { cwd, task, driver, diskOn } = yield* makeMissing();
+          yield* diskOn;
+          NodeFS.renameSync(task, `${task}-moved`);
+          NodeFS.symlinkSync(`${task}-moved`, task);
+
+          yield* driver.removeWorktree({ cwd, path: task, force: true });
+
+          assert.isFalse(NodeFS.existsSync(`${task}-moved`));
+          const listed = yield* list(cwd);
+          assert.notInclude(listed, "feature/task");
+          assert.include(listed, "feature/other");
+        }),
+      );
+
+      it.effect.skipIf(!symlinksSupported)(
+        "goes from its own repository when the project is a link to a subfolder",
+        () =>
+          Effect.gen(function* () {
+            const { cwd, task, other, driver, diskOn } = yield* makeMissing();
+            // Counted from the link, Git's relative answer would name this repository.
+            const neighbour = yield* makeTmpDir();
+            yield* initRepoWithCommit(neighbour);
+            NodeFS.mkdirSync(NodePath.join(cwd, "sub"));
+            const project = NodePath.join(neighbour, "project");
+            NodeFS.symlinkSync(NodePath.join(cwd, "sub"), project);
+
+            yield* driver.removeWorktree({ cwd: project, path: task });
+            assert.notInclude(yield* list(cwd), "feature/task");
+            yield* diskOn;
+            yield* driver.removeWorktree({ cwd: project, path: other, force: true });
+
+            assert.isFalse(NodeFS.existsSync(other));
+            assert.notInclude(yield* list(cwd), "feature/other");
+          }),
+      );
+
       it.effect("keeps a locked entry and refuses like Git", () =>
         Effect.gen(function* () {
           const { cwd, task, driver, entries } = yield* makeMissing();
