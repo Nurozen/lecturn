@@ -17,20 +17,25 @@ import { expandHomePath } from "@lecturn/provider-core/server/pathExpansion";
 import * as HostProcess from "@lecturn/shared/HostProcess";
 import * as KeyedLock from "@lecturn/shared/KeyedLock";
 import { isNetworkPath } from "@lecturn/shared/path";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Result from "effect/Result";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Schema from "effect/Schema";
 
-import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
+import { makeIsServerInternalPath, UNFINISHED_SAVES_FOLDER } from "../auth/serverInternalPaths.ts";
+import * as ServerConfig from "../config.ts";
 import * as KnownWorkspaces from "./KnownWorkspaces.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
 import { fileHeaderMimeType } from "./fileHeaderMimeType.ts";
 import { toHostDrivePath } from "./hostDrivePath.ts";
+import * as UnfinishedSaves from "./unfinishedSaves.ts";
 
 const PROJECT_READ_FILE_MAX_BYTES = 1024 * 1024;
 
@@ -57,6 +62,7 @@ export class WorkspaceFileSystemOperationError extends Schema.TaggedError<Worksp
       "make-directory",
       "write-file",
     ]),
+    serverDiskUnwritable: Schema.optional(Schema.Boolean),
     cause: Schema.Defect(),
   },
 ) {
@@ -155,60 +161,21 @@ export class WorkspaceFileSystem extends Context.Service<
 
 const UTF8_BOM = "\uFEFF";
 
-const openWriteTargetForRead = (filePath: string) =>
-  NodeFSP.open(
-    filePath,
-    // O_NONBLOCK keeps a FIFO with no writer from hanging the save.
-    NodeFS.constants.O_RDONLY |
-      (NodeFS.constants.O_NOFOLLOW ?? 0) |
-      (NodeFS.constants.O_NONBLOCK ?? 0),
-  );
+const hasUtf8Bom = (bytes: Buffer) => bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
 
 /** A BOM is left out, since reads drop it and writes keep it. */
-function withoutUtf8Bom(bytes: Buffer): Buffer {
-  const hasBom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
-  return hasBom ? bytes.subarray(3) : bytes;
-}
-
 const textVersion = (bytes: Buffer): string =>
-  NodeCrypto.createHash("sha256").update(withoutUtf8Bom(bytes)).digest("hex");
+  NodeCrypto.createHash("sha256")
+    .update(hasUtf8Bom(bytes) ? bytes.subarray(3) : bytes)
+    .digest("hex");
 
-/** Undefined when it cannot be told: the file is unreadable, or not a file. */
-async function currentTextVersion(filePath: string): Promise<string | undefined> {
-  const handle = await openWriteTargetForRead(filePath).catch(
-    (error: NodeJS.ErrnoException) => error.code,
-  );
-  if (handle === "ENOENT") return PROJECT_FILE_ABSENT_VERSION;
-  if (handle === undefined || typeof handle === "string") return undefined;
-  try {
-    if (!(await handle.stat()).isFile()) return undefined;
-    // In chunks, since the file on disk can be of any size.
-    const hash = NodeCrypto.createHash("sha256");
-    let isStart = true;
-    for await (const chunk of handle.createReadStream({ autoClose: false })) {
-      hash.update(isStart ? withoutUtf8Bom(chunk) : chunk);
-      isStart = false;
-    }
-    return hash.digest("hex");
-  } catch {
-    return undefined;
-  } finally {
-    await handle.close();
-  }
-}
+const SERVER_DISK_CODES: ReadonlyArray<unknown> = ["ENOSPC", "EDQUOT", "EROFS"];
 
-async function startsWithUtf8Bom(filePath: string): Promise<boolean> {
-  const handle = await openWriteTargetForRead(filePath).catch(() => null);
-  if (!handle) return false;
-  try {
-    const { bytesRead, buffer } = await handle.read(Buffer.alloc(3), 0, 3, 0);
-    return bytesRead === 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf;
-  } catch {
-    return false;
-  } finally {
-    await handle.close();
-  }
-}
+class StoppedSaveError extends Schema.TaggedError<StoppedSaveError>()("StoppedSaveError", {
+  cause: Schema.Defect(),
+}) {}
+const tryStoppedSave = <A>(run: () => Promise<A>) =>
+  Effect.tryPromise({ try: run, catch: (cause) => new StoppedSaveError({ cause }) });
 
 /** @public */
 export const make = Effect.gen(function* () {
@@ -220,6 +187,70 @@ export const make = Effect.gen(function* () {
   const isServerInternalPath = yield* makeIsServerInternalPath;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const writeLocks = yield* KeyedLock.make<string>();
+  const copiesFolder = path.join(
+    (yield* ServerConfig.ServerConfig).stateDir,
+    UNFINISHED_SAVES_FOLDER,
+  );
+  const copies = yield* Effect.promise(() => UnfinishedSaves.listCopies(copiesFolder));
+  /** Files that a stopped save may have left half written, by `copyKey`. */
+  const unsettled = new Map<string, Deferred.Deferred<void>>();
+  for (const { key, settled } of copies) {
+    if (key && !settled) unsettled.set(key, yield* Deferred.make<void>());
+  }
+
+  const settleStoppedSave = Effect.fn("WorkspaceFileSystem.settleStoppedSave")(
+    function* (copyPath: string, key: string) {
+      const copy = yield* tryStoppedSave(() => UnfinishedSaves.readCopy(copyPath));
+      if (!copy) return yield* tryStoppedSave(() => NodeFSP.rm(copyPath, { force: true }));
+      const settle = (write: boolean) =>
+        tryStoppedSave(() => UnfinishedSaves.settleCopy(copy, write));
+      // Looks without the lock first, as a folder that hangs must not hold up a save.
+      let state = yield* settle(false);
+      if (state === "stopped") {
+        state = yield* writeLocks.withLock(
+          copy.filePath,
+          Effect.suspend(() =>
+            unsettled.has(key) ? settle(true) : Effect.succeed("stopped" as const),
+          ).pipe(Effect.uninterruptible),
+        );
+      }
+      if (state === "whole" || state === "stopped") return;
+      yield* Effect.logWarning(
+        state === "put back"
+          ? "The server stopped during a save. The file has its old text again."
+          : "The server stopped during a save. The file looks changed since, so it stays as it is.",
+        { file: copy.filePath, copyWithBothTexts: `${copyPath}.done` },
+      );
+    },
+    (effect, copyPath) =>
+      effect.pipe(
+        Effect.catch(({ cause }) =>
+          Effect.logWarning("A copy of a stopped save could not be used.", { copyPath, cause }),
+        ),
+      ),
+  );
+  if (copies.length > 0) {
+    yield* Effect.gen(function* () {
+      // One at a time: folders that hang would else take all of Node's file threads.
+      for (const { copyPath, key, settled } of copies) {
+        if (settled) continue;
+        if (key) yield* settleStoppedSave(copyPath, key);
+        else yield* Effect.logWarning("Not a copy of a stopped save.", { copyPath });
+        const waiting = key && unsettled.get(key);
+        if (waiting) yield* Deferred.succeed(waiting, undefined);
+      }
+      const now = yield* Clock.currentTimeMillis;
+      yield* Effect.promise(() => UnfinishedSaves.removeExpiredCopies(copiesFolder, now));
+    }).pipe(Effect.forkScoped);
+  }
+
+  /** Reads and saves of such a file wait for its old text, but go on when its folder hangs. */
+  const awaitPutBack = Effect.fnUntraced(function* (filePath: string) {
+    const waiting = unsettled.size > 0 && unsettled.get(UnfinishedSaves.copyKey(filePath));
+    if (!waiting) return;
+    yield* Deferred.await(waiting).pipe(Effect.timeoutOption("3 seconds"));
+    yield* Deferred.succeed(waiting, undefined);
+  });
 
   const toHostPath = (requestedPath: string) =>
     toHostDrivePath(requestedPath).pipe(
@@ -454,6 +485,7 @@ export const make = Effect.gen(function* () {
         relativePath: input.relativePath,
       });
     }
+    yield* awaitPutBack(realTargetPath);
 
     return yield* Effect.acquireUseRelease(
       Effect.tryPromise({
@@ -651,14 +683,26 @@ export const make = Effect.gen(function* () {
     target: Effect.Success<ReturnType<typeof resolveWriteTarget>>,
   ) {
     const realTargetPath = target.realTargetPath;
-    const replacesFile = yield* fileSystem
-      .exists(realTargetPath)
-      .pipe(Effect.orElseSucceed(() => false));
+    const failed = (cause: unknown, serverDiskUnwritable?: boolean) =>
+      new WorkspaceFileSystemOperationError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+        resolvedPath: realTargetPath,
+        operationPath: realTargetPath,
+        operation: "write-file",
+        serverDiskUnwritable,
+        cause,
+      });
+    const current = yield* Effect.tryPromise({
+      try: () => UnfinishedSaves.readSnapshot(realTargetPath),
+      catch: (cause) => failed(cause),
+    }).pipe(Effect.result);
+    const existing = Result.isSuccess(current) ? current.success : undefined;
+    const isAbsent =
+      Result.isFailure(current) &&
+      (current.failure.cause as NodeJS.ErrnoException).code === "ENOENT";
     // readFile decodes the BOM away, so an editor save would otherwise drop it from the file.
-    const keepsBom =
-      replacesFile &&
-      !input.contents.startsWith(UTF8_BOM) &&
-      (yield* Effect.promise(() => startsWithUtf8Bom(realTargetPath)));
+    const keepsBom = existing && hasUtf8Bom(existing.bytes) && !input.contents.startsWith(UTF8_BOM);
     const contents = Buffer.from(keepsBom ? UTF8_BOM + input.contents : input.contents);
     const version = textVersion(contents);
 
@@ -669,20 +713,19 @@ export const make = Effect.gen(function* () {
         resolvedPath: realTargetPath,
         currentVersion,
       });
-    let creates = false;
-    if (input.expectedVersion !== undefined) {
-      // Right before the write. Another program's change goes unnoticed when it comes between the
-      // two, or in a part that this check has already read.
-      const currentVersion = yield* Effect.promise(() => currentTextVersion(realTargetPath));
+    const versionOf = (bytes: Buffer | undefined) =>
+      bytes ? textVersion(bytes) : PROJECT_FILE_ABSENT_VERSION;
+    const isChecked = input.expectedVersion !== undefined;
+    if (isChecked) {
+      const currentVersion = existing || isAbsent ? versionOf(existing?.bytes) : undefined;
       if (
         currentVersion === undefined ||
         (currentVersion !== input.expectedVersion && currentVersion !== version)
       ) {
         return yield* changed(currentVersion);
       }
-      creates = currentVersion === PROJECT_FILE_ABSENT_VERSION;
     }
-    if (input.expectedVersion === undefined || creates) {
+    if (isAbsent) {
       yield* fileSystem.makeDirectory(path.dirname(realTargetPath), { recursive: true }).pipe(
         Effect.mapError(
           (cause) =>
@@ -697,35 +740,49 @@ export const make = Effect.gen(function* () {
         ),
       );
     }
-    yield* Effect.tryPromise({
-      // A symlink swapped in after the check is not followed, and a pipe without a reader fails at
-      // once. Windows lacks both flags.
-      try: () =>
-        NodeFSP.writeFile(realTargetPath, contents, {
-          flag:
-            NodeFS.constants.O_WRONLY |
-            NodeFS.constants.O_CREAT |
-            (creates ? NodeFS.constants.O_EXCL : NodeFS.constants.O_TRUNC) |
-            (NodeFS.constants.O_NOFOLLOW ?? 0) |
-            (NodeFS.constants.O_NONBLOCK ?? 0),
-        }),
-      catch: (cause) =>
-        creates && (cause as NodeJS.ErrnoException).code === "EEXIST"
-          ? changed(undefined)
-          : new WorkspaceFileSystemOperationError({
-              workspaceRoot: input.cwd,
-              relativePath: input.relativePath,
-              resolvedPath: realTargetPath,
-              operationPath: realTargetPath,
-              operation: "write-file",
-              cause,
-            }),
-      // Node finishes a write that nobody waits for anymore, so the lock is held until then.
-    }).pipe(Effect.uninterruptible);
+    // From here on this save decides what the file has, also against a late put-back.
+    unsettled.delete(UnfinishedSaves.copyKey(realTargetPath));
+    // Node finishes a write that nobody waits for anymore, so the lock is held until then.
+    yield* Effect.uninterruptible(
+      Effect.gen(function* () {
+        if (existing) {
+          const result = yield* Effect.promise(() =>
+            UnfinishedSaves.replaceFile(copiesFolder, existing, contents, isChecked),
+          );
+          if (result.outcome === "changed") return yield* changed(versionOf(result.current));
+          if (result.outcome === "not-copied") {
+            const { code } = result.cause as NodeJS.ErrnoException;
+            return yield* failed(result.cause, SERVER_DISK_CODES.includes(code) || undefined);
+          }
+          if (result.outcome === "failed") {
+            if (result.keptCopy) {
+              yield* Effect.logWarning("A save failed, and so did putting the old text back.", {
+                file: realTargetPath,
+                copyWithBothTexts: result.keptCopy,
+              });
+            }
+            return yield* failed(result.cause);
+          }
+        } else if (isAbsent) {
+          yield* Effect.tryPromise({
+            try: () => UnfinishedSaves.createFile(realTargetPath, contents),
+            catch: (cause) =>
+              isChecked && (cause as NodeJS.ErrnoException).code === "EEXIST"
+                ? changed(undefined)
+                : failed(cause),
+          });
+        } else if (Result.isFailure(current)) {
+          return yield* current.failure;
+        }
+        yield* Effect.promise(() =>
+          UnfinishedSaves.forgetStoppedSaves(copiesFolder, realTargetPath),
+        );
+      }),
+    );
     // Editor autosave overwrites existing files, which leaves the indexed paths unchanged, and
     // fff's watcher applies the new contents on its own. A forced rescan re-walks the whole
     // workspace, and the save would wait for it.
-    if (!replacesFile) {
+    if (isAbsent) {
       yield* workspaceEntries.refresh(input.cwd);
     }
     return { relativePath: target.relativePath, version };
@@ -736,6 +793,7 @@ export const make = Effect.gen(function* () {
   )(function* (input) {
     yield* knownWorkspaces.assertContains(input.cwd);
     const target = yield* resolveWriteTarget(input);
+    yield* awaitPutBack(target.realTargetPath);
     return yield* writeLocks.withLock(target.realTargetPath, writeTarget(input, target));
   });
 

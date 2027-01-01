@@ -29,6 +29,7 @@ import { isExplicitRelativePath, isWindowsAbsolutePath } from "@lecturn/shared/p
 import { normalizeSearchQuery } from "@lecturn/shared/searchRanking";
 
 import { expandHomePath } from "@lecturn/provider-core/server/pathExpansion";
+import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
 import * as WorkspaceSearchIndex from "./WorkspaceSearchIndex.ts";
@@ -165,6 +166,7 @@ const MAX_PENDING_SYMLINK_TARGET_STATS = 2;
 export const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
+  const isServerInternalPath = yield* makeIsServerInternalPath;
   const workspaceSearchIndexes = yield* WorkspaceSearchIndex.WorkspaceSearchIndexMap;
   let pendingSymlinkTargetStats = 0;
   const statSymlinkTarget = (candidate: { readonly name: string; readonly fullPath: string }) => {
@@ -440,6 +442,9 @@ export const make = Effect.gen(function* () {
                   relativePath: directoryPath,
                 })
                 .pipe(Effect.mapError(toError));
+        if (yield* isServerInternalPath(target.absolutePath)) {
+          return yield* toError(new Error("The server's own state is not listed."));
+        }
         const { entries, throughSymlink, nestedGitRoots } = yield* Effect.tryPromise({
           try: async () => {
             const root = await NodeFSP.realpath(normalizedCwd);
@@ -607,6 +612,7 @@ export const make = Effect.gen(function* () {
     "WorkspaceEntries.listIgnoredFiles",
   )(function* (input) {
     const normalizedCwd = yield* normalizeWorkspaceRoot(input.cwd);
+    if (yield* isServerInternalPath(normalizedCwd)) return { files: [], truncated: false };
     // `--directory` reports a folder holding nothing but ignored files as one
     // `name/` entry, which is how `node_modules` and build output drop out.
     const result = yield* vcsProcess
