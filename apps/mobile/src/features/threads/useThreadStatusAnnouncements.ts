@@ -21,6 +21,7 @@ export function useThreadStatusAnnouncements({
   detailBehind,
   approvalRequestId,
   userInputRequestId,
+  pinnedRequestIds,
   shellRequestId,
   shellPendingUserInput,
   working,
@@ -57,6 +58,7 @@ export function useThreadStatusAnnouncements({
     const activity = nextThreadActivitySnapshot(previous?.activity ?? null, {
       approvalRequestId,
       userInputRequestId,
+      pinnedRequestIds,
       shellRequestId,
       shellPendingUserInput,
       working,
@@ -77,6 +79,7 @@ export function useThreadStatusAnnouncements({
     detailBehind,
     approvalRequestId,
     userInputRequestId,
+    pinnedRequestIds,
     shellRequestId,
     shellPendingUserInput,
     working,

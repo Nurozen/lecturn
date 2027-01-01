@@ -73,9 +73,13 @@ import {
   type CodexArtifactTemplate,
 } from "@lecturn/shared/codexArtifactTemplates";
 import {
+  type ApprovalCardPage,
+  approvalCardQueue,
   declinePendingApprovals,
+  DECLINES_WAITING_REQUEST_HINT,
   hasAppToolApproval,
   sendApprovalFeedback,
+  shownCardApproval,
   type ApprovalResponder,
   type ThreadUserInputQuestion,
 } from "@lecturn/client-runtime/state/thread-requests";
@@ -201,7 +205,7 @@ import type {
   ThreadFeedEntry,
   ThreadFeedLatestRun,
 } from "../../lib/threadActivity";
-import { PendingApprovalCard } from "./PendingApprovalCard";
+import { FoldedApprovalCard, PendingApprovalCard, useApprovalFold } from "./PendingApprovalCard";
 import { AppClosedBanner } from "../apps/AppClosedBanner";
 import { ComposerErrorNotice } from "./ComposerErrorNotice";
 import { ManagedRuntimeModeNotice } from "./ManagedRuntimeModeNotice";
@@ -1438,8 +1442,22 @@ function ThreadDetailBody(
 
   // A connected app's tool call gets an explicit answer on its card, so with one pending a send
   // declines nothing and goes out as any follow-up does.
+  // The pinned approvals of background agents stay open.
+  const waitingApprovals = props.activePendingApprovals.filter(
+    (approval) => approval.background === undefined,
+  );
   const sendDeclinesApprovals =
-    props.activePendingApprovals.length > 0 && !hasAppToolApproval(props.activePendingApprovals);
+    waitingApprovals.length > 0 && !hasAppToolApproval(waitingApprovals);
+  const cardApprovals = approvalCardQueue({
+    activeApproval: props.activePendingApproval,
+    approvals: props.activePendingApprovals,
+    asksEvery: true,
+    answeringQuestion: props.activePendingUserInput !== null,
+  });
+  const [approvalPage, setApprovalPage] = useState<ApprovalCardPage | null>(null);
+  const cardApproval = shownCardApproval(cardApprovals, approvalPage);
+  const pinnedCardApproval = cardApproval.approval?.background !== undefined;
+  const [approvalFolded, setApprovalFolded] = useApprovalFold(isKeyboardVisible);
   const currentPendingApprovals = () =>
     props.selectedThreadDetailRef === null
       ? []
@@ -1458,7 +1476,7 @@ function ThreadDetailBody(
     );
     // Runs only once the send path has validated the draft and is about to deliver it, so an
     // empty submit, a queued-message edit, or `/feedback` leaves approvals alone.
-    const approvalsToDecline = props.activePendingApprovals;
+    const approvalsToDecline = waitingApprovals;
     const declineBeforeDispatch =
       sendDeclinesApprovals && props.activePendingUserInput === null
         ? async (text: string, hasAttachmentsOrContext: boolean) => {
@@ -1487,6 +1505,7 @@ function ThreadDetailBody(
               // stays so the next send declines it too.
               !currentPendingApprovals().some(
                 (approval) =>
+                  approval.background === undefined &&
                   !approvalsToDecline.some((declined) => declined.requestId === approval.requestId),
               )
             );
@@ -2003,7 +2022,7 @@ function ThreadDetailBody(
                       thread={props.selectedThread}
                     />
                     <AppClosedBanner thread={props.selectedThread} />
-                    {props.activePendingApproval || props.activePendingUserInput ? (
+                    {cardApproval.approval || props.activePendingUserInput ? (
                       <Animated.View
                         className="shrink-0 gap-3 px-4 pb-3"
                         style={
@@ -2019,18 +2038,37 @@ function ThreadDetailBody(
                         entering={FadeInDown.duration(220)}
                         exiting={FadeOut.duration(140)}
                       >
-                        {props.activePendingApproval ? (
+                        {cardApproval.approval && pinnedCardApproval && approvalFolded ? (
+                          <FoldedApprovalCard
+                            approval={cardApproval.approval}
+                            count={cardApprovals.length}
+                            onUnfold={() => {
+                              Keyboard.dismiss();
+                              setApprovalFolded(false);
+                            }}
+                          />
+                        ) : cardApproval.approval ? (
                           <Animated.ScrollView
-                            key={props.activePendingApproval.requestId}
+                            key={cardApproval.approval.requestId}
                             style={approvalHeightStyle}
                             keyboardShouldPersistTaps="handled"
                             nestedScrollEnabled
                           >
                             <PendingApprovalCard
                               canOperateThread={props.canOperateThread}
-                              approval={props.activePendingApproval}
+                              approval={cardApproval.approval}
                               respondingApprovalId={props.respondingApprovalId}
                               onRespond={props.onRespondToApproval}
+                              position={cardApproval.position}
+                              count={cardApprovals.length}
+                              onNext={
+                                cardApproval.next === null
+                                  ? undefined
+                                  : () => setApprovalPage(cardApproval.next)
+                              }
+                              onFold={
+                                pinnedCardApproval ? () => setApprovalFolded(true) : undefined
+                              }
                             />
                           </Animated.ScrollView>
                         ) : null}
@@ -2195,9 +2233,11 @@ function ThreadDetailBody(
                         editorRef={composerEditorRef}
                         placeholder={
                           sendDeclinesApprovals
-                            ? props.activePendingApproval?.supportsFeedback
-                              ? gt("Send feedback to decline this request")
-                              : gt("Send a message to decline and redirect the agent")
+                            ? pinnedCardApproval
+                              ? messages(DECLINES_WAITING_REQUEST_HINT)
+                              : props.activePendingApproval?.supportsFeedback
+                                ? gt("Send feedback to decline this request")
+                                : gt("Send a message to decline and redirect the agent")
                             : (props.composerPlaceholder ?? gt("Ask anything"))
                         }
                         contentMaxWidth={contentMaxWidth}

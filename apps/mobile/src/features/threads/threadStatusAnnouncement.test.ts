@@ -18,6 +18,7 @@ function frame(card: string | null, shell: string | null): ThreadActivityInput {
   return {
     approvalRequestId: null,
     userInputRequestId: card,
+    pinnedRequestIds: [],
     shellRequestId: shell,
     shellPendingUserInput: shell !== null,
     working: true,
@@ -44,6 +45,24 @@ function announcements(frames: ReadonlyArray<ThreadActivityInput>): ReadonlyArra
 }
 
 describe("nextThreadActivitySnapshot", () => {
+  it("says a pinned approval once, also when the shell names it first", () => {
+    const shell = { ...frame(null, null), shellRequestId: "pinned" };
+    const pinned = { ...shell, pinnedRequestIds: ["pinned"] };
+    expect(
+      announcements([
+        idle,
+        frame(null, null),
+        shell,
+        pinned,
+        { ...done, ...pinned, run: done.run },
+      ]),
+    ).toEqual([null, "Working", null, "Needs approval", null]);
+    expect(announcements([pinned, { ...done, pinnedRequestIds: ["pinned"] }])).toEqual([
+      null,
+      "Done",
+    ]);
+  });
+
   it("says each question once while the card and the shell catch up at different times", () => {
     expect(
       announcements([

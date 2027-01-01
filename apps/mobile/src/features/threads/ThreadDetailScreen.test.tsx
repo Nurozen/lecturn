@@ -28,6 +28,14 @@ interface ComposerProps {
   readonly onFreshSession?: () => void;
 }
 
+interface ApprovalCardProps {
+  readonly approval: ThreadRequests.ThreadPendingApproval;
+  readonly position?: number;
+  readonly count?: number;
+  readonly onNext?: () => void;
+  readonly onFold?: () => void;
+}
+
 interface FeedControls {
   readonly mcpSignInEnabled?: boolean;
   readonly feedbackEnabled?: boolean;
@@ -40,6 +48,7 @@ interface FeedControls {
 const rendered = {
   composer: null as ComposerProps | null,
   feed: null as FeedControls | null,
+  approvalCard: null as ApprovalCardProps | null,
   floatingStatus: null as {
     readonly kind: string;
     readonly actions: ReadonlyArray<unknown>;
@@ -149,6 +158,14 @@ beforeAll(() => {
           return null;
         },
       },
+      "./PendingApprovalCard": {
+        PendingApprovalCard: (props: ApprovalCardProps) => {
+          rendered.approvalCard = props;
+          return null;
+        },
+        FoldedApprovalCard: () => null,
+        useApprovalFold: () => [false, unused],
+      },
       "./UsageLimitRecoveryCard": {
         UsageLimitRecoveryCard: (props: { readonly readOnly?: boolean }) => {
           rendered.usageLimitCard = props;
@@ -193,6 +210,7 @@ function renderDetailScreen(input: {
     },
   );
   rendered.composer = null;
+  rendered.approvalCard = null;
   rendered.usageLimitCard = null;
   renderWith(DetailScreen, {
     controls: input.controls,
@@ -200,7 +218,7 @@ function renderDetailScreen(input: {
     selectedThread: onlyTheFields({ id: "thread-1", importedFrom: null }),
     selectedThreadFeed: [],
     contentPresentation: { kind: "ready" },
-    activePendingApproval: approvals[0] ?? null,
+    activePendingApproval: approvals.find(({ background }) => background === undefined) ?? null,
     activePendingApprovals: approvals,
     activePendingUserInput: null,
     creationState: null,
@@ -308,7 +326,7 @@ describe("sending with approvals pending", () => {
     ]);
     expect(feedback.outcomes).toEqual([false]);
 
-    // The turn ended, so the server stored the request without feedback.
+    // The turn failed, so the server stored the request without feedback.
     const ended = renderDetailScreen({
       approvals: [providerApproval],
       fields: { selectedThreadDetailRef: null },
@@ -332,6 +350,63 @@ describe("sending with approvals pending", () => {
 
     expect(onSendMessage).toHaveBeenCalledWith(undefined, undefined, expect.any(Function));
     expect(onRespondToApproval).not.toHaveBeenCalled();
+  });
+});
+
+describe("approvals of background agents", () => {
+  const docsApproval: ThreadRequests.ThreadPendingApproval = {
+    ...providerApproval,
+    requestId: RuntimeRequestId.make("docs-approval"),
+    background: { agentName: "Update the docs" },
+  };
+  const testsApproval = {
+    ...docsApproval,
+    requestId: RuntimeRequestId.make("tests-approval"),
+    background: {},
+  };
+
+  it("stay in the card while the text goes out as the user's setting says", async () => {
+    const { composer, onRespondToApproval, onSendMessage } = renderDetailScreen({
+      approvals: [docsApproval, testsApproval],
+    });
+    expect(rendered.approvalCard).toMatchObject({
+      approval: docsApproval,
+      position: 1,
+      count: 2,
+      onNext: expect.any(Function),
+      onFold: expect.any(Function),
+    });
+    expect(composer.placeholder).toBe("Ask the agent");
+    expect(composer.followUpBehavior).toBe("queue");
+
+    await composer.onSendMessage();
+
+    expect(onSendMessage).toHaveBeenCalledWith(undefined, undefined, expect.any(Function));
+    expect(onRespondToApproval).not.toHaveBeenCalled();
+  });
+
+  it("wait behind the request that holds the turn, which alone takes the text", async () => {
+    const { composer, onRespondToApproval, outcomes } = renderDetailScreen({
+      approvals: [docsApproval, providerApproval],
+      fields: { selectedThreadDetailRef: null },
+    });
+    expect(rendered.approvalCard).toMatchObject({ approval: providerApproval, count: 2 });
+    expect(rendered.approvalCard?.onFold).toBeUndefined();
+    expect(composer.placeholder).toBe("Send a message to decline and redirect the agent");
+    expect(composer.followUpBehavior).toBe("steer");
+
+    await composer.onSendMessage();
+
+    expect(onRespondToApproval.mock.calls).toEqual([[providerApproval.requestId, "decline"]]);
+    expect(outcomes).toEqual([true]);
+  });
+
+  it("give the card's place to a typed question", () => {
+    renderDetailScreen({
+      approvals: [docsApproval],
+      fields: { activePendingUserInput: onlyTheFields({ requestId: "question-1" }) },
+    });
+    expect(rendered.approvalCard).toBeNull();
   });
 });
 
