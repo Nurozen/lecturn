@@ -1996,6 +1996,43 @@ describe("the server's own files", () => {
       ),
   );
 
+  it.live.each([
+    { name: "once for each file that Git finds", folder: "", ahead: true },
+    {
+      name: "only in shown matches of Git in a workspace without them",
+      folder: "/src",
+      ahead: false,
+    },
+  ])("are told apart $name", ({ folder, ahead }) =>
+    withHome("home", (base) =>
+      Effect.gen(function* () {
+        const cwd = `${base}${folder}`;
+        yield* git(base, ["init", "-q"]);
+        yield* writeTextFile(cwd, "0/one-line.txt", `${WORD} line\n`);
+        yield* writeTextFile(cwd, "1/many-lines.txt", `${WORD} line\n`.repeat(50));
+        yield* writeTextFile(cwd, "2/not-shown.txt", `${WORD} line\n`.repeat(50));
+        letGitAnswer();
+        const entries = yield* WorkspaceEntries.WorkspaceEntries;
+        const relative = vi.spyOn(yield* Path.Path, "relative");
+        const found = yield* entries.searchContents({
+          cwd,
+          query: `${WORD} line`,
+          limit: 1,
+          caseSensitive: true,
+          wholeWord: false,
+          useRegex: false,
+        });
+        expect(found).toMatchObject({ matches: [{ path: "0/one-line.txt" }], truncated: true });
+        const count = (file: string) =>
+          relative.mock.calls.filter(([, to]) => to.endsWith(file)).length;
+        // Each shown match is looked up.
+        expect(count("one-line.txt")).toBeGreaterThan(0);
+        expect(count("many-lines.txt")).toBe(count("one-line.txt"));
+        expect(count("not-shown.txt") > 0).toBe(ahead);
+      }),
+    ),
+  );
+
   it.live("are left out when the state folder comes after the index", () =>
     withHome("home", (cwd) =>
       Effect.gen(function* () {

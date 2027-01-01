@@ -909,12 +909,16 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       : new RegExp(escapeRegExp(input.query), input.caseSensitive ? "gu" : "giu");
 
     const isExcludedByIgnoreFiles = makeIgnoreFileFilter();
-    const { isInternal } = yield* internalPaths.resolve();
-    const records = parseGitGrepRecords(
-      result.value.stdout,
-      3,
-      result.value.stdoutTruncated,
-    ).filter(([relativePath]) => !isInternal(path.join(options.cwd, relativePath!)));
+    let records = parseGitGrepRecords(result.value.stdout, 3, result.value.stdoutTruncated);
+    const { holdsInternal, isInternal } = yield* internalPaths.resolve();
+    if (holdsInternal(options.cwd) || isInternal(options.cwd)) {
+      // Asked once for each file, as Git finds a common word in many lines.
+      const files = new Set(records.map(([relativePath]) => relativePath!));
+      const internal = new Set(
+        [...files].filter((file) => isInternal(path.join(options.cwd, file))),
+      );
+      records = records.filter(([relativePath]) => !internal.has(relativePath!));
+    }
     const isInternalFile = yield* makeInternalFileFilter(options.cwd);
     yield* Effect.forEach(
       new Set(records.slice(0, input.limit + 1).map(([relativePath]) => relativePath!)),
