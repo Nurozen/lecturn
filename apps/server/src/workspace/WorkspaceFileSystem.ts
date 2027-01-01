@@ -1,18 +1,21 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 
-import type {
-  FilesystemEntryMetadata,
-  FilesystemGetMetadataInput,
-  FilesystemGetMetadataResult,
-  ProjectReadFileInput,
-  ProjectReadFileResult,
-  ProjectWriteFileInput,
-  ProjectWriteFileResult,
+import {
+  type FilesystemEntryMetadata,
+  type FilesystemGetMetadataInput,
+  type FilesystemGetMetadataResult,
+  PROJECT_FILE_ABSENT_VERSION,
+  type ProjectReadFileInput,
+  type ProjectReadFileResult,
+  type ProjectWriteFileInput,
+  type ProjectWriteFileResult,
 } from "@lecturn/contracts";
 import { expandHomePath } from "@lecturn/provider-core/server/pathExpansion";
 import * as HostProcess from "@lecturn/shared/HostProcess";
+import * as KeyedLock from "@lecturn/shared/KeyedLock";
 import { isNetworkPath } from "@lecturn/shared/path";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -102,11 +105,26 @@ export class WorkspaceBinaryFileError extends Schema.TaggedError<WorkspaceBinary
   }
 }
 
+export class WorkspaceFileChangedError extends Schema.TaggedError<WorkspaceFileChangedError>()(
+  "WorkspaceFileChangedError",
+  {
+    workspaceRoot: Schema.String,
+    relativePath: Schema.String,
+    resolvedPath: Schema.String,
+    currentVersion: Schema.optional(Schema.String),
+  },
+) {
+  override get message(): string {
+    return `Workspace file '${this.relativePath}' in '${this.workspaceRoot}' changed since it was read.`;
+  }
+}
+
 export const WorkspaceFileSystemError = Schema.Union([
   WorkspaceFileSystemOperationError,
   WorkspaceFilePathEscapeError,
   WorkspacePathNotFileError,
   WorkspaceBinaryFileError,
+  WorkspaceFileChangedError,
 ]);
 export type WorkspaceFileSystemError = typeof WorkspaceFileSystemError.Type;
 
@@ -137,14 +155,50 @@ export class WorkspaceFileSystem extends Context.Service<
 
 const UTF8_BOM = "\uFEFF";
 
-async function startsWithUtf8Bom(filePath: string): Promise<boolean> {
-  const handle = await NodeFSP.open(
+const openWriteTargetForRead = (filePath: string) =>
+  NodeFSP.open(
     filePath,
     // O_NONBLOCK keeps a FIFO with no writer from hanging the save.
     NodeFS.constants.O_RDONLY |
       (NodeFS.constants.O_NOFOLLOW ?? 0) |
       (NodeFS.constants.O_NONBLOCK ?? 0),
-  ).catch(() => null);
+  );
+
+/** A BOM is left out, since reads drop it and writes keep it. */
+function withoutUtf8Bom(bytes: Buffer): Buffer {
+  const hasBom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+  return hasBom ? bytes.subarray(3) : bytes;
+}
+
+const textVersion = (bytes: Buffer): string =>
+  NodeCrypto.createHash("sha256").update(withoutUtf8Bom(bytes)).digest("hex");
+
+/** Undefined when it cannot be told: the file is unreadable, or not a file. */
+async function currentTextVersion(filePath: string): Promise<string | undefined> {
+  const handle = await openWriteTargetForRead(filePath).catch(
+    (error: NodeJS.ErrnoException) => error.code,
+  );
+  if (handle === "ENOENT") return PROJECT_FILE_ABSENT_VERSION;
+  if (handle === undefined || typeof handle === "string") return undefined;
+  try {
+    if (!(await handle.stat()).isFile()) return undefined;
+    // In chunks, since the file on disk can be of any size.
+    const hash = NodeCrypto.createHash("sha256");
+    let isStart = true;
+    for await (const chunk of handle.createReadStream({ autoClose: false })) {
+      hash.update(isStart ? withoutUtf8Bom(chunk) : chunk);
+      isStart = false;
+    }
+    return hash.digest("hex");
+  } catch {
+    return undefined;
+  } finally {
+    await handle.close();
+  }
+}
+
+async function startsWithUtf8Bom(filePath: string): Promise<boolean> {
+  const handle = await openWriteTargetForRead(filePath).catch(() => null);
   if (!handle) return false;
   try {
     const { bytesRead, buffer } = await handle.read(Buffer.alloc(3), 0, 3, 0);
@@ -165,6 +219,7 @@ export const make = Effect.gen(function* () {
   const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
   const isServerInternalPath = yield* makeIsServerInternalPath;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const writeLocks = yield* KeyedLock.make<string>();
 
   const toHostPath = (requestedPath: string) =>
     toHostDrivePath(requestedPath).pipe(
@@ -482,7 +537,14 @@ export const make = Effect.gen(function* () {
               new TextDecoder("utf-8", { fatal: true }).decode(fileBytes, { stream: truncated }),
             catch: binaryFileError,
           });
-          return { relativePath: target.relativePath, contents, byteLength: stat.size, truncated };
+          const version = truncated ? undefined : textVersion(fileBytes);
+          return {
+            relativePath: target.relativePath,
+            contents,
+            byteLength: stat.size,
+            truncated,
+            ...(version === undefined ? {} : { version }),
+          };
         }),
       (handle) =>
         handle === null
@@ -584,11 +646,10 @@ export const make = Effect.gen(function* () {
     return { relativePath: target.relativePath, realTargetPath };
   });
 
-  const writeFile: WorkspaceFileSystem["Service"]["writeFile"] = Effect.fn(
-    "WorkspaceFileSystem.writeFile",
-  )(function* (input) {
-    yield* knownWorkspaces.assertContains(input.cwd);
-    const target = yield* resolveWriteTarget(input);
+  const writeTarget = Effect.fn("WorkspaceFileSystem.writeTarget")(function* (
+    input: ProjectWriteFileInput,
+    target: Effect.Success<ReturnType<typeof resolveWriteTarget>>,
+  ) {
     const realTargetPath = target.realTargetPath;
     const replacesFile = yield* fileSystem
       .exists(realTargetPath)
@@ -598,48 +659,84 @@ export const make = Effect.gen(function* () {
       replacesFile &&
       !input.contents.startsWith(UTF8_BOM) &&
       (yield* Effect.promise(() => startsWithUtf8Bom(realTargetPath)));
-    const contents = keepsBom ? UTF8_BOM + input.contents : input.contents;
+    const contents = Buffer.from(keepsBom ? UTF8_BOM + input.contents : input.contents);
+    const version = textVersion(contents);
 
-    yield* fileSystem.makeDirectory(path.dirname(realTargetPath), { recursive: true }).pipe(
-      Effect.mapError(
-        (cause) =>
-          new WorkspaceFileSystemOperationError({
-            workspaceRoot: input.cwd,
-            relativePath: input.relativePath,
-            resolvedPath: realTargetPath,
-            operationPath: path.dirname(realTargetPath),
-            operation: "make-directory",
-            cause,
-          }),
-      ),
-    );
+    const changed = (currentVersion: string | undefined) =>
+      new WorkspaceFileChangedError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+        resolvedPath: realTargetPath,
+        currentVersion,
+      });
+    let creates = false;
+    if (input.expectedVersion !== undefined) {
+      // Right before the write. Another program's change goes unnoticed when it comes between the
+      // two, or in a part that this check has already read.
+      const currentVersion = yield* Effect.promise(() => currentTextVersion(realTargetPath));
+      if (
+        currentVersion === undefined ||
+        (currentVersion !== input.expectedVersion && currentVersion !== version)
+      ) {
+        return yield* changed(currentVersion);
+      }
+      creates = currentVersion === PROJECT_FILE_ABSENT_VERSION;
+    }
+    if (input.expectedVersion === undefined || creates) {
+      yield* fileSystem.makeDirectory(path.dirname(realTargetPath), { recursive: true }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new WorkspaceFileSystemOperationError({
+              workspaceRoot: input.cwd,
+              relativePath: input.relativePath,
+              resolvedPath: realTargetPath,
+              operationPath: path.dirname(realTargetPath),
+              operation: "make-directory",
+              cause,
+            }),
+        ),
+      );
+    }
     yield* Effect.tryPromise({
-      // A symlink swapped in after the check is not followed. Windows lacks O_NOFOLLOW.
+      // A symlink swapped in after the check is not followed, and a pipe without a reader fails at
+      // once. Windows lacks both flags.
       try: () =>
         NodeFSP.writeFile(realTargetPath, contents, {
           flag:
             NodeFS.constants.O_WRONLY |
             NodeFS.constants.O_CREAT |
-            NodeFS.constants.O_TRUNC |
-            (NodeFS.constants.O_NOFOLLOW ?? 0),
+            (creates ? NodeFS.constants.O_EXCL : NodeFS.constants.O_TRUNC) |
+            (NodeFS.constants.O_NOFOLLOW ?? 0) |
+            (NodeFS.constants.O_NONBLOCK ?? 0),
         }),
       catch: (cause) =>
-        new WorkspaceFileSystemOperationError({
-          workspaceRoot: input.cwd,
-          relativePath: input.relativePath,
-          resolvedPath: realTargetPath,
-          operationPath: realTargetPath,
-          operation: "write-file",
-          cause,
-        }),
-    });
+        creates && (cause as NodeJS.ErrnoException).code === "EEXIST"
+          ? changed(undefined)
+          : new WorkspaceFileSystemOperationError({
+              workspaceRoot: input.cwd,
+              relativePath: input.relativePath,
+              resolvedPath: realTargetPath,
+              operationPath: realTargetPath,
+              operation: "write-file",
+              cause,
+            }),
+      // Node finishes a write that nobody waits for anymore, so the lock is held until then.
+    }).pipe(Effect.uninterruptible);
     // Editor autosave overwrites existing files, which leaves the indexed paths unchanged, and
     // fff's watcher applies the new contents on its own. A forced rescan re-walks the whole
     // workspace, and the save would wait for it.
     if (!replacesFile) {
       yield* workspaceEntries.refresh(input.cwd);
     }
-    return { relativePath: target.relativePath };
+    return { relativePath: target.relativePath, version };
+  });
+
+  const writeFile: WorkspaceFileSystem["Service"]["writeFile"] = Effect.fn(
+    "WorkspaceFileSystem.writeFile",
+  )(function* (input) {
+    yield* knownWorkspaces.assertContains(input.cwd);
+    const target = yield* resolveWriteTarget(input);
+    return yield* writeLocks.withLock(target.realTargetPath, writeTarget(input, target));
   });
 
   return WorkspaceFileSystem.of({ getMetadata, readFile, writeFile });

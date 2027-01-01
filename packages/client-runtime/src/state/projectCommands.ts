@@ -40,9 +40,26 @@ export type {
 } from "../operations/commands.ts";
 
 export type OptimisticProjectFile = {
+  /** For an unsaved draft, `version` is the one its text is based on. */
   readonly data: ProjectReadFileResult;
 } & (
-  | { readonly saved: false }
+  | {
+      readonly saved: false;
+      /**
+       * The file changed under the draft, so nothing is written until the user chooses.
+       * `overwriting` is that choice, kept until its write is answered. `failedOverwrite` says why
+       * the last one did not work: the file changed once more, or the write failed.
+       */
+      readonly conflict?:
+        | {
+            readonly currentVersion: string | undefined;
+            readonly overwriting?: true;
+            readonly failedOverwrite?: "changed-again" | "not-saved";
+          }
+        | undefined;
+      /** The text of the last write whose answer was lost, so it may be what the file has. */
+      readonly unanswered?: string | undefined;
+    }
   | {
       readonly saved: true;
       /** Only this query's next successful answer can replace the saved contents. */

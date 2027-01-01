@@ -13,11 +13,13 @@ import {
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { m, type MessageResolver } from "~/i18n/messages";
 import { namedClipboardTarget, useCopyToClipboard } from "~/hooks/useCopyToClipboard";
+import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
 import {
   AuthPreviewOperateScope,
   type EditorId,
   type EnvironmentId,
+  PROJECT_FILE_ABSENT_VERSION,
   type ProjectId,
   type ResolvedKeybindingsConfig,
   type ScopedThreadRef,
@@ -146,12 +148,21 @@ import {
   workspaceAssetResource,
 } from "./filePreviewMode";
 import { setMarkdownTaskChecked } from "@lecturn/shared/markdownTaskEdits";
-import { changeFileSaveSession, useFileSaveSession } from "./fileSaveSessions";
+import {
+  changeFileSaveSession,
+  type FilePendingListener,
+  type FileSaveTarget,
+  loadChangedFile,
+  overwriteChangedFile,
+  registerFileBanner,
+  useFileSaveSession,
+} from "./fileSaveSessions";
 import { revisionedQuery } from "~/state/revisionedQuery";
 import {
   getOptimisticProjectFileQueryData,
   getProjectFileContents,
   getProjectFileQueryAtom,
+  type ProjectFileConflict,
   setProjectFileQueryData,
   useProjectFileQuery,
 } from "./projectFilesQueryState";
@@ -846,11 +857,14 @@ function editableFileContents(
   cwd: string,
   relativePath: string,
   contents: string,
+  replacements: number,
 ): FileContents {
   return {
     name: relativePath,
     contents,
-    cacheKey: `editor:${environmentId}:${projectFileCacheKey(cwd, relativePath, contents)}`,
+    // Under a key it already has, the editor goes on showing its own edited text, while the next
+    // save would carry the version of `contents`. So each replacement counts, also by an old text.
+    cacheKey: `editor:${environmentId}:${projectFileCacheKey(cwd, relativePath, contents)}:${replacements}`,
   };
 }
 
@@ -861,6 +875,8 @@ interface EditableFileSurfaceProps {
   relativePath: string;
   composerDraftTarget: ScopedThreadRef | DraftId;
   contents: string;
+  /** The version of `contents`, for the save of an edit made in them. */
+  version: string | undefined;
   resolvedTheme: "light" | "dark";
   revealRequestId: number;
   wordWrap: boolean;
@@ -881,6 +897,7 @@ function EditableFileSurface({
   relativePath,
   composerDraftTarget,
   contents,
+  version,
   resolvedTheme,
   revealRequestId,
   wordWrap,
@@ -909,12 +926,17 @@ function EditableFileSurface({
   const saveTarget = { environmentId, cwd, relativePath };
   useFileSaveSession(saveTarget, onPendingChange);
   // Retain file identity for echoed editor changes; only external changes replace the editor's draft.
-  const [externalFile, setExternalFile] = useState(() =>
-    editableFileContents(environmentId, cwd, relativePath, contents),
-  );
+  const [{ externalFile, replacements }, setExternal] = useState(() => ({
+    externalFile: editableFileContents(environmentId, cwd, relativePath, contents, 0),
+    replacements: 0,
+  }));
   const [editedContents, setEditedContents] = useState<string | null>(null);
   if (contents !== (editedContents ?? externalFile.contents)) {
-    setExternalFile(editableFileContents(environmentId, cwd, relativePath, contents));
+    const next = replacements + 1;
+    setExternal({
+      externalFile: editableFileContents(environmentId, cwd, relativePath, contents, next),
+      replacements: next,
+    });
     setEditedContents(null);
   }
   const { ready: editable, onPostRender: onEditablePostRender } =
@@ -937,7 +959,7 @@ function EditableFileSurface({
   }: EditorChangeEvent<"file", FileCommentAnnotationGroup, undefined>) => {
     if (file.contents === getProjectFileContents(environmentId, cwd, relativePath)) return;
     setEditedContents(file.contents);
-    setProjectFileQueryData(environmentId, cwd, relativePath, file.contents);
+    setProjectFileQueryData(environmentId, cwd, relativePath, file.contents, version);
     changeFileSaveSession(saveTarget, file.contents);
     if (!nextLineAnnotations) return;
     const remapped = remapFileCommentAnnotations(nextLineAnnotations);
@@ -1174,6 +1196,7 @@ function RenderedMarkdownSurface({
   cwd,
   relativePath,
   contents,
+  version,
   threadRef,
   workspaceMutationId,
   readOnly,
@@ -1201,7 +1224,7 @@ function RenderedMarkdownSurface({
           getOptimisticProjectFileQueryData(environmentId, cwd, relativePath)?.contents ?? contents;
         const nextContents = setMarkdownTaskChecked(currentContents, markerOffset, checked);
         if (nextContents === currentContents) return;
-        setProjectFileQueryData(environmentId, cwd, relativePath, nextContents);
+        setProjectFileQueryData(environmentId, cwd, relativePath, nextContents, version);
         changeFileSaveSession(saveTarget, nextContents);
       };
 
@@ -1229,6 +1252,67 @@ function renderedToggleLabel(
     return rendered ? resolve(msg("Show markdown source")) : resolve(msg("Show rendered markdown"));
   if (mode === "table") return rendered ? resolve(msg("Show source")) : resolve(msg("Show table"));
   return rendered ? resolve(msg("Show HTML source")) : resolve(msg("Show rendered page"));
+}
+
+function FileChangedBanner({
+  target,
+  conflict,
+  onPendingChange,
+  onChosen,
+}: {
+  readonly target: FileSaveTarget;
+  readonly conflict: ProjectFileConflict | null;
+  readonly onPendingChange: FilePendingListener;
+  readonly onChosen: () => void;
+}) {
+  return (
+    <div
+      ref={(element) => (element ? registerFileBanner(target, element) : undefined)}
+      className="shrink-0"
+    >
+      {/* An overwrite removes the alert, so one that fails is announced again. */}
+      {conflict ? (
+        <div role="alert" className="flex flex-wrap items-center gap-2 border-b px-3 py-2 text-xs">
+          <p className="basis-full text-muted-foreground">
+            {conflict.currentVersion === PROJECT_FILE_ABSENT_VERSION ? (
+              <T>The file was deleted while you were editing. Your changes are not saved.</T>
+            ) : (
+              <T>The file changed on disk while you were editing. Your changes are not saved.</T>
+            )}
+          </p>
+          {conflict.failedOverwrite ? (
+            <p className="basis-full text-destructive">
+              {conflict.failedOverwrite === "changed-again" ? (
+                <T>The file changed again in the meantime and was not overwritten.</T>
+              ) : (
+                <T>The file could not be saved.</T>
+              )}
+            </p>
+          ) : null}
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => {
+              loadChangedFile(target, onPendingChange);
+              onChosen();
+            }}
+          >
+            <T>Load the file and drop my changes</T>
+          </Button>
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => {
+              overwriteChangedFile(target, onPendingChange);
+              onChosen();
+            }}
+          >
+            <T>Overwrite the file</T>
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 function initialExplorerOpen(): boolean {
@@ -1399,7 +1483,7 @@ export default function FilePreviewPanel({
     previewPath !== null &&
     !isHostFile &&
     canWriteFiles &&
-    file.error === null &&
+    (file.error === null || file.data !== null) &&
     !file.data?.truncated &&
     !isMedia &&
     !isDocument &&
@@ -1520,6 +1604,18 @@ export default function FilePreviewPanel({
           getProjectFileQueryAtom(environmentId, cwd, relativePath),
           workspaceMutationId,
         )
+      : NO_FILE_REVISION_ATOM,
+  );
+
+  // Its own scope reads the file again on opening, also when another reader keeps the query mounted.
+  useAtomMount(
+    canReadFiles &&
+      attachment === undefined &&
+      relativePath !== null &&
+      !isMedia &&
+      !isPdf &&
+      !isDocument
+      ? getProjectFileQueryAtom(environmentId, cwd, relativePath, "file-panel")
       : NO_FILE_REVISION_ATOM,
   );
 
@@ -1703,6 +1799,14 @@ export default function FilePreviewPanel({
           <T>Read-only connection. Unsaved edits are kept until write access returns.</T>
         </div>
       ) : null}
+      {relativePath !== null && attachment === undefined && canWriteFiles ? (
+        <FileChangedBanner
+          target={{ environmentId, cwd, relativePath }}
+          conflict={file.conflict}
+          onPendingChange={onPendingChange}
+          onChosen={() => contentFocusRef.current?.focus()}
+        />
+      ) : null}
       {previewPath &&
       attachment === undefined &&
       !isMedia &&
@@ -1871,6 +1975,7 @@ export default function FilePreviewPanel({
                 relativePath={relativePath}
                 threadRef={threadRef}
                 contents={file.data.contents}
+                version={file.data.version}
                 workspaceMutationId={workspaceMutationId}
                 readOnly={file.data.truncated || isHostFile || !canWriteFiles}
                 onPendingChange={onPendingChange}
@@ -1900,6 +2005,7 @@ export default function FilePreviewPanel({
                   relativePath={relativePath}
                   composerDraftTarget={composerDraftTarget}
                   contents={file.data.contents}
+                  version={file.data.version}
                   resolvedTheme={resolvedTheme}
                   revealRequestId={revealRequestId}
                   wordWrap={wordWrap}

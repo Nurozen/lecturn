@@ -6,7 +6,10 @@ import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it, describe, expect } from "@effect/vitest";
+import { PROJECT_FILE_ABSENT_VERSION } from "@lecturn/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -25,8 +28,34 @@ import { vi } from "vite-plus/test";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeFSP>();
-  return { ...actual, realpath: vi.fn(actual.realpath), open: vi.fn(actual.open) };
+  return {
+    ...actual,
+    realpath: vi.fn(actual.realpath),
+    open: vi.fn(actual.open),
+    writeFile: vi.fn(actual.writeFile),
+  };
 });
+
+/** Runs `before` between the check of the next write and the write itself. */
+const beforeNextWrite = Effect.fn("beforeNextWrite")(function* (
+  before: (native: typeof NodeFSP) => Promise<void>,
+) {
+  const native = yield* Effect.promise(() => vi.importActual<typeof NodeFSP>("node:fs/promises"));
+  vi.mocked(NodeFSP.writeFile).mockImplementationOnce(async (...write) => {
+    await before(native);
+    return native.writeFile(...write);
+  });
+});
+
+const makeFifo = (fifoPath: string) =>
+  Effect.promise(
+    () =>
+      new Promise<void>((resolve, reject) =>
+        NodeChildProcess.execFile("mkfifo", [fifoPath], (error) =>
+          error ? reject(error) : resolve(),
+        ),
+      ),
+  );
 
 const injectShortReads = Effect.fn("injectShortReads")(function* (target: string) {
   const native = yield* Effect.promise(() => vi.importActual<typeof NodeFSP>("node:fs/promises"));
@@ -234,6 +263,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           contents: "export const answer = 42;\n",
           byteLength: 26,
           truncated: false,
+          version: expect.any(String),
         });
 
         const bomContents = "\uFEFFexport const answer = 42;\n";
@@ -298,6 +328,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           contents,
           byteLength: Buffer.byteLength(contents),
           truncated: false,
+          version: expect.any(String),
         });
       }),
     );
@@ -334,6 +365,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           contents: "# Report\n",
           byteLength: 9,
           truncated: false,
+          version: expect.any(String),
         });
 
         for (const relativePath of whitespaceFilePaths) {
@@ -365,6 +397,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
             contents: "# Notes\n",
             byteLength: 8,
             truncated: false,
+            version: expect.any(String),
           });
         }),
     );
@@ -405,14 +438,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           const cwd = yield* makeTempDir;
           const outsideDir = yield* makeTempDir;
           const fifoPath = path.join(outsideDir, "pipe");
-          yield* Effect.promise(
-            () =>
-              new Promise<void>((resolve, reject) =>
-                NodeChildProcess.execFile("mkfifo", [fifoPath], (error) =>
-                  error ? reject(error) : resolve(),
-                ),
-              ),
-          );
+          yield* makeFifo(fifoPath);
 
           const error = yield* workspaceFileSystem
             .readFile({ cwd, relativePath: fifoPath })
@@ -726,6 +752,287 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         ),
       ),
     );
+
+    describe("based on a version", () => {
+      const setup = Effect.fn("setupVersionedFile")(function* (contents: string) {
+        const files = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        const relativePath = "docs/note.md";
+        yield* writeTextFile(cwd, relativePath, contents);
+        const { version } = yield* files.readFile({ cwd, relativePath });
+        const absolutePath = path.join(cwd, relativePath);
+        return {
+          version,
+          absolutePath,
+          read: files.readFile({ cwd, relativePath }),
+          // Decoding would drop a BOM.
+          onDisk: Effect.map(fileSystem.readFile(absolutePath), (bytes) =>
+            Buffer.from(bytes).toString(),
+          ),
+          changeOnDisk: (next: string) => writeTextFile(cwd, relativePath, next),
+          removeFolder: fileSystem.remove(path.dirname(absolutePath), { recursive: true }),
+          folderExists: fileSystem.exists(path.dirname(absolutePath)),
+          link: (name: string) => fileSystem.symlink(relativePath, path.join(cwd, name)),
+          save: (next: string, expectedVersion?: string, name = relativePath) =>
+            files.writeFile({ cwd, relativePath: name, contents: next, expectedVersion }),
+        };
+      });
+
+      it.effect("writes nothing when the file changed since it was read", () =>
+        Effect.gen(function* () {
+          const file = yield* setup("old\n");
+          yield* file.changeOnDisk("theirs\n");
+
+          const error = yield* file.save("mine\n", file.version).pipe(Effect.flip);
+
+          expect(error).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFileChangedError);
+          expect(error).toMatchObject({ currentVersion: (yield* file.read).version });
+          expect(yield* file.onDisk).toBe("theirs\n");
+        }),
+      );
+
+      it.effect("accepts a chain of saves, each based on the result of the last", () =>
+        Effect.gen(function* () {
+          const file = yield* setup("old\n");
+          const first = yield* file.save("first\n", file.version);
+          const second = yield* file.save("second\n", first.version);
+          expect(yield* file.onDisk).toBe("second\n");
+          expect(second.version).toBe((yield* file.read).version);
+        }),
+      );
+
+      it.effect("accepts text that is already on disk", () =>
+        Effect.gen(function* () {
+          const file = yield* setup("old\n");
+          yield* file.changeOnDisk("same\n");
+          const saved = yield* file.save("same\n", file.version);
+          expect(saved.version).toBe((yield* file.read).version);
+        }),
+      );
+
+      it.effect("writes without a check when no version is sent", () =>
+        Effect.gen(function* () {
+          const file = yield* setup("old\n");
+          yield* file.changeOnDisk("theirs\n");
+          yield* file.save("mine\n");
+          expect(yield* file.onDisk).toBe("mine\n");
+        }),
+      );
+
+      it.effect("treats new line endings as a change", () =>
+        Effect.gen(function* () {
+          const file = yield* setup("a\nb\n");
+          yield* file.changeOnDisk("a\r\nb\r\n");
+          yield* file.save("a\nb\nc\n", file.version).pipe(Effect.flip);
+          expect(yield* file.onDisk).toBe("a\r\nb\r\n");
+        }),
+      );
+
+      it.effect("ignores a BOM that came or went, and keeps what the file has", () =>
+        Effect.gen(function* () {
+          const file = yield* setup("old\n");
+          yield* file.changeOnDisk("\uFEFFold\n");
+          const first = yield* file.save("first\n", file.version);
+          expect(yield* file.onDisk).toBe("\uFEFFfirst\n");
+          yield* file.save("second\n", first.version);
+          expect(yield* file.onDisk).toBe("\uFEFFsecond\n");
+        }),
+      );
+
+      it.effect("does not bring back a deleted file or its folder", () =>
+        Effect.gen(function* () {
+          const file = yield* setup("old\n");
+          yield* file.removeFolder;
+          const error = yield* file.save("mine\n", file.version).pipe(Effect.flip);
+          expect(error).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFileChangedError);
+          expect(error).toMatchObject({ currentVersion: PROJECT_FILE_ABSENT_VERSION });
+          expect(yield* file.folderExists).toBe(false);
+
+          yield* file.changeOnDisk("recreated\n");
+          yield* file.save("mine\n", file.version).pipe(Effect.flip);
+          expect(yield* file.onDisk).toBe("recreated\n");
+        }),
+      );
+
+      it.effect("brings a deleted file back on request, but only while there is none", () =>
+        Effect.gen(function* () {
+          const file = yield* setup("old\n");
+          yield* file.changeOnDisk("theirs\n");
+          const error = yield* file.save("mine\n", PROJECT_FILE_ABSENT_VERSION).pipe(Effect.flip);
+          expect(error).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFileChangedError);
+          expect(error).toMatchObject({ currentVersion: (yield* file.read).version });
+          expect(yield* file.onDisk).toBe("theirs\n");
+
+          yield* file.removeFolder;
+          const saved = yield* file.save("mine\n", PROJECT_FILE_ABSENT_VERSION);
+          expect(yield* file.onDisk).toBe("mine\n");
+          expect(saved.version).toBe((yield* file.read).version);
+        }),
+      );
+
+      it.effect("does not replace a file made between the check and bringing one back", () =>
+        Effect.gen(function* () {
+          const file = yield* setup("old\n");
+          yield* file.removeFolder;
+          yield* beforeNextWrite((native) => native.writeFile(file.absolutePath, "theirs\n"));
+          const error = yield* file.save("mine\n", PROJECT_FILE_ABSENT_VERSION).pipe(Effect.flip);
+          expect(error).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFileChangedError);
+          expect(yield* file.onDisk).toBe("theirs\n");
+        }),
+      );
+
+      it.effect("refuses a folder in place of the file, whatever the version", () =>
+        Effect.gen(function* () {
+          const file = yield* setup("old\n");
+          const fileSystem = yield* FileSystem.FileSystem;
+          yield* fileSystem.remove(file.absolutePath);
+          yield* fileSystem.makeDirectory(file.absolutePath);
+          for (const version of [file.version, PROJECT_FILE_ABSENT_VERSION]) {
+            const error = yield* file.save("mine\n", version).pipe(Effect.flip);
+            expect(error).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFileChangedError);
+            expect(error).toMatchObject({ currentVersion: undefined });
+          }
+
+          // A save that failed does not hold up the next one.
+          yield* file.save("mine\n").pipe(Effect.flip);
+          yield* fileSystem.remove(file.absolutePath, { recursive: true });
+          yield* file.save("mine\n", PROJECT_FILE_ABSENT_VERSION);
+          expect(yield* file.onDisk).toBe("mine\n");
+        }),
+      );
+
+      it.effect("refuses a file that cannot be read", () =>
+        Effect.gen(function* () {
+          const file = yield* setup("old\n");
+          const native = yield* Effect.promise(() =>
+            vi.importActual<typeof NodeFSP>("node:fs/promises"),
+          );
+          const open = vi
+            .mocked(NodeFSP.open)
+            .mockRejectedValue(Object.assign(new Error("denied"), { code: "EACCES" }));
+          yield* Effect.addFinalizer(() => Effect.sync(() => open.mockImplementation(native.open)));
+          for (const version of [file.version, PROJECT_FILE_ABSENT_VERSION]) {
+            const error = yield* file.save("mine\n", version).pipe(Effect.flip);
+            expect(error).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFileChangedError);
+            expect(error).toMatchObject({ currentVersion: undefined });
+          }
+          expect(yield* file.onDisk).toBe("old\n");
+        }),
+      );
+
+      it.effect("accepts only one of two saves made from one version at the same moment", () =>
+        Effect.gen(function* () {
+          const file = yield* setup("old\n");
+          let version = file.version;
+          for (let round = 0; round < 20; round++) {
+            const saves = yield* Effect.forEach(
+              ["one", "two"],
+              (name) => Effect.exit(file.save(`${name} ${round}\n`, version)),
+              { concurrency: "unbounded" },
+            );
+            expect(saves.map((save) => save._tag).toSorted()).toEqual(["Failure", "Success"]);
+            version = (yield* file.read).version;
+          }
+        }),
+      );
+
+      it.effect("finishes a stopped write before it checks the next save", () =>
+        Effect.gen(function* () {
+          const file = yield* setup("old\n");
+          const started = yield* Deferred.make<void>();
+          const finish = Promise.withResolvers<void>();
+          yield* beforeNextWrite(() => {
+            Deferred.doneUnsafe(started, Effect.void);
+            return finish.promise;
+          });
+          const first = yield* Effect.forkChild(file.save("first\n", file.version));
+          yield* Deferred.await(started);
+          const stop = yield* Effect.forkChild(Fiber.interrupt(first), { startImmediately: true });
+          const second = yield* Effect.forkChild(Effect.flip(file.save("second\n", file.version)), {
+            startImmediately: true,
+          });
+          // Started later, so an unhindered second save would be done by now too.
+          yield* file.save("other\n", undefined, "docs/other.md");
+          expect(second.pollUnsafe()).toBeUndefined();
+          finish.resolve();
+          yield* Fiber.join(stop);
+          expect(yield* Fiber.join(second)).toBeInstanceOf(
+            WorkspaceFileSystem.WorkspaceFileChangedError,
+          );
+          expect(yield* file.onDisk).toBe("first\n");
+        }),
+      );
+
+      it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+        "fails on a pipe that nobody reads instead of waiting for a reader",
+        () =>
+          Effect.gen(function* () {
+            const file = yield* setup("old\n");
+            const fifoPath = `${file.absolutePath}.pipe`;
+            yield* makeFifo(fifoPath);
+            const started = yield* Deferred.make<void>();
+            yield* beforeNextWrite(async () => {
+              Deferred.doneUnsafe(started, Effect.void);
+            });
+            const save = yield* Effect.forkChild(
+              Effect.exit(file.save("mine\n", undefined, "docs/note.md.pipe")),
+            );
+            yield* Deferred.await(started);
+            yield* file.save("other\n", undefined, "docs/other.md");
+            // Lets a save that does wait finish, so that this test fails and does not hang.
+            yield* Effect.acquireRelease(
+              Effect.promise(() =>
+                NodeFSP.open(fifoPath, NodeFSP.constants.O_RDONLY | NodeFSP.constants.O_NONBLOCK),
+              ),
+              (reader) => Effect.promise(() => reader.close()),
+            );
+            expect((yield* Fiber.join(save))._tag).toBe("Failure");
+          }),
+      );
+
+      it.effect(
+        "leaves files past the read limit without a version, and never overwrites them",
+        () =>
+          Effect.gen(function* () {
+            const file = yield* setup("old\n");
+            const large = "x".repeat(1024 * 1024 + 1);
+            yield* file.changeOnDisk(large);
+            expect((yield* file.read).version).toBeUndefined();
+            yield* file.save(`${large}y`, file.version).pipe(Effect.flip);
+            expect(yield* file.onDisk).toBe(large);
+          }),
+      );
+
+      it.effect("goes on checking a draft that grew past the read limit", () =>
+        Effect.gen(function* () {
+          const file = yield* setup("\uFEFFold\n");
+          const large = "x".repeat(1024 * 1024 + 1);
+          const first = yield* file.save(large, file.version);
+          const second = yield* file.save(`${large}y`, first.version);
+          expect(yield* file.onDisk).toBe(`\uFEFF${large}y`);
+
+          yield* file.changeOnDisk(`${large}theirs`);
+          const error = yield* file.save(`${large}yz`, second.version).pipe(Effect.flip);
+          expect(error).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFileChangedError);
+          expect(error).toMatchObject({ currentVersion: expect.any(String) });
+          expect(yield* file.onDisk).toBe(`${large}theirs`);
+        }),
+      );
+
+      it.effect.skipIf(!symlinksSupported)("checks the file that a symlink writes to", () =>
+        Effect.gen(function* () {
+          const file = yield* setup("old\n");
+          yield* file.link("alias.md");
+          yield* file.changeOnDisk("theirs\n");
+          yield* file.save("mine\n", file.version, "alias.md").pipe(Effect.flip);
+          expect(yield* file.onDisk).toBe("theirs\n");
+          yield* file.save("mine\n", (yield* file.read).version, "alias.md");
+          expect(yield* file.onDisk).toBe("mine\n");
+        }),
+      );
+    });
 
     it.effect("rejects writes outside the workspace root", () =>
       Effect.gen(function* () {
