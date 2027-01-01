@@ -84,7 +84,7 @@ export const openMediaFile = Effect.fn("openMediaFile")(function* (
         try {
           const info = await handle.stat({ bigint: true });
           if (!info.isFile() || !isSameFile(info, before)) return null;
-          // Match FileSystem.realPath's JS behavior; native realpath expands Windows 8.3 names too.
+          // Callers pass real paths. On Windows theirs are native ones, which this leaves as they are.
           if ((await realpathLikeFileSystem(filePath)) !== filePath) return null;
           const after = await NodeFSP.lstat(filePath, { bigint: true });
           if (!after.isFile() || !isSameFile(info, after)) return null;
