@@ -9652,6 +9652,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           readonly appName?: string;
           readonly options?: ReadonlyArray<ProviderApprovalOption>;
           readonly presentation?: ReturnType<typeof claudeApprovalPresentation>;
+          readonly supportsFeedback?: boolean;
 
           readonly questions?: ReadonlyArray<OrchestrationV2UserInputQuestion>;
         }) {
@@ -9714,9 +9715,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             responseCapability: {
               type: "live",
               providerSessionId,
-              ...(input.questions === undefined && input.requestKind !== "mcp-elicitation"
-                ? { supportsFeedback: true }
-                : {}),
+              ...(input.supportsFeedback === true ? { supportsFeedback: true } : {}),
             },
             createdAt,
             resolvedAt: null,
@@ -13339,6 +13338,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ...(turnRuns ? {} : { parentNodeId: context.input.rootNodeId }),
             requestKind,
             prompt,
+            // A background agent would keep the user's text to itself; without it the message goes to Claude.
+            supportsFeedback: turnRuns || agentID === undefined,
             presentation:
               askedBy === undefined
                 ? presentation

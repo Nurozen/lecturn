@@ -43,6 +43,7 @@ import {
   type OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderTurnTokenUsage,
+  type OrchestrationV2RuntimeRequest,
   ProjectId,
   ProviderInstanceId,
   type ResolvedProviderInstanceEnvironment,
@@ -9223,6 +9224,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         readonly policy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
         readonly providerThread?: OrchestrationV2ProviderThread;
         readonly kind?: "message" | "continuation" | "resume";
+        readonly text?: string;
       }) {
         turns += 1;
         const turnInput = makeClaudeTestTurnInput({
@@ -9230,7 +9232,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           providerThread: input?.providerThread ?? harness.providerThread,
           now: yield* DateTime.now,
           attemptId: RunAttemptId.make(`attempt-turnless-${turns}`),
-          text: `Message ${turns}.`,
+          text: input?.text ?? `Message ${turns}.`,
           attachments: [],
           providerTurnOrdinal: turns,
           runtimePolicy: input?.policy ?? policy(),
@@ -9684,6 +9686,89 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         assert.equal((yield* Fiber.join(first))?.behavior, "deny");
       }).pipe(Effect.scoped, Effect.provide(testLayer)),
     );
+
+    describe("a message typed while a card is open", () => {
+      const TEXT = "Use the staging bucket.";
+      type Opened = Effect.Success<ReturnType<typeof openHarness>>;
+      type Answer = Effect.Success<ReturnType<Opened["ask"]>>;
+
+      /**
+       * The message box's rule on web and phone: a first card that takes feedback gets the text as
+       * its reason; otherwise every card is declined and the text is sent as a message.
+       */
+      const typeMessage = Effect.fnUntraced(function* (
+        { harness, startTurn }: Opened,
+        cards: ReadonlyArray<OrchestrationV2RuntimeRequest>,
+      ) {
+        const decline = { decision: "decline" as const };
+        const [first] = cards;
+        const capability = first!.responseCapability;
+        if (capability.type === "live" && capability.supportsFeedback) {
+          return yield* harness.runtime.respondToRuntimeRequest({
+            ...decline,
+            requestId: first!.id,
+            feedback: TEXT,
+          });
+        }
+        for (const { id } of cards) {
+          yield* harness.runtime.respondToRuntimeRequest({ ...decline, requestId: id });
+        }
+        yield* startTurn({ text: TEXT });
+      });
+      const timesSent = ({ harness }: Opened) =>
+        harness.offeredMessages.filter((message) => JSON.stringify(message).includes(TEXT)).length;
+      const refusal = Effect.fnUntraced(function* (answer: Answer) {
+        const result = yield* Fiber.join(answer);
+        return result?.behavior === "deny" ? result.message : result?.behavior;
+      });
+      const byClaude = { agentID: null };
+      const ask = Effect.fnUntraced(function* (
+        opened: Opened,
+        command: string,
+        by?: typeof byClaude,
+      ) {
+        const answer = yield* opened.ask(command, by);
+        return { answer, request: (yield* opened.takeRequest(answer)).runtimeRequest };
+      });
+
+      it.effect("reaches Claude once and refuses every card, when agents asked first", () =>
+        Effect.gen(function* () {
+          const opened = yield* settledWithAgent();
+          const agent = yield* ask(opened, "touch agent.txt");
+          const other = yield* ask(opened, "touch other.txt");
+          const main = yield* ask(opened, "touch main.txt", byClaude);
+          yield* typeMessage(opened, [agent.request, other.request, main.request]);
+          for (const { answer } of [agent, other, main]) {
+            assert.equal(yield* refusal(answer), "User declined tool execution.");
+          }
+          assert.equal(timesSent(opened), 1);
+        }).pipe(Effect.scoped, Effect.provide(testLayer)),
+      );
+
+      it.effect("is the reason a woken Claude gets, and leaves an agent's card open", () =>
+        Effect.gen(function* () {
+          const opened = yield* settledWithAgent();
+          const main = yield* ask(opened, "touch main.txt", byClaude);
+          const agent = yield* ask(opened, "touch agent.txt");
+          yield* typeMessage(opened, [main.request, agent.request]);
+          assert.include(yield* refusal(main.answer), TEXT);
+          assert.equal(timesSent(opened), 0);
+          assert.isUndefined(agent.answer.pollUnsafe());
+        }).pipe(Effect.scoped, Effect.provide(testLayer)),
+      );
+
+      it.effect("is the reason an agent gets while a turn runs", () =>
+        Effect.gen(function* () {
+          const opened = yield* openHarness();
+          yield* opened.startTurn();
+          yield* opened.harness.offerAndWait(agentStarted());
+          const agent = yield* ask(opened, "touch agent.txt");
+          yield* typeMessage(opened, [agent.request]);
+          assert.include(yield* refusal(agent.answer), TEXT);
+          assert.equal(timesSent(opened), 0);
+        }).pipe(Effect.scoped, Effect.provide(testLayer)),
+      );
+    });
 
     it.effect("leaves an old question open while a new turn starts, asks and ends", () =>
       Effect.gen(function* () {
