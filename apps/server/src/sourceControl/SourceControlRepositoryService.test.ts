@@ -22,6 +22,7 @@ import {
 
 import * as ServerConfig from "../config.ts";
 import type { GitCloneProgressLine } from "../project/gitCloneProgress.ts";
+import { readFolderState } from "../testUtils/readFolderState.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import type * as SourceControlProvider from "@lecturn/source-control-core/server/SourceControlProvider";
 import * as SourceControlProviderRegistry from "./SourceControlProviderRegistry.ts";
@@ -724,6 +725,27 @@ it.effect("strips embedded credentials from the remote URL it reports", () =>
     );
     assert.equal(result.remoteUrl, "https://github.com/octocat/lecturn.git");
     assert.equal(result.cloneUrl, "https://user:s3cret@github.com/octocat/lecturn.git");
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("keeps a clone destination with the server's own files", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const parent = yield* fs.makeTempDirectoryScoped({ prefix: "lecturn-source-control-discard-" });
+    const partial = path.join(parent, "partial");
+    yield* fs.makeDirectory(path.join(partial, ".git"), { recursive: true });
+    yield* fs.makeDirectory(path.join(partial, "userdata"));
+    yield* fs.writeFileString(path.join(partial, "userdata", "server-owner.sqlite"), "");
+    const before = readFolderState(parent);
+
+    yield* Effect.gen(function* () {
+      const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
+      const error = yield* Effect.flip(service.discardClone(partial));
+      assert.include(error.detail, "holds Lecturn's own files");
+    }).pipe(Effect.provide(layer({})));
+
+    assert.deepStrictEqual(readFolderState(parent), before);
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 

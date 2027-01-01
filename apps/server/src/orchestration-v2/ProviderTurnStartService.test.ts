@@ -66,6 +66,7 @@ import {
   ThreadWorktreeRestore,
 } from "../workspace/restoreMissingWorktree.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { readFolderState } from "../testUtils/readFolderState.ts";
 import { layerNoTaskFolders, layerRealGit } from "./ProviderTurnStartService.testkit.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
@@ -110,10 +111,16 @@ const normalize = (target: string) => {
   }
   return `/${parts.join("/")}`;
 };
-const layerWorktreeLocation = (worktreesDir = managedWorktreesDir) =>
+const layerWorktreeLocation = (
+  worktreesDir = managedWorktreesDir,
+  stateDir = "/tmp/lecturn-home/userdata",
+) =>
   Layer.mergeAll(
     Path.layer,
-    Layer.mock(ServerConfig.ServerConfig)({ worktreesDir } as ServerConfig.ServerConfig["Service"]),
+    Layer.mock(ServerConfig.ServerConfig)({
+      worktreesDir,
+      stateDir,
+    } as ServerConfig.ServerConfig["Service"]),
     ServerSettings.layerTest(),
   );
 
@@ -524,6 +531,53 @@ effectIt.effect("recreates no missing worktree for a project in a Stave space", 
   );
 });
 
+effectIt.effect("leaves a leftover folder with the server's own files alone", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const top = yield* fileSystem.realPath(
+      yield* fileSystem.makeTempDirectoryScoped({ prefix: "lecturn-leftover-" }),
+    );
+    const worktreePath = `${top}/project/feature`;
+    const stateDir = `${worktreePath}/node_modules/home/userdata`;
+    yield* fileSystem.makeDirectory(stateDir, { recursive: true });
+    const before = readFolderState(top);
+    const createWorktree = vi.fn(() => Effect.succeed({} as never));
+    yield* Effect.gen(function* () {
+      const { restore } = yield* ThreadWorktreeRestore;
+      yield* restore(
+        {
+          id: ThreadId.make("thread_leftover_server_files"),
+          projectId: ProjectId.make("project_leftover_server_files"),
+          worktreePath,
+          branch: "feature/restore",
+        },
+        Effect.succeed("permitted"),
+      );
+    }).pipe(
+      Effect.provide(
+        layerThreadWorktreeRestore.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              layerNoTaskFolders,
+              layerWorktreeLocation(top, stateDir),
+              Layer.mock(GitWorkflow.GitWorkflowService)({
+                pruneWorktrees: () => Effect.void,
+                createWorktree,
+                listLocalBranchNames: () => Effect.succeed(["feature/restore"]),
+              }),
+              Layer.mock(ProjectService.ProjectService)({
+                getById: () => Effect.succeedSome({ workspaceRoot: top } as never),
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(createWorktree).not.toHaveBeenCalled();
+    expect(readFolderState(top)).toEqual(before);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 effectIt.effect("restores into a leftover worktree folder that cannot itself be removed", () => {
   const worktreePath = `${managedWorktreesDir}/project/feature-restore`;
   // Windows refuses to remove a folder that is still some process's cwd.
@@ -628,6 +682,7 @@ it.each([
             Path.layer,
             Layer.mock(ServerConfig.ServerConfig)({
               baseDir: "/tmp/lecturn-home",
+              stateDir: "/tmp/lecturn-home/userdata",
               worktreesDir: managedWorktreesDir,
             } as ServerConfig.ServerConfig["Service"]),
             ServerSettings.layerTest(),

@@ -13,6 +13,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+import { makeHoldsServerFiles } from "../auth/serverInternalPaths.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
@@ -81,6 +82,7 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
   const serverConfig = yield* ServerConfig.ServerConfig;
+  const holdsServerFiles = yield* makeHoldsServerFiles;
 
   // Storage cleanup prunes idle No project folders, which have no branch to restore from.
   // An empty folder, only directly inside the No project's own root, lets the thread run again.
@@ -119,7 +121,11 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
                     : Effect.succeed(false),
                 ),
               ),
-              Effect.map((leftovers) => leftovers.every(Boolean)),
+              Effect.flatMap((leftovers) =>
+                leftovers.every(Boolean)
+                  ? Effect.map(holdsServerFiles(worktreePath, { force: false }), (holds) => !holds)
+                  : Effect.succeed(false),
+              ),
             ),
       ),
       Effect.orElseSucceed(() => false),

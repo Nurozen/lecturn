@@ -21,6 +21,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import { HOLDS_SERVER_FILES, makeHoldsServerFiles } from "../auth/serverInternalPaths.ts";
 import type * as ServerConfig from "../config.ts";
 import type * as ServerSettings from "../serverSettings.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
@@ -162,6 +163,7 @@ export const layer: Layer.Layer<
     const taskFolders = yield* TaskFolders.TaskFolders;
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
     const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
+    const holdsServerFiles = yield* makeHoldsServerFiles;
 
     /** Lecturn: tells the thread about files a rollback left. Folder names only: guests see it. */
     const writeNotice = Effect.fn("CheckpointRollbackService.writeNotice")(
@@ -403,6 +405,16 @@ export const layer: Layer.Layer<
             );
             if (leftover) {
               if (!(yield* isolated)) return yield* sharedWorkspace();
+              if (yield* holdsServerFiles(worktreePath, { force: false }))
+                return yield* new CheckpointRollbackExecutionError({
+                  reason: "restore-refused",
+                  threadId: input.threadId,
+                  providerThreadId: input.providerThreadId,
+                  checkpointId: input.checkpointId,
+                  cause: new Error(
+                    `The thread's folder ${HOLDS_SERVER_FILES}, so its files were not restored.`,
+                  ),
+                });
               // Lecturn: the folder can hold the user's own files, so it is renamed, never deleted.
               // A checkout that fails puts it back.
               const stamp = DateTime.formatIso(yield* DateTime.now).replace(/[-:.]/g, "");

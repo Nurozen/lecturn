@@ -23,7 +23,11 @@ import {
   type SourceControlRepositoryLookupInput,
 } from "@lecturn/contracts";
 
-import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
+import {
+  HOLDS_SERVER_FILES,
+  makeHoldsServerFiles,
+  makeIsServerInternalPath,
+} from "../auth/serverInternalPaths.ts";
 import * as ServerConfig from "../config.ts";
 import { expandHomePath } from "@lecturn/provider-core/server/pathExpansion";
 import * as SourceControlRateLimit from "@lecturn/source-control-core/server/SourceControlRateLimit";
@@ -204,6 +208,7 @@ function selectRemoteUrl(
 export const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const isServerInternalPath = yield* makeIsServerInternalPath;
+  const holdsServerFiles = yield* makeHoldsServerFiles;
   const fileSystem = yield* FileSystem.FileSystem;
   const git = yield* GitVcsDriver.GitVcsDriver;
   const path = yield* Path.Path;
@@ -518,6 +523,13 @@ export const make = Effect.gen(function* () {
         operation: "discardClone",
         provider: SourceControlProviderKind.make("unknown"),
         detail: "Destination path contains files that are not from the clone.",
+      });
+    }
+    if (yield* holdsServerFiles(normalized, { force: false })) {
+      return yield* new SourceControlRepositoryError({
+        operation: "discardClone",
+        provider: SourceControlProviderKind.make("unknown"),
+        detail: `The clone destination ${HOLDS_SERVER_FILES}.`,
       });
     }
     // Preserve the workspace directory after removing partial contents; retry while interrupted git closes files.

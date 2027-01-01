@@ -205,6 +205,7 @@ it.effect.each([
   { order: "cleanup-first", restoreFiles: false, leavesFolder: true },
   { order: "cleanup-first", restoreFiles: true, leavesFolder: true, shared: true },
   { order: "cleanup-first", restoreFiles: true, leavesFolder: true, renameFails: true },
+  { order: "cleanup-first", restoreFiles: true, leavesFolder: true, serverFiles: true },
   { order: "cleanup-first", restoreFiles: true, leavesFolder: true, createFails: true },
   // Lecturn: a Stave space gets no worktree back, with or without its files.
   { order: "cleanup-first", restoreFiles: true, refused: true },
@@ -225,6 +226,7 @@ it.effect.each([
   readonly leavesFolder?: boolean;
   readonly shared?: boolean;
   readonly renameFails?: boolean;
+  readonly serverFiles?: boolean;
   readonly createFails?: boolean;
   readonly refused?: boolean;
   readonly runtimeMode?: RuntimeMode;
@@ -238,6 +240,7 @@ it.effect.each([
     leavesFolder,
     shared,
     renameFails,
+    serverFiles,
     createFails,
     refused,
     runtimeMode,
@@ -312,7 +315,10 @@ it.effect.each([
                     ),
                 })
               : Layer.succeed(FileSystem.FileSystem, fileSystem),
-            Layer.mock(ServerConfig.ServerConfig)({ worktreesDir } as never),
+            Layer.mock(ServerConfig.ServerConfig)({
+              worktreesDir,
+              stateDir: path.join(serverFiles ? worktreePath : workspaceRoot, "userdata"),
+            } as never),
             ServerSettings.layerTest(),
             layerNoTaskFolders,
             refused ? layerRefuseWorktrees : LecturnOrchestrationHooks.layer,
@@ -429,6 +435,7 @@ it.effect.each([
             if (leavesFolder) {
               yield* fileSystem.makeDirectory(worktreePath);
               yield* fileSystem.writeFileString(path.join(worktreePath, "unsaved.txt"), "keep");
+              if (serverFiles) yield* fileSystem.makeDirectory(path.join(worktreePath, "userdata"));
             }
             calls.push("cleanup");
           }),
@@ -449,13 +456,21 @@ it.effect.each([
         if (order === "rollback-first") assert.isFalse(cleanupEntered);
         yield* Deferred.succeed(release, undefined);
         if (cleanup !== undefined) yield* Fiber.join(cleanup);
-        if (unmanaged || shared || renameFails || refused) {
+        if (unmanaged || shared || renameFails || refused || serverFiles) {
           const error = yield* Fiber.join(rollback).pipe(Effect.flip);
           assert.equal(error._tag, "CheckpointRollbackExecutionError");
           assert.deepEqual(calls, ["cleanup"]);
           if (refused) {
             assert.equal(error.reason, "restore-refused");
             assert.equal(error.message, "Stave spaces have no worktrees.");
+          }
+          if (serverFiles) {
+            assert.equal(error.reason, "restore-refused");
+            assert.include(error.message, "holds Lecturn's own files");
+            assert.deepEqual(yield* fileSystem.readDirectory(path.dirname(worktreePath)), [
+              "feature",
+            ]);
+            assert.deepEqual(notices, []);
           }
           if (shared || renameFails) {
             assert.equal(error.reason, shared ? "shared-workspace" : "unexpected-failure");
