@@ -548,6 +548,43 @@ describe("a failed overwrite", () => {
   );
 });
 
+describe("a browser that cannot tell whether the question is on screen", () => {
+  it.each(["shown", "broken"])(
+    "goes on asking and saving when the notice is %s",
+    async (notice) => {
+      const { checkVisibility } = Element.prototype;
+      using _browser = {
+        [Symbol.dispose]: () => void Object.assign(Element.prototype, { checkVisibility }),
+      };
+      Reflect.deleteProperty(Element.prototype, "checkVisibility");
+      using toast = vi.spyOn(toastManager, "add").mockImplementation(() => {
+        if (notice === "broken") throw new Error("no notice");
+        return "notice";
+      });
+      using _log = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      const h = await setup();
+      await using screen = await render(h.ui(h.panel()));
+      await editorShows(screen, "old");
+      server.disk = "theirs";
+      await type(screen, "mine ");
+      await vi.waitFor(() => expect(toast).toHaveBeenCalledTimes(1), wait);
+      await expect.element(question(screen), wait).toBeInTheDocument();
+
+      server.disk = "newer";
+      await userEvent.click(question(screen));
+      await vi.waitFor(() => expect(server.writes).toHaveLength(2), wait);
+      await expect.element(announcement(screen, CHANGED_AGAIN), wait).toBeInTheDocument();
+      expect(toast).toHaveBeenCalledTimes(2);
+
+      await userEvent.click(question(screen));
+      await vi.waitFor(() => expect(server.disk).toBe("mine old"), wait);
+      await type(screen, "more ");
+      await vi.waitFor(() => expect(server.disk).toBe("more mine old"), wait);
+    },
+  );
+});
+
 describe("the text that a save is based on", () => {
   it("is what the editor shows, also when the file goes back to an earlier text", async () => {
     const h = await setup();

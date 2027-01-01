@@ -168,8 +168,9 @@ export function registerFileBanner(target: FileSaveTarget, element: HTMLElement)
 
 function isFileBannerOnScreen(target: FileSaveTarget): boolean {
   const key = fileSaveKey(target);
+  // Safari before 17.4 has no checkVisibility. Two messages are better than none.
   return [...fileBanners].some(
-    ([element, shown]) => shown === key && element.checkVisibility({ visibilityProperty: true }),
+    ([element, shown]) => shown === key && element.checkVisibility?.({ visibilityProperty: true }),
   );
 }
 
@@ -208,24 +209,29 @@ const fileSaveSessions = createFileSaveSessions({
       result = await write();
     }
     settleProjectFileWrite(environmentId, cwd, relativePath, contents, result);
-    const conflict = hasProjectFileConflict(environmentId, cwd, relativePath);
-    if (conflict && isFileBannerOnScreen({ environmentId, cwd, relativePath })) return result;
-    if (overwriting && result._tag === "Failure") {
-      toastManager.add({
-        type: "error",
-        title: m(msg("Could not save file")),
-        description: relativePath,
-      });
-    } else if (conflict) {
-      toastManager.add({
-        type: "warning",
-        title: m(
-          msg(
-            "{path} changed on disk, so your last changes to it are not saved. Open the file to choose what to keep.",
-            { path: relativePath },
+    // An error that left this function would end all later saves of the file.
+    try {
+      const conflict = hasProjectFileConflict(environmentId, cwd, relativePath);
+      if (conflict && isFileBannerOnScreen({ environmentId, cwd, relativePath })) return result;
+      if (overwriting && result._tag === "Failure") {
+        toastManager.add({
+          type: "error",
+          title: m(msg("Could not save file")),
+          description: relativePath,
+        });
+      } else if (conflict) {
+        toastManager.add({
+          type: "warning",
+          title: m(
+            msg(
+              "{path} changed on disk, so your last changes to it are not saved. Open the file to choose what to keep.",
+              { path: relativePath },
+            ),
           ),
-        ),
-      });
+        });
+      }
+    } catch (error) {
+      console.error(error);
     }
     return result;
   },
