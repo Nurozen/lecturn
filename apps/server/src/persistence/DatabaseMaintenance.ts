@@ -19,6 +19,7 @@ import * as ServerConfig from "../config.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import { rebuildMessageSearch } from "../orchestration-v2/messageSearchIndex.ts";
 import * as SquireCompactionFloor from "../squire/SquireCompactionFloor.ts";
+import { NewerDatabaseError, refuseNewerDatabase } from "./databaseMigrationHead.ts";
 
 export class DatabaseMissingError extends Schema.TaggedError<DatabaseMissingError>()(
   "DatabaseMissingError",
@@ -123,7 +124,7 @@ export class DatabaseMaintenance extends Context.Service<
         readonly deletedEventCount: number;
         readonly deletedReceiptCount: number;
       },
-      DatabaseMissingError | DatabaseInUseError | DatabaseCompactError
+      DatabaseMissingError | DatabaseInUseError | NewerDatabaseError | DatabaseCompactError
     >;
     /** Deletes only the V1 database; Lecturn V1 still uses it. */
     readonly removeLegacyDatabase: (
@@ -135,7 +136,9 @@ export class DatabaseMaintenance extends Context.Service<
   }
 >()("lecturn/persistence/DatabaseMaintenance") {}
 
-const isDomainError = Schema.is(Schema.Union([DatabaseMissingError, DatabaseInUseError]));
+const isDomainError = Schema.is(
+  Schema.Union([DatabaseMissingError, DatabaseInUseError, NewerDatabaseError]),
+);
 
 const readStorage = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -240,6 +243,7 @@ const make = Effect.gen(function* () {
       onStep: (step: DatabaseCompactStep) => Effect.Effect<void> = () => Effect.void,
     ) {
       yield* locate(databasePath);
+      yield* refuseNewerDatabase(databasePath);
       const beforeBytes = Number((yield* fs.stat(databasePath)).size);
       const pruneCoveredEvents = yield* ServerConfig.PruneCoveredEventsConfig;
       const result = yield* Effect.gen(function* () {

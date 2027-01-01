@@ -164,6 +164,15 @@ choose **Update** to install it. If not, the window links to the last version
 that started on your computer. Download and install it to go back. Use **Copy
 details** to include the error in a bug report.
 
+## If a newer version already updated your data
+
+An older version of Lecturn does not start on data that a newer version updated.
+It says so and leaves the data as it is. You have two ways out:
+
+- Start the newer version again.
+- Quit Lecturn and put back a copy of `~/.lecturn/userdata` that you made before
+  the update. Work you did after the copy is not in it.
+
 ## Registries and proxies
 
 Each server checks Lecturn releases, and providers installed with npm, through

@@ -12,6 +12,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { migrationManifest, runMigrations } from "./persistence/Migrations.ts";
+import { holdServerOwnershipLock } from "./serverOwnership.ts";
 import {
   makePersistedServerRuntimeState,
   persistServerRuntimeState,
@@ -83,8 +84,11 @@ it.live("keeps migration warnings out of JSON thread output", () =>
     );
     const address = server.address();
     assert(address !== null && typeof address !== "string");
+    const statePath = `${stateDir}/server-runtime.json`;
+    // Without a server that owns the home, the command refuses data from a newer version.
+    yield* holdServerOwnershipLock(statePath);
     yield* persistServerRuntimeState({
-      path: `${stateDir}/server-runtime.json`,
+      path: statePath,
       state: yield* makePersistedServerRuntimeState({
         config: { host: "127.0.0.1", devUrl: undefined },
         port: address.port,

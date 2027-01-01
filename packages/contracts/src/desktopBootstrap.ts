@@ -7,6 +7,8 @@ import { PortSchema, PositiveInt, TrimmedNonEmptyString } from "./baseSchemas.ts
 export const SERVER_EXIT_CODE_STATE_DIR_OWNED = 78;
 // A server the managed policy refused, so the desktop app blames the policy rather than the release.
 export const SERVER_EXIT_CODE_MANAGED_POLICY = 77;
+// A server that refused data a newer version changed; restarting the same version cannot help.
+export const SERVER_EXIT_CODE_NEWER_DATABASE = 76;
 // Log lines around a schema update of existing data. The desktop app and the SSH launcher look for
 // them, so they wait for a server that is still updating instead of reporting or replacing it.
 export const SERVER_DATA_UPDATE_STARTED = "Updating your data";

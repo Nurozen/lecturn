@@ -16,6 +16,7 @@
   "81b0e0779b6e471a": "Lecturn s’ouvre une fois l’opération terminée. Cela peut prendre plusieurs minutes.",
   "876d49fbe5a8b3e7": "Vous pouvez quitter. La mise à jour recommencera alors à la prochaine ouverture de Lecturn.",
   "3874c9f538653a6d": "Quitter",
+  "fd285244986ceaa8": "Une version plus récente de Lecturn a mis à jour vos données ; cette version ne peut donc pas les ouvrir. Cette version n’a pas modifié vos données. Réinstallez la version plus récente ou restaurez une copie de vos données faite avant la mise à jour.",
   "4825d2a18a5fc093": "Copier les détails",
   "0eec8b51246f5e2c": "Le serveur n’a écrit aucune sortie.",
   "5ad2ed99207d40bd": "Version {version}. Lecturn réessaie en arrière-plan. Journaux : {logDir}",
