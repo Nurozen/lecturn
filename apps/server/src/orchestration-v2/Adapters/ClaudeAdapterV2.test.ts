@@ -9409,6 +9409,26 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       }).pipe(Effect.scoped, Effect.provide(testLayer)),
     );
 
+    it.effect.each(["default", "plan"] as const)(
+      "refuses a plan offered after the turn in Auto mode, %s, and shows none",
+      (interactionMode) =>
+        Effect.gen(function* () {
+          const { harness, ask, unasked, takeRequest, requestEvents } = yield* settledWithAgent(
+            undefined,
+            { policy: policy("auto", { interactionMode }) },
+          );
+          const before = harness.events.length;
+          const exit = yield* ask("exit", {
+            toolName: "ExitPlanMode",
+            toolInput: { plan: "Do it." },
+          });
+          assert.equal(yield* unasked(exit), "deny");
+          yield* takeRequest(yield* ask("next"));
+          const questions = new Set<unknown>(requestEvents());
+          assert.isEmpty(harness.events.slice(before).filter((event) => !questions.has(event)));
+        }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
     // Nobody looks at these threads: the Squire reactor declines their approvals.
     it.effect.each(["home", "probe"] as const)(
       "refuses every tool of a Squire %s after the turn",
@@ -9787,6 +9807,46 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         const kept = [open.runtimeRequest.id];
         assert.deepEqual(Reflect.get(terminal, "retainedRuntimeRequestIds"), kept);
         assert.deepEqual(Reflect.get(ended!, "retainedRuntimeRequestIds"), kept);
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect("does not keep a question whose callback is aborted but has not run yet", () =>
+      Effect.gen(function* () {
+        const { harness, startTurn, ask, takeRequest } = yield* openHarness();
+        const turn = yield* startTurn();
+        yield* harness.offerAndWait(agentStarted());
+        using signals = vi.spyOn(AbortSignal, "any");
+        yield* takeRequest(yield* ask("aborted", deployQuestion));
+        // Aborted, with its event still to come.
+        Object.defineProperty(signals.mock.results.at(-1)!.value, "aborted", { value: true });
+        assert.notProperty(yield* turn.finish, "retainedRuntimeRequestIds");
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect("keeps no question of a process that is being stopped", () =>
+      Effect.gen(function* () {
+        const { harness, startTurn, ask, takeRequest } = yield* openHarness({
+          close: Queue.shutdown,
+        });
+        yield* startTurn();
+        yield* harness.offerAndWait(agentStarted());
+        yield* takeRequest(yield* ask("stopping", deployQuestion));
+        // A terminal pane ends the turn before it closes the process.
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "ui_panes",
+            panes: [],
+            shown_id: null,
+            focused_id: null,
+            focus_requested_id: "pane",
+            uuid: "00000000-0000-4000-8000-000000000a04",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        const terminal = yield* Queue.take(harness.terminalReceipts);
+        assert.equal(terminal.status, "failed");
+        assert.notProperty(terminal, "retainedRuntimeRequestIds");
       }).pipe(Effect.scoped, Effect.provide(testLayer)),
     );
 

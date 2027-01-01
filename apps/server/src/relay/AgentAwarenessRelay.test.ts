@@ -864,6 +864,38 @@ describe("AgentAwarenessRelay", () => {
       }),
     );
 
+    it.effect("notes the row at the next publish when the first write failed", () =>
+      Effect.gen(function* () {
+        const secretValues = linkedSecretValues();
+        let diskFull = true;
+        let title = "First title";
+        const { relay } = yield* serve(secretValues, [asking()], {
+          failSecretWrite: () => diskFull,
+          readShell: () => Effect.sync(() => ({ ...asking(), title })),
+        });
+        assert.isFalse(secretValues.has(NOTE));
+        diskFull = false;
+        title = "Another title";
+        yield* relay.publishThread(THREAD_ID);
+        assert.isTrue(secretValues.has(NOTE));
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("starts an empty note when another account links without a restart", () =>
+      Effect.gen(function* () {
+        const secretValues = linkedSecretValues().set(CLOUD_LINKED_USER_ID, text("user-1"));
+        const note = () => JSON.parse(new TextDecoder().decode(secretValues.get(NOTE)));
+        const { relay } = yield* serve(secretValues, [asking(), asking(SECOND_THREAD_ID)]);
+        const before = note();
+        assert.sameMembers(before.rows, [THREAD_ID, SECOND_THREAD_ID]);
+        secretValues.set(RELAY_ENVIRONMENT_CREDENTIAL_SECRET, text("credential-2"));
+        secretValues.set(CLOUD_LINKED_USER_ID, text("user-2"));
+        yield* relay.publishThread(SECOND_THREAD_ID);
+        assert.deepStrictEqual(note().rows, [SECOND_THREAD_ID]);
+        assert.notEqual(note().link, before.link);
+      }).pipe(Effect.scoped),
+    );
+
     it.effect.each(["half a file", "an empty file", "another format", "a failed read"] as const)(
       "starts and publishes with %s for a note",
       (state) =>
