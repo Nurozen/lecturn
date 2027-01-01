@@ -1274,6 +1274,57 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         }),
       );
 
+      it.effect("touches nothing that another program writes while a failed save is undone", () =>
+        Effect.gen(function* () {
+          const file = yield* setup();
+          const native = yield* Effect.promise(() =>
+            vi.importActual<typeof NodeFSP>("node:fs/promises"),
+          );
+          const write = yield* stopNextWrite(file.target, 7);
+          const stopped = vi.mocked(NodeFSP.open).getMockImplementation()!;
+          vi.mocked(NodeFSP.open).mockImplementation(async (path, flags, mode) => {
+            const handle = await stopped(path, flags, mode);
+            if (path !== file.target || !opensForWriting(flags)) return handle;
+            const createReadStream = handle.createReadStream.bind(handle);
+            return Object.defineProperty(handle, "createReadStream", {
+              value: async function* (options: Parameters<typeof createReadStream>[0]) {
+                yield* createReadStream(options);
+                await native.writeFile(file.target, "written just now\n");
+              },
+            });
+          });
+          yield* file.save(NEW).pipe(Effect.flip);
+          yield* write.end;
+          expect(yield* file.onDisk).toBe("written just now\n");
+          expect(yield* file.copies).toHaveLength(1);
+        }),
+      );
+
+      it.effect("touches nothing that another program writes while it is being compared", () =>
+        Effect.gen(function* () {
+          const file = yield* setup();
+          yield* file.kill();
+          const native = yield* Effect.promise(() =>
+            vi.importActual<typeof NodeFSP>("node:fs/promises"),
+          );
+          const open = vi.mocked(NodeFSP.open).mockImplementation(async (path, flags, mode) => {
+            const handle = await native.open(path, flags, mode);
+            if (path !== file.target || !opensForWriting(flags)) return handle;
+            const readFile = handle.readFile.bind(handle);
+            return Object.defineProperty(handle, "readFile", {
+              value: async () => {
+                const bytes = await readFile();
+                await native.writeFile(file.target, "written just now\n");
+                return bytes;
+              },
+            });
+          });
+          yield* Effect.addFinalizer(() => Effect.sync(() => open.mockImplementation(native.open)));
+          expect(yield* file.read(yield* startServer)).toBe("written just now\n");
+          expect(yield* file.copies).toHaveLength(1);
+        }),
+      );
+
       it.effect("starts with cut-off, foreign, broken and oversized entries", () =>
         Effect.gen(function* () {
           const file = yield* setup();

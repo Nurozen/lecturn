@@ -74,8 +74,13 @@ function isHalfSaved(now: Buffer, old: Buffer, next: Buffer): boolean {
   return now.subarray(same).equals(old.subarray(same));
 }
 
+/** Asked right before a put-back, since another program can write while a large file is compared. */
+const isUntouchedSince = async (handle: NodeFSP.FileHandle, { ctimeNs }: NodeFS.BigIntStats) =>
+  (await handle.stat({ bigint: true })).ctimeNs === ctimeNs;
+
 /** False when the file does not have the old text afterwards. Text that is not of this save stays. */
 async function putBack(handle: NodeFSP.FileHandle, old: Buffer, next: Buffer): Promise<boolean> {
+  const before = await handle.stat({ bigint: true });
   const chunks: Array<Buffer> = [];
   for await (const chunk of handle.createReadStream({ start: 0, autoClose: false })) {
     chunks.push(chunk);
@@ -83,6 +88,7 @@ async function putBack(handle: NodeFSP.FileHandle, old: Buffer, next: Buffer): P
   const now = Buffer.concat(chunks);
   if (now.equals(old)) return true;
   if (!now.equals(next) && !isHalfSaved(now, old, next)) return false;
+  if (!(await isUntouchedSince(handle, before))) return false;
   await overwrite(handle, old, now.length);
   return true;
 }
@@ -233,7 +239,11 @@ export async function settleCopy(copy: Copy, write: boolean) {
     const isItsTime = failedAt
       ? String(stat.ctimeNs) === failedAt
       : sinceCopy >= 0n && sinceCopy <= SAVE_TIME_MS;
-    const isStopped = isItsTime && String(stat.ino) === copy.inode && isHalfSaved(now, old, next);
+    const isStopped =
+      isItsTime &&
+      String(stat.ino) === copy.inode &&
+      isHalfSaved(now, old, next) &&
+      (await isUntouchedSince(handle, stat));
     if (isStopped && !write) return "stopped";
     if (isStopped) await overwrite(handle, old, now.length);
     // The copy holds both texts, in case this was someone's work after all. No later start uses it.
