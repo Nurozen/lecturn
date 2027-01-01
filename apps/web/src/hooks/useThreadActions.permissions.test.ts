@@ -2,6 +2,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
   EnvironmentId,
+  GitCommandError,
   ProjectId,
   type TaskFolder,
   ThreadId,
@@ -58,6 +59,8 @@ const state = vi.hoisted(() => ({
   localEffects: [] as string[],
   confirm: vi.fn<(message: string) => Promise<boolean>>(),
   toasts: [] as string[],
+  toastDescriptions: [] as unknown[],
+  removalError: null as Error | null,
   afterRequest: undefined as ((action: string) => void) | undefined,
   sessionLookupFails: false,
 }));
@@ -100,6 +103,8 @@ vi.mock("../state/use-atom-command", () => ({
       if (!state.scopes.get(request.environmentId)?.has(scope)) {
         return AsyncResult.failure(Cause.fail(new Error("Server denied the request")));
       }
+      if (action === "removeWorktree" && state.removalError !== null)
+        return AsyncResult.failure(Cause.fail(state.removalError));
       state.afterRequest?.(action);
       return AsyncResult.success(undefined);
     },
@@ -223,8 +228,9 @@ vi.mock("../threadRoutes", () => ({
 vi.mock("../components/ui/toast", () => ({
   stackedThreadToast: (toast: unknown) => toast,
   toastManager: {
-    add: (toast: { title?: string }) => {
+    add: (toast: { title?: string; description?: unknown }) => {
       if (toast.title) state.toasts.push(toast.title);
+      state.toastDescriptions.push(toast.description);
     },
   },
 }));
@@ -328,6 +334,8 @@ beforeEach(() => {
   state.localEffects = [];
   state.confirm.mockReset().mockResolvedValue(true);
   state.toasts = [];
+  state.toastDescriptions = [];
+  state.removalError = null;
   state.afterRequest = undefined;
   state.sessionLookupFails = false;
   useRightPanelStore.setState(useRightPanelStore.getInitialState(), true);
@@ -697,6 +705,37 @@ describe("thread action permissions", () => {
     const actions = state.requests.map((request) => request.action);
     expect(actions).toContain("delete");
     expect(actions).not.toContain("removeWorktree");
+  });
+
+  it("deletes the thread and says why its worktree stays", async () => {
+    state.scopes
+      .get(secondary)!
+      .add(AuthOrchestrationOperateScope)
+      .add(AuthSourceControlWriteScope);
+    state.threads[0]!.worktreePath = "/worktrees/thread";
+    state.removalError = new GitCommandError({
+      operation: "GitVcsDriver.removeWorktree",
+      command: "git worktree remove",
+      cwd: "/repo",
+      reason: "holds_server_files",
+      detail: "the server's own words",
+    });
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect((await useThreadActions().deleteThread(target))._tag).toBe("Success");
+      expect(state.requests.map((request) => request.action)).toEqual([
+        "stopSession",
+        "delete",
+        "removeWorktree",
+      ]);
+      expect(state.toasts).toEqual(["Failed to delete worktree"]);
+      expect(state.toastDescriptions).toEqual([
+        "Could not remove thread. It holds Lecturn's own files.",
+      ]);
+      expect(state.localEffects).toContain("clear-terminal-ui");
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 
   it("does not request worktree removal after its grant is revoked during delete", async () => {

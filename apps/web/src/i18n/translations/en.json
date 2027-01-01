@@ -4056,6 +4056,7 @@
   "b4f6775203e9d0bc": "Thread deleted, but navigation failed",
   "2e48bc42b04612ab": "Failed to undo archive",
   "bff2365bd65aa15a": "This connection can no longer remove worktrees.",
+  "8ee3a766d980745f": "It holds Lecturn's own files.",
   "ecd9e7575ee0b911": "Failed to delete worktree",
   "7af14a50260479e4": "Worktree deleted, but Git status refresh failed",
   "034e8410360c8eb2": "Could not remove {path}. {message}",

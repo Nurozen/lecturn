@@ -4057,6 +4057,7 @@
   "b4f6775203e9d0bc": "Thread gelöscht, aber die Navigation ist fehlgeschlagen",
   "2e48bc42b04612ab": "Archivieren konnte nicht rückgängig gemacht werden",
   "bff2365bd65aa15a": "Diese Verbindung kann keine Worktrees mehr entfernen.",
+  "8ee3a766d980745f": "Der Ordner enthält Lecturns eigene Dateien.",
   "ecd9e7575ee0b911": "Worktree konnte nicht gelöscht werden",
   "7af14a50260479e4": "Worktree gelöscht, aber der Git-Status konnte nicht aktualisiert werden",
   "034e8410360c8eb2": "{path} konnte nicht entfernt werden. {message}",

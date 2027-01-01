@@ -4056,6 +4056,7 @@
   "b4f6775203e9d0bc": "Hilo eliminado, pero falló la navegación",
   "2e48bc42b04612ab": "No se pudo deshacer el archivado",
   "bff2365bd65aa15a": "Esta conexión ya no puede quitar worktrees.",
+  "8ee3a766d980745f": "La carpeta contiene archivos propios de Lecturn.",
   "ecd9e7575ee0b911": "No se pudo eliminar el worktree",
   "7af14a50260479e4": "Worktree eliminado, pero falló la actualización del estado de Git",
   "034e8410360c8eb2": "No se pudo quitar {path}. {message}",

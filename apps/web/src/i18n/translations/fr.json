@@ -4056,6 +4056,7 @@
   "b4f6775203e9d0bc": "Fil supprimé, mais la navigation a échoué",
   "2e48bc42b04612ab": "Échec de l’annulation de l’archivage",
   "bff2365bd65aa15a": "Cette connexion ne peut plus supprimer de worktrees.",
+  "8ee3a766d980745f": "Le dossier contient des fichiers propres à Lecturn.",
   "ecd9e7575ee0b911": "Échec de la suppression du worktree",
   "7af14a50260479e4": "Worktree supprimé, mais l’actualisation du statut Git a échoué",
   "034e8410360c8eb2": "Impossible de supprimer {path}. {message}",
