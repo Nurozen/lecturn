@@ -1,4 +1,4 @@
-import type * as Scope from "effect/Scope";
+import * as Scope from "effect/Scope";
 import * as Context from "effect/Context";
 import * as Schema from "effect/Schema";
 import * as ServerSettings from "../serverSettings.ts";
@@ -43,6 +43,7 @@ import { ChildProcessSpawner } from "effect/process";
 import * as ServerConfig from "../config.ts";
 import { StaveOrchestration, type StaveOrchestrationCommand } from "./StaveOrchestration.ts";
 import { ProcessRunner, type ProcessRunInput, type ProcessRunOutput } from "../processRunner.ts";
+import { holdServerOwnershipLock } from "../serverOwnership.ts";
 import { readFolderState } from "../testUtils/readFolderState.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as StaveAdmission from "./StaveAdmission.ts";
@@ -2534,14 +2535,29 @@ const addServerFiles = (roots: Roots, folder: string) =>
     yield* roots.fs.writeFileString(roots.path.join(stateDir, "server-owner.sqlite"), "unreadable");
   }).pipe(Effect.orDie);
 
-it.effect.each(["archiveSpace", "destroySpace"] as const)(
-  "%s leaves a space with the server's own files as it is",
-  (kind) =>
+/** A development server that runs from `checkout` until the test ends. */
+const runDevServer = (roots: Roots, ...checkout: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const stateDir = roots.path.join(...checkout, ".lecturn", "dev");
+    yield* roots.fs.makeDirectory(stateDir, { recursive: true });
+    yield* holdServerOwnershipLock(roots.path.join(stateDir, "server-runtime.json"));
+  }).pipe(Effect.orDie);
+
+it.effect.each([
+  { kind: "archiveSpace", checkout: [] },
+  { kind: "destroySpace", checkout: [] },
+  { kind: "archiveSpace", checkout: ["api"] },
+  { kind: "destroySpace", checkout: ["api"] },
+  { kind: "archiveSpace", checkout: ["references", "docs"] },
+  { kind: "destroySpace", checkout: ["references", "docs"] },
+] as const)(
+  "$kind leaves a space as it is while a server runs in it ($checkout)",
+  ({ kind, checkout }) =>
     scenario(
       (roots) =>
         Effect.gen(function* () {
           const options = yield* archivedMemberScenario(roots);
-          yield* addServerFiles(roots, options.root);
+          yield* runDevServer(roots, options.root, ...checkout);
           return { ...options, quiesced: [] as Array<string> };
         }),
       (harness, options) =>
@@ -2568,6 +2584,30 @@ it.effect.each(["archiveSpace", "destroySpace"] as const)(
           expect(readFolderState(harness.agentWorkDir)).toEqual(before);
         }),
     ),
+);
+
+it.effect("archives a space whose checkout holds a stopped development server", () =>
+  scenario(
+    (roots) =>
+      Effect.gen(function* () {
+        const options = yield* archivedMemberScenario(roots);
+        yield* Effect.scoped(runDevServer(roots, options.root, "api"));
+        return options;
+      }),
+    (_, options) =>
+      Effect.gen(function* () {
+        const ops = yield* StaveOperations;
+        yield* runToEnd(ops, "stopped", {
+          kind: "archiveSpace",
+          workspaceRoot: options.root,
+          expectedManifestCreatedAt: CREATED_AT,
+          sagaRemoveConfirmed: true,
+          force: false,
+          memory: "keep",
+        });
+        expect(options.calls).toContain("spaceArchive");
+      }),
+  ),
 );
 
 it.effect("looks for the server's own files again after a space's sessions stopped", () =>
@@ -2601,7 +2641,7 @@ it.effect("removes no repository and no partial space with the server's own file
     (roots) =>
       Effect.gen(function* () {
         const root = roots.path.join(roots.agentWorkDir, SPACE_ID);
-        yield* addServerFiles(roots, roots.path.join(root, "api"));
+        yield* runDevServer(roots, root, "api");
         return {
           root,
           quiesced: [] as Array<string>,
@@ -2622,7 +2662,6 @@ it.effect("removes no repository and no partial space with the server's own file
           }),
         );
         expect(removeRepo.message).toContain("holds Lecturn's own files");
-        yield* addServerFiles(harness, options.root);
         const partial = failedError(
           yield* runToEnd(ops, "partial", {
             kind: "removePartialSpace",
@@ -3857,14 +3896,26 @@ it.effect(
     ),
 );
 
-it.effect.each(["before", "while sessions stop"] as const)(
-  "leaves a saga whose member holds the server's own files as it is (%s)",
-  (when) =>
+it.effect.each([
+  { when: "before", checkout: [] },
+  { when: "before", checkout: ["api"] },
+  { when: "before", checkout: ["references", "docs"] },
+  { when: "while sessions stop", checkout: [] },
+  { when: "while sessions stop", checkout: ["api"] },
+] as const)(
+  "leaves a saga whose member holds the server's own files as it is ($when, $checkout)",
+  ({ when, checkout }) =>
     scenario(
       (roots) =>
         Effect.gen(function* () {
           const fixture = yield* sagaFixture(roots);
-          const add = addServerFiles(roots, fixture.rootsById.get("b")!);
+          const scope = yield* Effect.scope;
+          // Sessions stop once per member; the server starts once.
+          const add = yield* Effect.cached(
+            runDevServer(roots, fixture.rootsById.get("b")!, ...checkout).pipe(
+              Effect.provideService(Scope.Scope, scope),
+            ),
+          );
           if (when === "before") yield* add;
           return { ...fixture, ...(when === "before" ? {} : { onQuiesce: add }) };
         }),
