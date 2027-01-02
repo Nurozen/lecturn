@@ -46,10 +46,16 @@ import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
+import * as EventStore from "./EventStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as IdAllocator from "@lecturn/provider-core/server/IdAllocator";
 import type * as ProviderAdapter from "@lecturn/provider-core/server/ProviderAdapter";
 
 declare module "node:sqlite" {
@@ -78,6 +84,20 @@ const layerTest = Layer.mergeAll(
     ProviderAdapterRegistry.layerFromAdapters([adapter]),
     { databaseLayer: layerDatabase, runEffectWorker: false },
   ),
+);
+
+const layerIngestor = ProviderEventIngestor.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      EventSink.layer,
+      IdAllocator.layer,
+      ThreadCommandExecutor.layer,
+      Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+      Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({}),
+    ),
+  ),
+  Layer.provide(Layer.mergeAll(EventStore.layer, ProjectionStore.layer)),
+  Layer.provide(layerDatabase),
 );
 
 it.effect.each(
@@ -310,7 +330,8 @@ it.effect(
           lastError: null,
         },
       });
-      for (const name of ["child", "other"]) {
+      const endedTurnId = ProviderTurnId.make("turn:approval-feedback");
+      for (const name of ["child", "other", "ended"]) {
         yield* projections.apply({
           id: EventId.make(`request:${name}`),
           type: "runtime-request.updated",
@@ -319,24 +340,46 @@ it.effect(
           payload: {
             id: RuntimeRequestId.make(name),
             nodeId: NodeId.make(`node:${name}`),
-            providerTurnId: null,
+            providerTurnId: name === "ended" ? endedTurnId : null,
             nativeRequestRef: null,
             kind: "command",
             status: "pending",
             responseCapability: {
               type: "live",
               providerSessionId: sessionId,
-              supportsFeedback: name === "child",
+              supportsFeedback: name !== "other",
             },
             createdAt: now,
             resolvedAt: null,
           },
         });
       }
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      yield* ingestor.ingestNormalized({
+        providerSessionId: sessionId,
+        providerInstanceId: instanceId,
+        threadId,
+        event: {
+          type: "provider_turn.updated",
+          driver: adapter.driver,
+          providerTurn: {
+            id: endedTurnId,
+            providerThreadId: ProviderThreadId.make("provider-thread:approval-feedback"),
+            nodeId: NodeId.make("node:approval-feedback"),
+            runAttemptId: null,
+            nativeTurnRef: null,
+            ordinal: 1,
+            status: "completed",
+            startedAt: now,
+            completedAt: now,
+          },
+        },
+      });
       const commandId = CommandId.make("respond:approval-feedback");
       const feedback = "Run it in a safer manner.";
       for (const [index, invalid] of [
         { requestId: RuntimeRequestId.make("other"), decision: "decline" as const, feedback },
+        { requestId: RuntimeRequestId.make("ended"), decision: "decline" as const, feedback },
         { requestId: RuntimeRequestId.make("child"), decision: "accept" as const, feedback },
         { requestId: RuntimeRequestId.make("child"), decision: "decline" as const, feedback: "  " },
       ].entries()) {
@@ -352,6 +395,9 @@ it.effect(
         assert.isTrue(Result.isFailure(rejected));
         assert.deepEqual(yield* outbox.listByCommandId(rejectedId), []);
       }
+      const refused = yield* projections.getThreadProjection(threadId);
+      assert.isEmpty(refused.messages);
+      assert.isTrue(refused.runtimeRequests.every((request) => request.status === "pending"));
       yield* orchestrator.dispatch({
         type: "runtime-request.respond",
         commandId,
@@ -401,7 +447,7 @@ it.effect(
           },
         ],
       );
-    }).pipe(Effect.provide(layerTest)),
+    }).pipe(Effect.provide(Layer.mergeAll(layerTest, layerIngestor))),
 );
 
 it.effect("marks a never-visited thread's first completion unread", () =>

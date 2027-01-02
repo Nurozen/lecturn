@@ -4,7 +4,9 @@ import {
   OrchestrationV2DomainEvent,
   OrchestrationV2StoredEvent,
   type OrchestrationV2PlanArtifact,
+  type OrchestrationV2ProviderTurn,
   type OrchestrationV2Run,
+  type OrchestrationV2RuntimeRequest,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   type ModelSelection,
@@ -18,6 +20,7 @@ import {
   type RuntimeRequestId,
   ThreadId,
 } from "@lecturn/contracts";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -27,6 +30,7 @@ import * as SqlError from "effect/sql/SqlError";
 
 import { AgentScope } from "@lecturn/shared/AgentScope";
 import { modelSelectionsEqual } from "@lecturn/shared/model";
+import { causeErrorTag } from "@lecturn/shared/observability";
 import {
   ProviderTurnAnalytics,
   type ProviderTurnAnalyticsContext,
@@ -242,6 +246,20 @@ const decodeDomainEvent = Schema.decodeUnknownEffect(OrchestrationV2DomainEvent)
 const sameTime = (left: DateTime.Utc | null, right: DateTime.Utc | null) =>
   left !== null && right !== null && DateTime.toEpochMillis(left) === DateTime.toEpochMillis(right);
 
+const hasEnded = ({ status }: Pick<OrchestrationV2ProviderTurn, "status">) =>
+  ["completed", "interrupted", "failed", "cancelled"].includes(status);
+
+/** Typed text goes only to the asking agent while this is set, and to the provider without it. */
+const withoutFeedback = (request: OrchestrationV2RuntimeRequest): OrchestrationV2RuntimeRequest => {
+  if (request.responseCapability.type !== "live") return request;
+  const { supportsFeedback: _, ...responseCapability } = request.responseCapability;
+  return { ...request, responseCapability };
+};
+const takesFeedback = (request: OrchestrationV2RuntimeRequest) =>
+  request.status === "pending" &&
+  request.responseCapability.type === "live" &&
+  request.responseCapability.supportsFeedback === true;
+
 /** The question an event shows to the user, or null for every other event. */
 const openedQuestion = ({ event, threadId }: ProviderEventIngestInput) => {
   switch (event.type) {
@@ -370,6 +388,52 @@ export const layer: Layer.Layer<
         }
         return events;
       },
+    );
+
+    /** The turn's end is already stored, so a failure here must not fail the run with it. */
+    const stopFeedback = Effect.fn("ProviderEventIngestor.stopFeedback")(
+      function* (
+        input: ProviderEventIngestInput,
+        providerTurnId: ProviderTurnId,
+        threadId: ThreadId,
+      ) {
+        const open = projections
+          .getThreadRecords(threadId, ["runtimeRequests"], { runtimeRequestStatuses: ["pending"] })
+          .pipe(
+            Effect.map(({ runtimeRequests }) =>
+              runtimeRequests.filter(
+                (request) => request.providerTurnId === providerTurnId && takesFeedback(request),
+              ),
+            ),
+          );
+        if ((yield* open).length === 0) return [];
+        // Read again and stored in one transaction, so an answer cannot land between and be undone.
+        return yield* eventSink.withProviderBatch(
+          Effect.gen(function* () {
+            const events = yield* Effect.forEach(yield* open, (request) =>
+              makeDomainEvent(input, {
+                type: "runtime-request.updated",
+                threadId,
+                nodeId: request.nodeId,
+                payload: withoutFeedback(request),
+              }),
+            );
+            return events.length === 0 ? [] : yield* eventSink.write({ events });
+          }),
+        );
+      },
+      (effect, _input, providerTurnId, threadId) =>
+        effect.pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterrupts(cause)
+              ? Effect.interrupt
+              : Effect.logWarning("Switching off feedback after a turn's end failed", {
+                  threadId,
+                  providerTurnId,
+                  error: causeErrorTag(cause),
+                }).pipe(Effect.as([])),
+          ),
+        ),
     );
 
     /** Providers may reveal native subagent models late; lock full-row updates against concurrent thread commands. */
@@ -639,9 +703,7 @@ export const layer: Layer.Layer<
             }
             case "provider_turn.updated":
               return [
-                ...(["completed", "interrupted", "failed", "cancelled"].includes(
-                  input.event.providerTurn.status,
-                )
+                ...(hasEnded(input.event.providerTurn)
                   ? yield* dismissNativeUserInputs(
                       input,
                       input.event.providerTurn.id,
@@ -701,15 +763,26 @@ export const layer: Layer.Layer<
                   nodeId: input.event.turnItem.nodeId,
                 }),
               ];
-            case "runtime_request.updated":
+            case "runtime_request.updated": {
+              const { runtimeRequest } = input.event;
+              const threadId = input.event.threadId ?? input.threadId;
+              const { providerTurns } =
+                takesFeedback(runtimeRequest) && runtimeRequest.providerTurnId !== null
+                  ? yield* projections.getThreadRecords(threadId, ["providerTurns"], {
+                      providerTurnIds: [runtimeRequest.providerTurnId],
+                    })
+                  : { providerTurns: [] };
               return [
                 yield* makeDomainEvent(input, {
                   type: "runtime-request.updated",
-                  ...(input.event.threadId === undefined ? {} : { threadId: input.event.threadId }),
-                  payload: input.event.runtimeRequest,
-                  nodeId: input.event.runtimeRequest.nodeId,
+                  threadId,
+                  payload: providerTurns.some(hasEnded)
+                    ? withoutFeedback(runtimeRequest)
+                    : runtimeRequest,
+                  nodeId: runtimeRequest.nodeId,
                 }),
               ];
+            }
             case "plan.updated": {
               const occurredAt = yield* DateTime.now;
               const plan = input.event.plan;
@@ -1001,6 +1074,18 @@ export const layer: Layer.Layer<
                           }),
                       ),
                     ),
+              ),
+              // @effect-diagnostics-next-line flatMapConditionalToFilterOrFail:off - The predicate narrows the captured event for the turn's end.
+              Effect.flatMap((storedEvents) =>
+                storedEvents.length === 0 ||
+                input.event.type !== "provider_turn.updated" ||
+                !hasEnded(input.event.providerTurn)
+                  ? Effect.succeed(storedEvents)
+                  : stopFeedback(
+                      input,
+                      input.event.providerTurn.id,
+                      input.event.threadId ?? input.threadId,
+                    ).pipe(Effect.map((changed) => [...storedEvents, ...changed])),
               ),
               Effect.tap((storedEvents) =>
                 Effect.gen(function* () {

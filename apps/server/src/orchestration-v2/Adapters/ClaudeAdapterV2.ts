@@ -9817,10 +9817,17 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           const agentEnded = new AbortController();
           const signal = AbortSignal.any([input.signal, agentEnded.signal]);
           // One step with registering: the turn's end either names this request or left it no turn,
-          // so storing that end late cannot dismiss it.
+          // so storing that end late cannot dismiss it. An agent outside a turn takes no feedback.
+          const responseCapability =
+            input.agentId !== undefined && request.responseCapability.type === "live"
+              ? { ...request.responseCapability, supportsFeedback: false }
+              : request.responseCapability;
           const artifacts = yield* Ref.modify(pendingRuntimeRequests, (current) => [
             context.settled
-              ? { ...input.artifacts, request: { ...request, providerTurnId: null } }
+              ? {
+                  ...input.artifacts,
+                  request: { ...request, providerTurnId: null, responseCapability },
+                }
               : input.artifacts,
             new Map(current).set(requestId, {
               ...input.pending,

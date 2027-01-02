@@ -5065,25 +5065,25 @@ it.layer(layerTest)("delegated tasks across a server restart", (it) => {
     }),
   );
 
-  it.effect(
-    "tells a parent once about its child when both wake past an agent's open question",
-    () =>
+  it.effect.each(["during", "after"] as const)(
+    "tells a parent once about its child when both wake past a question an agent asked %s the turn",
+    (asked) =>
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const eventSink = yield* EventSink.EventSinkV2;
         const outbox = yield* EffectOutbox.EffectOutboxV2;
         const now = yield* DateTime.now;
-        const askedAt = DateTime.add(now, { minutes: 1 });
-        const threadId = ThreadId.make("thread:restart-question-parent");
-        const projectId = ProjectId.make("project:restart-question-parent");
-        const runId = RunId.make("run:restart-question-parent");
-        const rootNodeId = NodeId.make("node:restart-question-parent-root");
+        const askedAt = DateTime.add(now, { minutes: asked === "during" ? -1 : 1 });
+        const threadId = ThreadId.make(`thread:restart-question-${asked}-parent`);
+        const projectId = ProjectId.make(`project:restart-question-${asked}-parent`);
+        const runId = RunId.make(`run:restart-question-${asked}-parent`);
+        const rootNodeId = NodeId.make(`node:restart-question-${asked}-parent-root`);
         yield* seedParentWithTerminalTask({
           threadId,
           projectId,
           runId,
           rootNodeId,
-          taskId: NodeId.make("node:restart-question-parent-settled"),
+          taskId: NodeId.make(`node:restart-question-${asked}-parent-settled`),
           deliveryState: "delivered",
           parentRunStatus: "completed",
           now,
@@ -5093,14 +5093,14 @@ it.layer(layerTest)("delegated tasks across a server restart", (it) => {
           projectId,
           parentRunId: runId,
           rootNodeId,
-          name: "restart-question-child",
+          name: `restart-question-${asked}-child`,
           completionWake: "always",
           continuationPending: false,
           runStatus: "completed",
           now,
         });
         const childThreadId = child.childThreadId;
-        // As Claude's adapter stores it: the node and the card name the turn, the request does not.
+        // As Claude's adapter stores it: the node and the card name the turn, a late request does not.
         const askAfterTurn = Effect.fnUntraced(function* (askingThreadId: ThreadId) {
           const run = (yield* orchestrator.getThreadProjection(askingThreadId)).runs[0]!;
           const key = (part: string) => `${part}:${askingThreadId}:question`;
@@ -5219,7 +5219,7 @@ it.layer(layerTest)("delegated tasks across a server restart", (it) => {
                 payload: {
                   id: requestId,
                   nodeId,
-                  providerTurnId: null,
+                  providerTurnId: asked === "during" ? providerTurnId : null,
                   nativeRequestRef: null,
                   kind: "command",
                   status: "pending",
@@ -5285,10 +5285,10 @@ it.layer(layerTest)("delegated tasks across a server restart", (it) => {
         const continuation = (yield* orchestrator.getThreadProjection(childThreadId)).runs[1]!;
         const afterSequence = yield* eventSink.latestSequence();
         yield* eventSink.write({
-          commandId: CommandId.make("command:restart-question-child:completed"),
+          commandId: CommandId.make(`command:restart-question-${asked}-child:completed`),
           events: [
             {
-              id: EventId.make("event:restart-question-child:completed"),
+              id: EventId.make(`event:restart-question-${asked}-child:completed`),
               type: "run.updated",
               threadId: childThreadId,
               runId: continuation.id,
