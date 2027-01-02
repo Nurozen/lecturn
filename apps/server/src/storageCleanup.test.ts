@@ -4752,6 +4752,7 @@ describe("checkouts of a Stave space", () => {
   ) {
     const fixture = yield* cleanupFixture({ ...DEFAULT_SERVER_SETTINGS.storageCleanup, ...rules });
     const { command, config, repo, service, worktree } = fixture;
+    const { resolve } = yield* Path.Path;
     const space = `${config.worktreesDir}/space`;
     const checkout = `${space}/repo`;
     yield* command(repo, ["worktree", "add", "-b", "in-space", checkout]);
@@ -4773,7 +4774,7 @@ describe("checkouts of a Stave space", () => {
     const outcomes = Effect.fn("test.outcomes")(function* (path = checkout) {
       const { entries } = yield* service.runNow;
       const of = (target: string) => {
-        const entry = entries.find((candidate) => candidate.path === target);
+        const entry = entries.find((candidate) => candidate.path === resolve(target));
         return entry && { outcome: entry.outcome, reason: entry.reason };
       };
       return { checkout: of(path), worktree: of(worktree)?.outcome, entries };
@@ -5065,6 +5066,7 @@ describe("checkouts of a Stave space", () => {
           }),
         );
         const { command, fs, manifest, repo, space, threads } = fixture;
+        const { resolve } = yield* Path.Path;
         const bare = `${yield* fs.makeTempDirectoryScoped()}/repo.git`;
         yield* command(repo, ["clone", "--bare", repo, bare]);
         const checkout = `${space}/bare-checkout`;
@@ -5079,7 +5081,7 @@ describe("checkouts of a Stave space", () => {
         ]);
         const { checkout: outcome, entries } = yield* fixture.outcomes(checkout);
         expect(outcome).toEqual(held);
-        expect(entries.find((entry) => entry.path === beside)?.outcome).toBe("removed");
+        expect(entries.find((entry) => entry.path === resolve(beside))?.outcome).toBe("removed");
         expect(yield* fs.exists(`${checkout}/tracked.txt`)).toBe(true);
       }),
     ),
@@ -5103,13 +5105,16 @@ describe("checkouts of a Stave space", () => {
         yield* TestClock.setTime(NOW_MS);
         const fixture = yield* spaceFixture(inactive);
         const { checkout, fs, manifest, space, worktree } = fixture;
+        const { resolve } = yield* Path.Path;
         const plain = `${space}/notes`;
         yield* fs.makeDirectory(plain);
         yield* fs.writeFileString(manifest, "name: space\n");
         fixture.setThreads([]);
         fixture.setStoredWorktreePaths([]);
         for (const folder of [checkout, plain, worktree]) yield* fs.utimes(folder, 1, 1);
-        expect((yield* fixture.outcomes()).entries.map((entry) => entry.path)).toEqual([worktree]);
+        expect((yield* fixture.outcomes()).entries.map((entry) => entry.path)).toEqual([
+          resolve(worktree),
+        ]);
       }),
     ),
   );
@@ -5120,6 +5125,7 @@ describe("checkouts of a Stave space", () => {
         yield* TestClock.setTime(NOW_MS);
         const fixture = yield* cleanupFixture();
         const { config, fs, service } = fixture;
+        const { resolve } = yield* Path.Path;
         fixture.setThreads([]);
         fixture.setStoredWorktreePaths([]);
         const spaces = `${config.worktreesDir}/group/spaces`;
@@ -5132,8 +5138,8 @@ describe("checkouts of a Stave space", () => {
         yield* fs.writeFileString(`${spaces}/below/.stave.yaml`, "name: space\n");
         for (const folder of [spaces, plain]) yield* fs.utimes(folder, 1, 1);
         const listed = (yield* service.runNow).entries.map((entry) => entry.path);
-        expect(listed).toContain(plain);
-        expect(listed).not.toContain(spaces);
+        expect(listed).toContain(resolve(plain));
+        expect(listed).not.toContain(resolve(spaces));
       }),
     ),
   );
@@ -5148,7 +5154,9 @@ describe("checkouts of a Stave space", () => {
       worktreeKeepWhen,
     });
     const { command, fs, repo, service } = fixture;
-    const tracked = `${repo}/dist/api`;
+    const { resolve } = yield* Path.Path;
+    // Stored folders are resolved, and the project's own scan finds this one too.
+    const tracked = resolve(repo, "dist", "api");
     yield* fs.makeDirectory(tracked, { recursive: true });
     yield* command(tracked, ["init", "-b", "main"]);
     yield* command(tracked, ["config", "user.email", "cleanup@example.test"]);
@@ -5174,7 +5182,7 @@ describe("checkouts of a Stave space", () => {
     })).taskFolder;
     fixture.setTaskFolders(taskFolders);
     fixture.setThreads([shell({ branch: "task", worktreePath: root })]);
-    const api = `${root}/dist/api`;
+    const api = resolve(root, "dist", "api");
     yield* fs.writeFileString(`${api}/.env`, "local\n");
     const heldPaths = service.runNow.pipe(
       Effect.map(({ entries }) =>
