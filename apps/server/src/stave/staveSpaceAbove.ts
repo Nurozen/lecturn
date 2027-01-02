@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
 import { STAVE_MANIFEST_FILE_NAME } from "./staveManifest.ts";
@@ -27,3 +28,39 @@ export const isInsideStaveSpace = Effect.fn("isInsideStaveSpace")(function* (fol
     candidate = parent;
   }
 });
+
+/**
+ * Whether a Stave space holds `folder`, for a cleanup that nobody watches. Looks from `folder` up
+ * to the outermost of `limits` around it, and no further. Only a manifest that is surely missing
+ * says no: one that cannot be read, or a look that fails, counts as a space.
+ */
+export const isHeldByStaveSpace = Effect.fn("isHeldByStaveSpace")(
+  function* (folder: string, limits: ReadonlyArray<string>) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    // One folder can have several real paths, such as macOS's data volume or another letter case.
+    const identity = (target: string) =>
+      fileSystem
+        .stat(target)
+        .pipe(Effect.map((info) => `${info.dev}:${Option.getOrElse(info.ino, () => target)}`));
+    const limitIdentities = yield* Effect.forEach(limits, identity);
+    const folders: string[] = [];
+    let limit = -1;
+    let candidate = yield* fileSystem.realPath(folder);
+    while (folders.at(-1) !== candidate) {
+      if (limitIdentities.includes(yield* identity(candidate))) limit = folders.length;
+      folders.push(candidate);
+      candidate = path.dirname(candidate);
+    }
+    if (limit === -1) return true;
+    for (const held of folders.slice(0, limit + 1)) {
+      const missing = yield* fileSystem.lstat(path.join(held, STAVE_MANIFEST_FILE_NAME)).pipe(
+        Effect.as(false),
+        Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(true)),
+      );
+      if (!missing) return true;
+    }
+    return false;
+  },
+  Effect.orElseSucceed(() => true),
+);
