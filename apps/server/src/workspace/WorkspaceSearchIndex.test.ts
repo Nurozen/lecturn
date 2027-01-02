@@ -33,6 +33,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/** An index takes the real path of its folder, and the temporary folder can lie behind a link. */
+const makeRealTempFolder = Effect.fn(function* (prefix: string) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  return yield* fileSystem.realPath(yield* fileSystem.makeTempDirectoryScoped({ prefix }));
+});
+
 function fileItem(relativePath: string): FileItem {
   return {
     relativePath,
@@ -61,7 +67,7 @@ it.live("image searches match the image subset of a file search without fetching
       }
     });
 
-    const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "lecturn-image-search-" });
+    const cwd = yield* makeRealTempFolder("lecturn-image-search-");
     yield* vcsProcess.run({ operation: "test.gitInit", command: "git", args: ["init"], cwd });
     yield* fileSystem.writeFileString(path.join(cwd, ".git/info/exclude"), "hidden/\n");
     yield* writeFiles(cwd, [
@@ -122,7 +128,7 @@ it.live("image searches match the image subset of a file search without fetching
 
     // Past 15,000 matches fff drops its filename fallback, which the image glob would otherwise
     // reorder: "x/logo/logo.png" must keep its place relative to "a/xxlogo.png".
-    const largeCwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "lecturn-image-rank-" });
+    const largeCwd = yield* makeRealTempFolder("lecturn-image-rank-");
     yield* writeFiles(largeCwd, [
       ...Array.from({ length: 14_998 }, (_, index) => `b/logo-${index}.png`),
       "x/logo/source.ts",
@@ -145,7 +151,7 @@ it.effect("fetches past a first page of Git-ignored results", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "lecturn-search-ignored-" });
+      const cwd = yield* makeRealTempFolder("lecturn-search-ignored-");
       const vcsProcess = yield* VcsProcess.VcsProcess;
       yield* vcsProcess.run({ operation: "test.gitInit", command: "git", args: ["init"], cwd });
       yield* fs.writeFileString(path.join(cwd, ".git", "info", "exclude"), "hidden/\n");
@@ -273,7 +279,8 @@ it.effect("continues whole-word searches after a filtered grep page", () =>
       } as unknown as FileFinder;
       vi.spyOn(FileFinder, "create").mockReturnValueOnce({ ok: true, value: finder });
 
-      const searchIndex = yield* WorkspaceSearchIndex.make("/workspace/project", "content");
+      const cwd = yield* makeRealTempFolder("lecturn-search-pages-");
+      const searchIndex = yield* WorkspaceSearchIndex.make(cwd, "content");
       const result = yield* searchIndex.searchContents({
         query: "needle",
         limit: 1,
@@ -306,9 +313,7 @@ it.live("answers content searches with git grep while a slow content index build
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const vcsProcess = yield* VcsProcess.VcsProcess;
-    const repoRoot = yield* fileSystem.makeTempDirectoryScoped({
-      prefix: "lecturn-content-warmup-",
-    });
+    const repoRoot = yield* makeRealTempFolder("lecturn-content-warmup-");
     yield* vcsProcess.run({
       operation: "test.gitInit",
       command: "git",
@@ -575,7 +580,7 @@ it.effect("reads symlinks again after the watcher reports a change", () =>
       if ((yield* HostProcess.Platform) === "win32") return;
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "lecturn-symlink-watch-" });
+      const cwd = yield* makeRealTempFolder("lecturn-symlink-watch-");
       const outside = yield* fileSystem.makeTempDirectoryScoped({ prefix: "lecturn-outside-" });
       yield* fileSystem.writeFileString(path.join(cwd, "a.ts"), "");
       yield* fileSystem.symlink("a.ts", path.join(cwd, "old-link.ts"));
@@ -616,7 +621,7 @@ it.effect("answers from the last symlink scan while a slow rescan runs", () =>
       if ((yield* HostProcess.Platform) === "win32") return;
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "lecturn-symlink-stale-" });
+      const cwd = yield* makeRealTempFolder("lecturn-symlink-stale-");
       yield* fileSystem.writeFileString(path.join(cwd, "a.ts"), "");
       yield* fileSystem.symlink("a.ts", path.join(cwd, "old-link.ts"));
       const { notifyWatchers } = fakeSymlinkFinder([]);
@@ -654,7 +659,7 @@ it.effect("keeps symlinks once the watcher subscribes after starting late", () =
       if ((yield* HostProcess.Platform) === "win32") return;
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "lecturn-symlink-watch-" });
+      const cwd = yield* makeRealTempFolder("lecturn-symlink-watch-");
       yield* fileSystem.writeFileString(path.join(cwd, "a.ts"), "");
       yield* fileSystem.symlink("a.ts", path.join(cwd, "link.ts"));
       const { directorySearch } = fakeSymlinkFinder([], { watchFailures: 2 });
@@ -682,7 +687,7 @@ it.effect(
         if ((yield* HostProcess.Platform) === "win32") return;
         const fileSystem = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
-        const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "lecturn-symlink-dupe-" });
+        const cwd = yield* makeRealTempFolder("lecturn-symlink-dupe-");
         const outside = yield* fileSystem.makeTempDirectoryScoped({ prefix: "lecturn-outside-" });
         yield* fileSystem.makeDirectory(path.join(cwd, "src"));
         yield* fileSystem.symlink("src", path.join(cwd, "src-link"));
@@ -724,7 +729,7 @@ it.effect("finds symlinks in folders past the first page of the index", () =>
       if ((yield* HostProcess.Platform) === "win32") return;
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "lecturn-symlink-pages-" });
+      const cwd = yield* makeRealTempFolder("lecturn-symlink-pages-");
       yield* fileSystem.makeDirectory(path.join(cwd, "late"));
       yield* fileSystem.writeFileString(path.join(cwd, "late/a.ts"), "");
       yield* fileSystem.symlink("a.ts", path.join(cwd, "late/link.ts"));
@@ -749,9 +754,7 @@ it.effect("keeps symlinks Git does not ignore when a link's name looks like a gi
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const vcsProcess = yield* VcsProcess.VcsProcess;
-      const cwd = yield* fileSystem.makeTempDirectoryScoped({
-        prefix: "lecturn-symlink-pathspec-",
-      });
+      const cwd = yield* makeRealTempFolder("lecturn-symlink-pathspec-");
       yield* vcsProcess.run({ operation: "test.gitInit", command: "git", args: ["init"], cwd });
       yield* fileSystem.writeFileString(path.join(cwd, ".gitignore"), "ignored-link\n");
       yield* fileSystem.writeFileString(path.join(cwd, "a.ts"), "");
@@ -782,9 +785,7 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
-        const home = yield* fs.realPath(
-          yield* fs.makeTempDirectoryScoped({ prefix: "lecturn-search-home-" }),
-        );
+        const home = yield* makeRealTempFolder("lecturn-search-home-");
         yield* fs.makeDirectory(path.join(home, "OneDrive", "Remix"), { recursive: true });
         yield* fs.writeFileString(path.join(home, "OneDrive", "Remix", "part.stl"), "solid part\n");
         yield* Effect.acquireRelease(
@@ -811,7 +812,7 @@ it.live("finds Git-ignored files that a root .ignore re-includes", () =>
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const vcsProcess = yield* VcsProcess.VcsProcess;
-    const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "lecturn-search-reinclude-" });
+    const cwd = yield* makeRealTempFolder("lecturn-search-reinclude-");
     yield* vcsProcess.run({ operation: "test.gitInit", command: "git", args: ["init"], cwd });
     yield* fileSystem.writeFileString(path.join(cwd, ".gitignore"), "notes/\n");
     yield* fileSystem.writeFileString(
@@ -842,7 +843,7 @@ it.live.each([
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "lecturn-search-whole-word-" });
+    const cwd = yield* makeRealTempFolder("lecturn-search-whole-word-");
     yield* fileSystem.writeFileString(
       path.join(cwd, "words.ts"),
       "needleSuffix\nneedle, needle.\n\u00e9needle\n",
