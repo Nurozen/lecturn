@@ -166,7 +166,7 @@ export function AccountSurface({
       style={{ ...tint.style, "--account-tint": accent, ...style } as CSSProperties}
     >
       {reveal ? <AccountWave key={reveal.id} reveal={reveal} accent={accent} /> : null}
-      <CelestialOrnaments />
+      <CelestialOrnaments key={projectKey} />
       {children}
     </Tag>
   );
