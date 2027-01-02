@@ -3,6 +3,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
 import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 import {
   AssetAccessError,
   AssetCreateUrlInput,
@@ -19,6 +20,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
@@ -31,6 +33,7 @@ import * as WorkspacePreviewRevisions from "./WorkspacePreviewRevisions.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import { makeFakeWslHost } from "../testUtils/fakeWsl.ts";
+import { replaceOpenFile, unescapeLogged } from "../testUtils/openFiles.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as LecturnProjectFileLoader from "../project/LecturnProjectFileLoader.ts";
@@ -48,7 +51,12 @@ import * as HostProcess from "@lecturn/shared/HostProcess";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeFSP>();
-  return { ...actual, open: vi.fn(actual.open), realpath: vi.fn(actual.realpath) };
+  return {
+    ...actual,
+    open: vi.fn(actual.open),
+    realpath: vi.fn(actual.realpath),
+    readdir: vi.fn(actual.readdir),
+  };
 });
 
 const layerConfig = ServerConfig.ServerConfig.layerTest(process.cwd(), {
@@ -192,8 +200,7 @@ describe("AssetAccess", () => {
           prefix: "lecturn-mcp-html-",
         });
         const error = yield* readMcpAppHtml(path.join(directory, "missing.html")).pipe(Effect.flip);
-        expect(error._tag).toBe("PlatformError");
-        expect(error.reason._tag).toBe("NotFound");
+        expect(error).toMatchObject({ _tag: "PlatformError", reason: { _tag: "NotFound" } });
       }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
     );
   });
@@ -849,6 +856,130 @@ describe("AssetAccess", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  describe("files that change after their URL was issued", () => {
+    const kinds = ["attachment", "preview", "page", "dependency", "icon"] as const;
+    /** A URL for a file that is sent from disk, and the file behind it. */
+    const makeUrl = Effect.fnUntraced(function* (kind: (typeof kinds)[number]) {
+      const fs = yield* FileSystem.FileSystem;
+      const config = yield* ServerConfig.ServerConfig;
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const attachmentId = "thread-1-00000000-0000-4000-8000-000000000001";
+      const files = {
+        attachment: `${config.attachmentsDir}/${attachmentId}.png`,
+        preview: `${root}/shot.png`,
+        page: `${root}/page.html`,
+        dependency: `${root}/theme.css`,
+        icon: `${root}/icon.svg`,
+      };
+      yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
+      for (const file of Object.values(files)) yield* fs.writeFileString(file, "mine");
+      const secret = `${config.secretsDir}/example.bin`;
+      yield* fs.makeDirectory(config.secretsDir, { recursive: true });
+      yield* fs.writeFileString(secret, "server");
+      const workspaceFile = (path: string) => ({
+        resource: {
+          _tag: "workspace-file" as const,
+          threadId: ThreadId.make("thread-1"),
+          path,
+        },
+        workspaceRoot: root,
+      });
+      const { relativeUrl } = yield* issueAssetUrl(
+        kind === "attachment"
+          ? { resource: { _tag: "attachment", attachmentId } }
+          : kind === "icon"
+            ? { resource: { _tag: "project-favicon", cwd: root }, projectFaviconPath: files.icon }
+            : workspaceFile(kind === "preview" ? "shot.png" : "page.html"),
+      );
+      const [token, name] = relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length).split("/");
+      return {
+        fs,
+        secret,
+        file: files[kind],
+        resolve: resolveAsset(token!, kind === "dependency" ? "theme.css" : name!),
+      };
+    });
+
+    it.effect.each(kinds)(
+      "sends the %s that was checked when another one takes its place",
+      (kind) =>
+        Effect.gen(function* () {
+          const { fs, file, resolve } = yield* makeUrl(kind);
+          for (const [range, method, body] of [
+            [undefined, "GET", "mine"],
+            ["bytes=1-2", "GET", "in"],
+            [undefined, "HEAD", ""],
+          ] as const) {
+            // A page is changed on its way out, so it has no ranges.
+            if (range && kind === "page") continue;
+            yield* fs.writeFileString(file, "mine");
+            yield* Effect.gen(function* () {
+              const asset = yield* resolve;
+              if (asset?.kind !== "file") throw new Error("Expected a file.");
+              yield* Effect.promise(() => replaceOpenFile(NodeFSP, file, "other"));
+              const response = HttpServerResponse.toWeb(
+                yield* assetFileResponse(asset, range, undefined, method),
+              );
+              const sent = yield* Effect.promise(() => response.text());
+              if (kind === "page" && body) expect(sent).toMatch(/^mine/u);
+              else expect(sent).toBe(body);
+            }).pipe(Effect.scoped);
+          }
+        }).pipe(Effect.scoped, Effect.provide(layerTest)),
+    );
+
+    it.effect.each(kinds)("refuses one of the server's own files in place of the %s", (kind) =>
+      Effect.gen(function* () {
+        const { fs, secret, file, resolve } = yield* makeUrl(kind);
+        expect(yield* resolve.pipe(Effect.scoped)).not.toBeNull();
+        yield* fs.remove(file);
+        yield* fs.link(secret, file);
+        expect(yield* resolve.pipe(Effect.scoped)).toBeNull();
+        if (!symlinksSupported) return;
+        yield* fs.remove(file);
+        yield* fs.symlink(secret, file);
+        expect(yield* resolve.pipe(Effect.scoped)).toBeNull();
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+    );
+
+    it.effect.each(kinds)("logs once why it could not compare the %s, and sends nothing", (kind) =>
+      Effect.gen(function* () {
+        const { file, resolve } = yield* makeUrl(kind);
+        const logged: Array<string> = [];
+        const readdir = vi.mocked(NodeFSP.readdir);
+        const native = readdir.getMockImplementation()!;
+        yield* Effect.addFinalizer(() => Effect.sync(() => readdir.mockImplementation(native)));
+        readdir.mockRejectedValue(Object.assign(new Error("made by the test"), { code: "EACCES" }));
+        const asset = yield* resolve.pipe(
+          Effect.scoped,
+          Effect.provide(
+            Logger.layer([
+              Logger.make((entry) => logged.push(Logger.formatLogFmt.log(entry as never))),
+            ]),
+          ),
+        );
+        expect(asset).toBeNull();
+        expect(logged).toHaveLength(1);
+        expect(unescapeLogged(logged[0])).toContain(NodePath.normalize(file));
+        expect(logged[0]).toContain("unsure");
+        const error = yield* issueAssetUrl({
+          resource: { _tag: "media-file", threadId: ThreadId.make("thread-1"), path: file },
+        }).pipe(Effect.flip);
+        // The file is there, so the answer must not say that it was not found.
+        if (kind === "preview") expect(error.message).toBe("Failed to inspect the media file.");
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+    );
+
+    it.effect.skipIf(!symlinksSupported)("sends no link in place of an attachment", () =>
+      Effect.gen(function* () {
+        const { fs, file, resolve } = yield* makeUrl("attachment");
+        yield* fs.rename(file, `${file}.ordinary`);
+        yield* fs.symlink(`${file}.ordinary`, file);
+        expect(yield* resolve.pipe(Effect.scoped)).toBeNull();
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+    );
+  });
+
   it.effect.skipIf(!symlinksSupported)("does not issue URLs for server state files", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -858,12 +989,16 @@ describe("AssetAccess", () => {
       yield* fs.makeDirectory(config.secretsDir, { recursive: true });
       yield* fs.writeFile(stateFile, new Uint8Array(32).fill(7));
       yield* fs.writeFileString(config.dbPath, "SQLite format 3");
+      const copy = path.join(config.stateDir, "unfinished-saves", "example.bin");
+      yield* fs.makeDirectory(path.dirname(copy), { recursive: true });
+      yield* fs.writeFile(copy, new Uint8Array(32).fill(7));
       const root = yield* fs.makeTempDirectoryScoped({ prefix: "lecturn-media-state-" });
       const alias = path.join(root, "alias");
       yield* fs.symlink(stateFile, alias);
       const threadId = ThreadId.make("thread-1");
       for (const resource of [
         { _tag: "media-file", threadId, path: stateFile, disposition: "attachment" },
+        { _tag: "media-file", threadId, path: copy, disposition: "attachment" },
         { _tag: "media-file", threadId, path: alias, disposition: "attachment" },
         {
           _tag: "media-file",
@@ -1215,6 +1350,7 @@ describe("AssetAccess", () => {
           if (allowed) {
             expect(resolved).toEqual({
               kind: "file",
+              file: expect.anything(),
               path: yield* fs.realPath(target),
               renderIntent: "file-preview",
             });
@@ -1312,11 +1448,13 @@ describe("AssetAccess", () => {
 
       expect(yield* resolveAsset(token, "report.html")).toEqual({
         kind: "file",
+        file: expect.anything(),
         path: canonicalHtmlPath,
         renderIntent: "file-preview",
       });
       expect(yield* resolveAsset(token, "report.css")).toEqual({
         kind: "file",
+        file: expect.anything(),
         path: canonicalCssPath,
         renderIntent: "file-preview",
       });
@@ -1342,6 +1480,7 @@ describe("AssetAccess", () => {
           const suffix = url.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
           expect(yield* resolveAsset(suffix.slice(0, suffix.indexOf("/")), fontName)).toEqual({
             kind: "file",
+            file: expect.anything(),
             path: canonicalFontPath,
             renderIntent: "file-preview",
           });
@@ -1370,11 +1509,13 @@ describe("AssetAccess", () => {
       const dotToken = dotSuffix.slice(0, dotSuffix.indexOf("/"));
       expect(yield* resolveAsset(dotToken, "report.html")).toEqual({
         kind: "file",
+        file: expect.anything(),
         path: yield* fileSystem.realPath(dotHtmlPath),
         renderIntent: "file-preview",
       });
       expect(yield* resolveAsset(dotToken, "report.css")).toEqual({
         kind: "file",
+        file: expect.anything(),
         path: yield* fileSystem.realPath(dotCssPath),
         renderIntent: "file-preview",
       });
@@ -1611,7 +1752,11 @@ describe("AssetAccess", () => {
           const result = yield* issueAssetUrl({ resource, workspaceRoot: root });
           const suffix = result.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
           const token = suffix.slice(0, suffix.indexOf("/"));
-          expect(yield* resolveAsset(token, name)).toEqual({ kind: "file", path: canonicalPath });
+          expect(yield* resolveAsset(token, name)).toEqual({
+            kind: "file",
+            file: expect.anything(),
+            path: canonicalPath,
+          });
           expect(yield* resolveAsset(token, siblingName)).toBeNull();
           expect(yield* resolveAsset(token, "private.docx")).toBeNull();
           expect(yield* resolveAsset(token, `../${name}`)).toBeNull();
@@ -1665,7 +1810,11 @@ describe("AssetAccess", () => {
         const suffix = result.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
         const token = suffix.slice(0, suffix.indexOf("/"));
 
-        expect(yield* resolveAsset(token, name)).toEqual({ kind: "file", path: canonicalFile });
+        expect(yield* resolveAsset(token, name)).toEqual({
+          kind: "file",
+          file: expect.anything(),
+          path: canonicalFile,
+        });
         if (name.endsWith(".png")) {
           expect(yield* resolveAsset(token, "other.png")).toBeNull();
         }
@@ -1798,6 +1947,7 @@ describe("AssetAccess", () => {
           yield* resolveAsset(suffix.slice(0, separatorIndex), suffix.slice(separatorIndex + 1)),
         ).toEqual({
           kind: "file",
+          file: expect.anything(),
           path: attachmentPath,
           fileName: `report.${extension}`,
           mimeType,
@@ -1852,7 +2002,7 @@ describe("AssetAccess", () => {
 
       expect(
         yield* resolveAsset(suffix.slice(0, separatorIndex), suffix.slice(separatorIndex + 1)),
-      ).toEqual({ kind: "file", path: attachmentPath });
+      ).toEqual({ kind: "file", file: expect.anything(), path: attachmentPath });
     }).pipe(Effect.provide(layerTest)),
   );
   it.effect("issues project favicon capabilities with a signed fallback", () =>
@@ -1886,7 +2036,7 @@ describe("AssetAccess", () => {
           faviconSuffix.slice(0, faviconSeparatorIndex),
           faviconSuffix.slice(faviconSeparatorIndex + 1),
         ),
-      ).toEqual({ kind: "file", path: canonicalFaviconPath });
+      ).toEqual({ kind: "file", file: expect.anything(), path: canonicalFaviconPath });
 
       yield* fileSystem.writeFileString(faviconPath, updatedFavicon);
       const updatedFaviconResult = yield* issueAssetUrl({
@@ -1950,13 +2100,21 @@ describe("AssetAccess", () => {
       expect(again.relativeUrl).toBe(result.relativeUrl);
       expect(
         yield* resolveAsset(suffix.slice(0, separatorIndex), suffix.slice(separatorIndex + 1)),
-      ).toEqual({ kind: "file", path: canonicalPath });
+      ).toEqual({ kind: "file", file: expect.anything(), path: canonicalPath });
       const tamperedSuffixResult = yield* resolveAsset(
         suffix.slice(0, separatorIndex),
         "sibling.png",
       );
-      expect(tamperedSuffixResult).toEqual({ kind: "file", path: canonicalPath });
-      expect(tamperedSuffixResult).not.toEqual({ kind: "file", path: canonicalSiblingPath });
+      expect(tamperedSuffixResult).toEqual({
+        kind: "file",
+        file: expect.anything(),
+        path: canonicalPath,
+      });
+      expect(tamperedSuffixResult).not.toEqual({
+        kind: "file",
+        file: expect.anything(),
+        path: canonicalSiblingPath,
+      });
     }).pipe(Effect.provide(layerTest)),
   );
 
@@ -1991,6 +2149,7 @@ describe("AssetAccess", () => {
         const issued = yield* issue;
         expect(yield* resolveIssued(issued.relativeUrl)).toEqual({
           kind: "file",
+          file: expect.anything(),
           path: path.join(root, "real.svg"),
         });
 
@@ -1998,7 +2157,9 @@ describe("AssetAccess", () => {
         yield* fs.symlink(path.join(root, "page.xhtml"), link);
         // An outside icon's URL names its target, so repointing the link cannot change it.
         expect(yield* resolveIssued(issued.relativeUrl)).toEqual(
-          link.startsWith(pictures) ? { kind: "file", path: path.join(root, "real.svg") } : null,
+          link.startsWith(pictures)
+            ? { kind: "file", file: expect.anything(), path: path.join(root, "real.svg") }
+            : null,
         );
         yield* fs.remove(link);
       }

@@ -1229,11 +1229,16 @@ it.effect.each([
 
 it.effect("does not continue a run the user asked to stop before the restart", () =>
   Effect.gen(function* () {
-    const texts = yield* continuationTexts({
-      ...cutMidTurn(),
-      turnItems: [{ id: "turn-item:interrupt", runId, type: "run_interrupt_request" }],
-    } as unknown as OrchestrationV2ThreadProjection);
-    assert.deepEqual(texts, []);
+    // The second run's turn completed with an agent's question open, before the Stop was carried out.
+    const asked = { createdAt: now, providerTurnId: askingTurnId };
+    for (const cut of [cutMidTurn(), agentAsked({ ...closedByRestart, ...asked })]) {
+      assert.lengthOf(yield* continuationTexts(cut), 1);
+      const texts = yield* continuationTexts({
+        ...cut,
+        turnItems: [{ id: "turn-item:interrupt", runId, type: "run_interrupt_request" }],
+      } as unknown as OrchestrationV2ThreadProjection);
+      assert.deepEqual(texts, []);
+    }
   }),
 );
 
@@ -1446,12 +1451,20 @@ it.effect("wakes a thread whose agent asked after the turn, with the note alone"
     const named = { providerTurnId: askingTurnId };
     assert.equal(restartContinuationRun(agentAsked(named), now)?.id, runId);
     assert.lengthOf(yield* continuationTexts(agentAsked({ ...closedByRestart, ...named })), 1);
+
+    // A turn that completed while its agent's question was open did not wait for the answer.
+    for (const createdAt of [now, DateTime.subtract(now, { minutes: 1 })])
+      for (const asked of [{ createdAt }, { ...named, createdAt }]) {
+        assert.equal(restartContinuationRun(agentAsked(asked), now)?.id, runId);
+        assert.lengthOf(yield* continuationTexts(agentAsked({ ...closedByRestart, ...asked })), 1);
+      }
   }),
 );
 
 it.effect.each([
-  ["asked during the turn", { createdAt: DateTime.subtract(now, { minutes: 1 }) }, {}],
-  ["asked as the turn ended", { createdAt: now }, {}],
+  ["asked during a failed turn", { createdAt: now }, { status: "failed" }],
+  ["asked during a stopped turn", { createdAt: now }, { status: "interrupted" }],
+  ["asked during a turn the restart ended", { createdAt: now }, { status: "cancelled" }],
   ["a question to the user", { kind: "user_input" }, {}],
   ["asked in a turn with no end yet", {}, { completedAt: null }],
 ] as const)("keeps holding a thread back for %s", ([, asked, turn]) =>
@@ -1466,7 +1479,8 @@ it.effect.each([
 );
 
 it.each([
-  ["asked as the turn ended", { createdAt: now }, {}, {}],
+  ["asked during a failed turn", { createdAt: now }, { status: "failed" }, {}],
+  ["asked during a stopped turn", { createdAt: now }, { status: "interrupted" }, {}],
   ["to the user", { kind: "user_input" }, {}, {}],
   ["whose turn has no end yet", {}, { completedAt: null }, {}],
   ["whose card names no turn, as Pi writes it", {}, {}, { providerTurnId: null }],

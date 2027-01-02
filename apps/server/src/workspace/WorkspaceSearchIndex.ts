@@ -48,16 +48,19 @@ const IMAGE_SEARCH_CONSTRAINT = `**/*.{${PROJECT_FAVICON_EXTENSIONS.map((extensi
   extension.slice(1).replace(/[a-z]/g, (letter) => `[${letter}${letter.toUpperCase()}]`),
 ).join(",")}}`;
 
-// fff 0.11 disables filename fallback above this match count per base/overflow segment.
+// fff 0.12 disables filename fallback above this match count per base/overflow segment.
 const FFF_FILENAME_FALLBACK_MAX_MATCHES = 15_000;
 
 const WORKSPACE_INDEX_MAX_ENTRIES = 25_000;
 const WORKSPACE_INDEX_PAGE_SIZE = WORKSPACE_INDEX_MAX_ENTRIES + 2;
 const WORKSPACE_INDEX_SCAN_TIMEOUT = "15 seconds";
 const WORKSPACE_INDEX_SCAN_TIMEOUT_MS = 15_000;
+const SCAN_PROGRESS_INTERVAL_MS = 50;
 export const WORKSPACE_INDEX_IDLE_TTL = "15 minutes";
 const CONTENT_SEARCH_TIME_BUDGET_MS = 250;
 const CONTENT_SEARCH_MAX_MATCHES_PER_FILE = 100;
+// Reads past the server's own files in a few pages, as each page costs time of its own.
+const CONTENT_SEARCH_INTERNAL_PAGE_SIZE = 1_000;
 const GIT_GREP_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 // fff's lineContent cap; matches past it are reported without ranges.
 const CONTENT_LINE_MAX_LENGTH = 512;
@@ -150,6 +153,8 @@ export class WorkspaceSearchIndex extends Context.Service<
       ProjectSearchContentsResult,
       WorkspaceSearchIndexScanTimedOut | WorkspaceSearchIndexSearchFailed
     >;
+    /** To be called after each answer. An index that fails it must not be kept. */
+    readonly checkFolder: () => Effect.Effect<void, WorkspaceSearchIndexCreateFailed>;
     readonly refresh: () => Effect.Effect<void, WorkspaceSearchIndexRefreshFailed>;
   }
 >()("lecturn/workspace/WorkspaceSearchIndex") {}
@@ -408,15 +413,14 @@ const joinEntryPath = (directory: string, name: string) =>
   directory ? `${directory}/${name}` : name;
 
 /**
- * fff skips symlinks, and `followSymlinks` drops file links, dedupes folder links, and walks out
- * of the workspace. So links are read from the folders fff already indexed (ignore rules applied),
- * without descending into them, and kept only when they resolve inside the workspace.
+ * fff skips symlinks, and `followSymlinks` dedupes folder links and walks out of the workspace. So
+ * links are read from the folders fff already indexed (ignore rules applied), without descending
+ * into them, and kept only when they resolve inside the workspace.
  */
 const scanDirectory = Effect.fn("WorkspaceSearchIndex.scanDirectory")(function* (
   fileSystem: FileSystem.FileSystem,
   path: Path.Path,
   cwd: string,
-  root: string,
   directory: string,
   isInternal: (realPath: string) => boolean,
 ) {
@@ -445,7 +449,7 @@ const scanDirectory = Effect.fn("WorkspaceSearchIndex.scanDirectory")(function* 
       fileSystem.stat(absolutePath),
     ]).pipe(Effect.orElseSucceed(() => [undefined, undefined] as const));
     if (!target || !info) continue;
-    const relative = path.relative(root, target);
+    const relative = path.relative(cwd, target);
     if (
       isInternal(target) ||
       relative === ".." ||
@@ -607,16 +611,37 @@ const createFinder = Effect.fn("WorkspaceSearchIndex.createFinder")(function* (
   });
 });
 
+/**
+ * File names are complete after the scan, while fff's index ready comes after it has read the start
+ * of each file. Its own `waitForScan` waits on the picker lock on the JS thread.
+ */
+const waitForScan = async (finder: FileFinderType, signal: AbortSignal) => {
+  const deadline = performance.now() + WORKSPACE_INDEX_SCAN_TIMEOUT_MS;
+  while (!signal.aborted) {
+    const progress = await finder.getScanProgressAsync();
+    if (!progress.ok) return progress;
+    if (!progress.value.isScanning) return { ok: true as const, value: true };
+    if (performance.now() >= deadline) break;
+    // @effect-diagnostics-next-line globalTimers:off -- the scan runs on real time, not a test clock.
+    await new Promise((resolve) => setTimeout(resolve, SCAN_PROGRESS_INTERVAL_MS));
+  }
+  return { ok: true as const, value: false };
+};
+
 const waitForIndexReady = Effect.fn("WorkspaceSearchIndex.waitForIndexReady")(function* <E>(
   cwd: string,
   finder: FileFinderType,
+  variant: WorkspaceSearchIndexVariant,
   onFailure: (input: { readonly reason: string; readonly cause?: unknown }) => E,
 ): Effect.fn.Return<void, E | WorkspaceSearchIndexScanTimedOut> {
   const result = yield* Effect.tryPromise({
-    try: () => finder.waitForIndexReady(WORKSPACE_INDEX_SCAN_TIMEOUT_MS),
+    try: (signal) =>
+      variant === "paths"
+        ? waitForScan(finder, signal)
+        : finder.waitForIndexReady(WORKSPACE_INDEX_SCAN_TIMEOUT_MS),
     catch: (cause) =>
       onFailure({
-        reason: "FileFinder.waitForIndexReady rejected unexpectedly.",
+        reason: "Waiting for the FileFinder index rejected unexpectedly.",
         cause,
       }),
   });
@@ -631,6 +656,13 @@ const waitForIndexReady = Effect.fn("WorkspaceSearchIndex.waitForIndexReady")(fu
   }
 });
 
+// A folder that stays replaced fails every search, and is logged once.
+const loggedReplacements = new Set<string>();
+
+/**
+ * `cwd` is the real path of its folder. That is checked once the finder is made, and with each
+ * answer until the first scan is over.
+ */
 export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
   cwd: string,
   variant: WorkspaceSearchIndexVariant = "paths",
@@ -638,18 +670,30 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
   const hostIsWindows = yield* HostProcess.isWindows;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const internalPaths = yield* makeServerInternalPaths;
   const finder = yield* Effect.acquireRelease(createFinder(cwd, variant), (finder) =>
     Effect.try({
       try: () => finder.destroy(),
       catch: (cause) => new WorkspaceSearchIndexDestroyFailed({ cwd, cause }),
     }).pipe(Effect.orDie),
   );
+  const failIfReplaced = Effect.fn("WorkspaceSearchIndex.failIfReplaced")(function* () {
+    const realCwd = yield* internalPaths.realPath(cwd);
+    if (realCwd === cwd) return;
+    const replacement = `${cwd} leads to ${realCwd}`;
+    if (!loggedReplacements.has(replacement)) {
+      loggedReplacements.add(replacement);
+      yield* Effect.logWarning(`Workspace folder was replaced: ${replacement}`);
+    }
+    const reason = "The folder was replaced while it was indexed.";
+    return yield* new WorkspaceSearchIndexCreateFailed({ cwd, reason });
+  });
+  yield* failIfReplaced();
   let initialScanTimedOut = false;
   // The content index reads every file, which takes minutes where antivirus scans each open,
   // so content searches do not wait for it; git grep answers until it is ready.
   let contentIndexPending = variant === "content";
   const vcsProcess = yield* VcsProcess.VcsProcess;
-  const internalPaths = yield* makeServerInternalPaths;
 
   /** The nearest `.ignore` with a pattern matching `relativePath` itself decides. */
   const makeIgnoreFileDecider = () => {
@@ -698,6 +742,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     yield* waitForIndexReady(
       cwd,
       finder,
+      variant,
       ({ reason, cause }) =>
         new WorkspaceSearchIndexCreateFailed({
           cwd,
@@ -735,6 +780,16 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     }
     return !contentIndexPending;
   });
+
+  let folderChecked = false;
+  const checkFolder = Effect.fn("WorkspaceSearchIndex.checkFolder")(function* () {
+    if (folderChecked) return;
+    // Asked first, as only a check after the scan covers all of it.
+    const scanned = variant === "content" ? yield* isContentIndexReady() : !(yield* isScanning);
+    yield* failIfReplaced();
+    folderChecked = scanned;
+  });
+  if (variant === "paths") yield* checkFolder();
 
   const runGitGrep = Effect.fn("WorkspaceSearchIndex.runGitGrep")(function* (
     pattern: string,
@@ -826,7 +881,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     input: Omit<ProjectSearchContentsInput, "cwd">,
   ): Effect.fn.Return<Option.Option<ProjectSearchContentsResult>> {
     const options = {
-      // Git and the lookups below share one folder, also when `cwd` is a link that changes.
+      // Git and the lookups below share one folder, also when `cwd` is replaced.
       cwd: yield* internalPaths.realPath(cwd),
       ignoreCase: !input.caseSensitive,
       maxMatchesPerFile: CONTENT_SEARCH_MAX_MATCHES_PER_FILE,
@@ -877,7 +932,16 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       : new RegExp(escapeRegExp(input.query), input.caseSensitive ? "gu" : "giu");
 
     const isExcludedByIgnoreFiles = makeIgnoreFileFilter();
-    const records = parseGitGrepRecords(result.value.stdout, 3, result.value.stdoutTruncated);
+    let records = parseGitGrepRecords(result.value.stdout, 3, result.value.stdoutTruncated);
+    const { holdsInternal, isInternal } = yield* internalPaths.resolve();
+    if (holdsInternal(options.cwd) || isInternal(options.cwd)) {
+      // Asked once for each file, as Git finds a common word in many lines.
+      const files = new Set(records.map(([relativePath]) => relativePath!));
+      const internal = new Set(
+        [...files].filter((file) => isInternal(path.join(options.cwd, file))),
+      );
+      records = records.filter(([relativePath]) => !internal.has(relativePath!));
+    }
     const isInternalFile = yield* makeInternalFileFilter(options.cwd);
     yield* Effect.forEach(
       new Set(records.slice(0, input.limit + 1).map(([relativePath]) => relativePath!)),
@@ -959,8 +1023,6 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     }
     return result.value;
   });
-
-  const root = yield* internalPaths.realPath(cwd);
 
   const listIndexedDirectories = Effect.fn("WorkspaceSearchIndex.listIndexedDirectories")(
     function* () {
@@ -1044,7 +1106,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     const { isInternal } = yield* internalPaths.resolve();
     const scanned = yield* Effect.forEach(
       ["", ...directories],
-      (directory) => scanDirectory(fileSystem, path, cwd, root, directory, isInternal),
+      (directory) => scanDirectory(fileSystem, path, cwd, directory, isInternal),
       { concurrency: SYMLINK_SCAN_CONCURRENCY },
     );
     const candidates = scanned.flatMap((directory) => directory.links);
@@ -1103,9 +1165,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     symlinkScanStale = true;
   };
   const isKnownLink = (absolutePath: string) =>
-    [cwd, root].some((base) =>
-      knownLinkPaths.has(toPosixPath(path.relative(base, absolutePath), hostIsWindows)),
-    );
+    knownLinkPaths.has(toPosixPath(path.relative(cwd, absolutePath), hostIsWindows));
   const onWatchBatch = (events: ReadonlyArray<WatchEvent>) => {
     // fff reports a link replaced in place as `modified`, so edits to known links count too.
     const editsOnly = events.every(
@@ -1160,8 +1220,8 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
   const makeInternalNameFilter = Effect.fn("WorkspaceSearchIndex.makeInternalNameFilter")(
     function* (linkPaths: ReadonlySet<string>) {
       const { isInternal, holdsInternal } = yield* internalPaths.resolve();
-      // The index keeps its names when a link in `cwd` is set to another folder.
-      const roots = [...new Set([root, yield* internalPaths.realPath(cwd)])].filter(
+      // The index keeps its names when the folder itself is replaced by a link.
+      const roots = [...new Set([cwd, yield* internalPaths.realPath(cwd)])].filter(
         (folder) => isInternal(folder) || holdsInternal(folder),
       );
       if (roots.length === 0 && linkPaths.size === 0) return undefined;
@@ -1270,6 +1330,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     yield* waitForIndexReady(
       cwd,
       finder,
+      variant,
       ({ reason, cause }) =>
         new WorkspaceSearchIndexRefreshFailed({
           cwd,
@@ -1405,6 +1466,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       yield* waitForIndexReady(
         cwd,
         finder,
+        variant,
         ({ reason, cause }) =>
           new WorkspaceSearchIndexSearchFailed({
             cwd,
@@ -1426,15 +1488,16 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     const rawPageSize = input.wholeWord
       ? Math.max(input.limit, CONTENT_SEARCH_MAX_MATCHES_PER_FILE)
       : input.limit;
+    let pageSize = rawPageSize;
     const matches: Array<ProjectSearchContentsResult["matches"][number]> = [];
     let nextCursor: GrepCursor | null = null;
     let regexFallbackError: string | undefined;
     let retryLiterally = false;
     const isInternalFile = yield* makeInternalFileFilter(cwd);
     // One more match than asked for tells whether more files than the server's own are left.
-    const { holdsInternal } = yield* internalPaths.resolve();
-    const realCwd = yield* internalPaths.realPath(cwd);
-    let wanted = holdsInternal(realCwd) ? input.limit + 1 : input.limit;
+    const { holdsInternal, isInternal } = yield* internalPaths.resolve();
+    const canHoldInternal = holdsInternal(cwd) || isInternal(cwd);
+    let wanted = canHoldInternal ? input.limit + 1 : input.limit;
 
     do {
       const remainingTimeBudgetMs = Math.max(1, Math.ceil(deadline - performance.now()));
@@ -1443,7 +1506,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
           mode: regexMode ? "regex" : "plain",
           smartCase: !input.caseSensitive && !regexMode,
           maxMatchesPerFile: Math.min(CONTENT_SEARCH_MAX_MATCHES_PER_FILE, rawPageSize),
-          pageSize: rawPageSize,
+          pageSize,
           cursor: nextCursor,
           timeBudgetMs: remainingTimeBudgetMs,
         }),
@@ -1456,17 +1519,13 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
         continue;
       }
 
-      // Together the lookups take a third of the time.
-      yield* Effect.forEach(
-        new Set(result.items.map((match) => match.relativePath)),
-        isInternalFile,
-        { concurrency: "unbounded", discard: true },
-      );
-      for (const match of result.items) {
-        if (isIgnoredPath(ignoredPaths, match.relativePath, hostIsWindows)) continue;
-        if (yield* isInternalFile(match.relativePath)) {
+      const found = result.items.flatMap((match) => {
+        if (isIgnoredPath(ignoredPaths, match.relativePath, hostIsWindows)) return [];
+        // Lies in the server's own folders by its path, so no lookup is needed.
+        if (canHoldInternal && isInternal(path.join(cwd, match.relativePath))) {
           wanted = input.limit + 1;
-          continue;
+          pageSize = Math.max(rawPageSize, CONTENT_SEARCH_INTERNAL_PAGE_SIZE);
+          return [];
         }
         const matchRanges = (
           wholeWordPrefilter
@@ -1474,13 +1533,24 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
             : mapContentMatchRanges(match.lineContent, match.matchRanges)
         ).filter((range) => !input.wholeWord || isWholeWordRange(match.lineContent, range));
         // fff reports hits past its 512-char lineContent cap with no ranges, so whole words can't be verified there.
-        if (input.wholeWord && matchRanges.length === 0) continue;
-        matches.push({
+        if (input.wholeWord && matchRanges.length === 0) return [];
+        return {
           path: toPosixPath(match.relativePath, hostIsWindows),
           lineNumber: match.lineNumber,
           lineContent: match.lineContent,
           matchRanges,
-        });
+        };
+      });
+      // Together the lookups take a third of the time. A page can hold more than are needed.
+      yield* Effect.forEach(
+        new Set(found.slice(0, input.limit + 1 - matches.length).map((match) => match.path)),
+        isInternalFile,
+        { concurrency: "unbounded", discard: true },
+      );
+      for (const match of found) {
+        if (matches.length > input.limit) break;
+        if (yield* isInternalFile(match.path)) wanted = input.limit + 1;
+        else matches.push(match);
       }
       nextCursor = result.nextCursor;
       regexFallbackError ??= result.regexFallbackError;
@@ -1496,7 +1566,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     };
   });
 
-  return WorkspaceSearchIndex.of({ list, refresh, search, searchContents });
+  return WorkspaceSearchIndex.of({ checkFolder, list, refresh, search, searchContents });
 });
 
 export const WORKSPACE_SEARCH_INDEX_VARIANTS = ["paths", "content"] as const;

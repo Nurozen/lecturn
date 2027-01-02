@@ -9349,6 +9349,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       };
       return { harness, startTurn, ask, takeRequest, unasked, respond, requestEvents, card };
     });
+    type Opened = Effect.Success<ReturnType<typeof openHarness>>;
     const settledWithAgent = Effect.fnUntraced(function* (
       options?: Parameters<typeof makeWakeHarnessWithOptions>[0],
       input?: { readonly policy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy; title?: string },
@@ -9415,21 +9416,33 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       Layer.provideMerge(SqlitePersistence.layerMemory),
       Layer.provideMerge(testLayer),
     );
-    /** Stores the adapter's own events, restarts the server, and returns what the run was told. */
-    const restartAfter = Effect.fnUntraced(function* (
-      { harness }: Pick<Effect.Success<ReturnType<typeof openHarness>>, "harness">,
-      turns: ReadonlyArray<{
-        readonly turnInput: ProviderAdapter.ProviderAdapterV2TurnInput;
-        readonly providerTurnId: ProviderTurnId;
-      }>,
-      trigger: "startup" | "shutdown",
+    type HarnessTurn = {
+      readonly turnInput: ProviderAdapter.ProviderAdapterV2TurnInput;
+      readonly providerTurnId: ProviderTurnId;
+    };
+    const ingest = Effect.fnUntraced(function* (
+      { harness }: Pick<Opened, "harness">,
+      events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>,
+    ) {
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      for (const event of events) {
+        yield* ingestor.ingestNormalized({
+          providerSessionId: harness.runtime.providerSessionId,
+          providerInstanceId: CLAUDE_TEST_MODEL_SELECTION.instanceId,
+          threadId: harness.threadId,
+          event,
+        });
+      }
+    });
+    /** Stores the adapter's own events as the server does, and returns its requests. */
+    const storeEvents = Effect.fnUntraced(function* (
+      { harness }: Pick<Opened, "harness">,
+      turns: ReadonlyArray<HarnessTurn>,
+      events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event> = harness.events,
     ) {
       const { threadId, runtime } = harness;
       const eventSink = yield* EventSink.EventSinkV2;
-      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
-      const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
-      const outbox = yield* EffectOutbox.EffectOutboxV2;
       const providerInstanceId = CLAUDE_TEST_MODEL_SELECTION.instanceId;
       const event = { threadId, providerInstanceId, occurredAt: yield* DateTime.now };
       yield* eventSink.write({
@@ -9452,8 +9465,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
                 entry.type === "provider_turn.updated" && entry.providerTurn.id === providerTurnId,
             );
             if (turn?.type !== "provider_turn.updated") throw new Error("The turn never started.");
-            const { startedAt, completedAt } = turn.providerTurn;
-            const status = completedAt === null ? ("running" as const) : ("completed" as const);
+            const { startedAt, completedAt, status: turnStatus } = turn.providerTurn;
+            const status = turnStatus === "pending" ? ("running" as const) : turnStatus;
             const { runId, attemptId, rootNodeId } = turnInput;
             const providerThreadId = harness.providerThread.id;
             return [
@@ -9503,26 +9516,35 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           }),
         ],
       });
-      for (const sent of harness.events) {
-        yield* ingestor.ingestNormalized({
-          providerSessionId: runtime.providerSessionId,
-          providerInstanceId,
-          threadId,
-          event: sent,
-        });
-      }
-      const { runtimeRequests } = yield* projections.getThreadProjection(threadId);
+      yield* ingest({ harness }, events);
+      return (yield* projections.getThreadProjection(threadId)).runtimeRequests;
+    });
+    /** Stores the adapter's own events, restarts the server, and returns what the run was told. */
+    const restartAfter = Effect.fnUntraced(function* (
+      opened: Parameters<typeof storeEvents>[0],
+      turns: ReadonlyArray<HarnessTurn>,
+      trigger: "startup" | "shutdown",
+      stop: Effect.Effect<void> = Effect.void,
+    ) {
+      const { threadId, events } = opened.harness;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const asked = yield* storeEvents(opened, turns);
 
-      if (trigger === "shutdown") {
-        yield* recovery.prepareForShutdown;
-        yield* recovery.reconcile("shutdown");
-      }
+      if (trigger === "shutdown") yield* recovery.prepareForShutdown;
+      const stored = events.length;
+      yield* stop;
+      yield* ingest(opened, events.slice(stored));
+      const { providerTurns } = yield* projections.getThreadProjection(threadId);
+      const ended = providerTurns.map((turn) => turn.status);
+      if (trigger === "shutdown") yield* recovery.reconcile("shutdown");
       yield* recovery.reconcile("startup");
 
       const sourceRunId = turns.at(-1)!.turnInput.runId;
       const texts: string[] = [];
       const wake = yield* outbox.get(`effect:restart-continuation:${sourceRunId}`);
-      if (Option.isNone(wake)) return { asked: runtimeRequests, texts };
+      if (Option.isNone(wake)) return { asked, texts, ended };
       yield* continueRestartedRun({ threadId, sourceRunId }).pipe(
         Effect.provide(
           Layer.mock(ThreadManagementService.ThreadManagementService)({
@@ -9536,11 +9558,11 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           }),
         ),
       );
-      return { asked: runtimeRequests, texts };
+      return { asked, texts, ended };
     });
     /** Shows a background agent's question and waits until its card is out too. */
     const showCard = Effect.fnUntraced(function* (
-      { harness, ask, takeRequest, card }: Effect.Success<ReturnType<typeof openHarness>>,
+      { harness, ask, takeRequest, card }: Opened,
       command: string,
     ) {
       const request = yield* takeRequest(yield* ask(command));
@@ -9571,7 +9593,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           asked.map((request) => [request.status, request.providerTurnId]),
           [["pending", when === "before" ? turn.providerTurnId : null]],
         );
-        assert.deepEqual(texts, when === "a minute after" ? [lostAgentNote] : []);
+        assert.deepEqual(texts, [lostAgentNote]);
       }).pipe(Effect.scoped, Effect.provide(restartLayer)),
     );
 
@@ -9579,13 +9601,18 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       "on %s, continues a running turn beside an older turn's open question",
       (trigger) =>
         Effect.gen(function* () {
-          const continued = Effect.fnUntraced(function* (asks: boolean) {
+          const continued = Effect.fnUntraced(function* (
+            asks: "never" | "during" | "after",
+            result: Parameters<Effect.Success<ReturnType<Opened["startTurn"]>>["finishWith"]>[0],
+          ) {
             const opened = yield* openHarness();
             const first = yield* opened.startTurn();
             yield* opened.harness.offerAndWait(agentStarted());
-            yield* first.finish;
+            if (asks === "during") yield* showCard(opened, "touch one.txt");
             yield* TestClock.adjust("1 minute");
-            if (asks) yield* showCard(opened, "touch one.txt");
+            yield* first.finishWith(result);
+            yield* TestClock.adjust("1 minute");
+            if (asks === "after") yield* showCard(opened, "touch one.txt");
             const second = yield* opened.startTurn();
             yield* opened.harness.until(() =>
               opened.harness.events.some(
@@ -9597,14 +9624,149 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             return yield* restartAfter(opened, [first, second], trigger);
           }, Effect.scoped);
 
-          const without = yield* continued(false).pipe(Effect.provide(restartLayer));
-          const beside = yield* continued(true).pipe(Effect.provide(restartLayer));
-
-          assert.lengthOf(beside.asked, 1);
+          const without = yield* continued("never", undefined).pipe(Effect.provide(restartLayer));
           assert.lengthOf(without.texts, 1);
-          assert.deepEqual(beside.texts, without.texts);
+          const failed = { subtype: "error_during_execution", isError: true, errors: ["Boom."] };
+          for (const [asks, result] of [
+            ["after", undefined],
+            ["after", failed],
+            ["during", undefined],
+          ] as const) {
+            const beside = yield* continued(asks, result).pipe(Effect.provide(restartLayer));
+            assert.lengthOf(beside.asked, 1);
+            assert.deepEqual(beside.texts, without.texts, `${asks} ${result?.subtype}`);
+          }
         }),
     );
+
+    // The turn may have been waiting for the answer, and only the user can give it again.
+    it.effect.each(
+      ([null, AGENT_ID] as const).flatMap((agentID) =>
+        (
+          [
+            ["shutdown", "closes the session"],
+            ["shutdown", "ends Claude's process"],
+            ["startup", "crashes"],
+            ["startup", "ends Claude's process"],
+          ] as const
+        ).map(([trigger, stop]) => [trigger, stop, agentID] as const),
+      ),
+    )(
+      "on %s, leaves a turn alone that the server cut at its own question: it %s (agent %s)",
+      ([trigger, how, agentID]) =>
+        Effect.gen(function* () {
+          const session = yield* Scope.make();
+          const opened = yield* openHarness({ close: Queue.shutdown }).pipe(Scope.provide(session));
+          const { harness, card } = opened;
+          const turn = yield* opened.startTurn();
+          yield* harness.offerAndWait(agentStarted());
+          const request = yield* opened.takeRequest(
+            yield* opened.ask("touch one.txt", { agentID }),
+          );
+          yield* harness.until(() => card(request.runtimeRequest.id) !== undefined);
+          yield* TestClock.adjust("1 minute");
+
+          const { asked, texts, ended } = yield* restartAfter(
+            opened,
+            [turn],
+            trigger,
+            how === "closes the session"
+              ? Scope.close(session, Exit.void)
+              : how === "crashes"
+                ? Effect.void
+                : Queue.shutdown(harness.sdkMessages).pipe(
+                    Effect.andThen(harness.awaitTerminal(1)),
+                    Effect.andThen(
+                      harness.until(() => card(request.runtimeRequest.id)?.status === "cancelled"),
+                    ),
+                  ),
+          );
+          assert.lengthOf(asked, 1);
+          assert.deepEqual(ended, [how === "ends Claude's process" ? "failed" : "running"]);
+          assert.deepEqual(texts, []);
+          yield* Scope.close(session, Exit.void);
+        }).pipe(Effect.scoped, Effect.provide(restartLayer)),
+    );
+
+    describe.each(["startup", "shutdown"] as const)("after the user's Stop, on %s", (trigger) => {
+      const stopped = Effect.fnUntraced(function* (
+        opened: Opened,
+        turn: Effect.Success<ReturnType<Opened["startTurn"]>>,
+      ) {
+        const { harness, card } = opened;
+        const request = yield* opened.takeRequest(yield* opened.ask("touch one.txt"));
+        yield* harness.until(() => card(request.runtimeRequest.id) !== undefined);
+        yield* TestClock.adjust("1 minute");
+        return {
+          turn,
+          stop: harness.runtime
+            .interruptTurn({
+              providerThread: harness.providerThread,
+              providerTurnId: turn.providerTurnId,
+            })
+            .pipe(
+              Effect.andThen(harness.awaitTerminal(1)),
+              Effect.andThen(
+                harness.until(() => card(request.runtimeRequest.id)?.status === "cancelled"),
+              ),
+            ),
+        };
+      });
+
+      it.effect("stays silent about the question of the turn it cut", () =>
+        Effect.gen(function* () {
+          const opened = yield* openHarness({ close: Queue.shutdown });
+          const turn = yield* opened.startTurn();
+          yield* opened.harness.offerAndWait(agentStarted());
+          yield* (yield* stopped(opened, turn)).stop;
+          const { texts, ended } = yield* restartAfter(opened, [turn], trigger);
+          assert.deepEqual(ended, ["interrupted"]);
+          assert.deepEqual(texts, []);
+        }).pipe(Effect.scoped, Effect.provide(restartLayer)),
+      );
+
+      // Claude ended its answer and then drops the steer, so this turn still counts as completed.
+      it.effect("stays silent when a steer was still unread", () =>
+        Effect.gen(function* () {
+          let dropSteer = Effect.void;
+          const opened = yield* openHarness({
+            close: Queue.shutdown,
+            interrupt: Effect.suspend(() => dropSteer),
+          });
+          const { harness } = opened;
+          const turn = yield* opened.startTurn();
+          yield* harness.offerAndWait(agentStarted());
+          const { stop } = yield* stopped(opened, turn);
+          yield* harness.runtime.steerTurn({
+            threadId: harness.threadId,
+            runId: turn.runId,
+            providerThread: harness.providerThread,
+            providerTurnId: turn.providerTurnId,
+            message: { ...turn.turnInput.message, messageId: MessageId.make("steer-unread") },
+          });
+          yield* harness.offerAndWait(
+            claudeSdkFrame({
+              ...makeResultFrame({ uuid: "held-result", result: "Done." }),
+              user_message_uuid: harness.promptUuid(0),
+            }),
+          );
+          assert.isEmpty(harness.terminalEvents());
+          dropSteer = harness.offerAndWait(
+            claudeSdkFrame({
+              type: "command_lifecycle",
+              command_uuid: harness.promptUuid(1),
+              state: "cancelled",
+              uuid: "00000000-0000-4000-8000-000000000a04",
+              session_id: WAKE_NATIVE_SESSION,
+            }),
+          );
+          yield* stop;
+          const { texts, ended } = yield* restartAfter(opened, [turn], trigger);
+          assert.deepEqual(ended, ["completed"]);
+          assert.deepEqual(texts, []);
+        }).pipe(Effect.scoped, Effect.provide(restartLayer)),
+      );
+    });
 
     it.effect.each(["auto", "full-access"] as const)(
       "never approves by itself after a turn in %s mode",
@@ -9690,7 +9852,6 @@ describe("ClaudeAdapterV2 background wake turns", () => {
 
     describe("tells a running turn from an ended one in Auto mode", () => {
       const auto = { policy: policy("auto") };
-      type Opened = Effect.Success<ReturnType<typeof openHarness>>;
       const runs = Effect.fnUntraced(function* (opened: Opened, name: string) {
         const answer = yield* opened.ask(name);
         assert.equal(yield* opened.unasked(answer), "allow", name);
@@ -9915,7 +10076,6 @@ describe("ClaudeAdapterV2 background wake turns", () => {
 
     describe("a message typed while a card is open", () => {
       const TEXT = "Use the staging bucket.";
-      type Opened = Effect.Success<ReturnType<typeof openHarness>>;
       type Answer = Effect.Success<ReturnType<Opened["ask"]>>;
 
       /**
@@ -9981,6 +10141,102 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           assert.equal(timesSent(opened), 0);
           assert.isUndefined(agent.answer.pollUnsafe());
         }).pipe(Effect.scoped, Effect.provide(testLayer)),
+      );
+
+      // The run stores a turn's end and a question's opening in either order.
+      it.effect.each(["before", "after"] as const)(
+        "reaches Claude once when the card outlived its turn, its opening stored %s the end",
+        (stored) =>
+          Effect.gen(function* () {
+            const opened = yield* openHarness();
+            const { harness, requestEvents, card } = opened;
+            const turn = yield* opened.startTurn();
+            yield* harness.offerAndWait(agentStarted());
+            const agent = yield* ask(opened, "touch agent.txt");
+            yield* harness.until(() => card(agent.request.id) !== undefined);
+            assert.deepInclude(agent.request.responseCapability, { supportsFeedback: true });
+            yield* turn.finish;
+
+            const opening = new Set<unknown>(requestEvents());
+            const [request, ...others] = yield* storeEvents(
+              opened,
+              [turn],
+              stored === "before"
+                ? harness.events
+                : [
+                    ...harness.events.filter((event) => !opening.has(event)),
+                    ...harness.events.filter((event) => opening.has(event)),
+                  ],
+            );
+            assert.isEmpty(others);
+            assert.deepInclude(request, {
+              id: agent.request.id,
+              status: "pending",
+              providerTurnId: turn.providerTurnId,
+            });
+            const { nodes, turnItems } =
+              yield* (yield* ProjectionStore.ProjectionStoreV2).getThreadProjection(
+                harness.threadId,
+              );
+            assert.equal(nodes.find((node) => node.id === request!.nodeId)?.status, "waiting");
+            assert.equal(
+              turnItems.find((item) => item.nodeId === request!.nodeId)?.status,
+              "waiting",
+            );
+
+            yield* typeMessage(opened, [request!]);
+            assert.equal(yield* refusal(agent.answer), "User declined tool execution.");
+            assert.equal(timesSent(opened), 1);
+          }).pipe(Effect.scoped, Effect.provide(restartLayer)),
+      );
+
+      /** Ends the turn while the card of a question asked in it is still being built. */
+      const askWhileTurnEnds = Effect.fnUntraced(function* (command: string, by?: typeof byClaude) {
+        const ids = yield* IdAllocator.IdAllocatorV2;
+        const reached = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const opened = yield* openHarness().pipe(
+          Effect.provideService(IdAllocator.IdAllocatorV2, {
+            ...ids,
+            allocate: {
+              ...ids.allocate,
+              runtimeRequest: (input) =>
+                Deferred.succeed(reached, undefined).pipe(
+                  Effect.andThen(Deferred.await(release)),
+                  Effect.andThen(ids.allocate.runtimeRequest(input)),
+                ),
+            },
+          }),
+        );
+        const turn = yield* opened.startTurn();
+        yield* opened.harness.offerAndWait(agentStarted());
+        const answer = yield* opened.ask(command, by);
+        yield* Deferred.await(reached);
+        yield* turn.finish;
+        yield* Deferred.succeed(release, undefined);
+        const request = (yield* opened.takeRequest(answer)).runtimeRequest;
+        yield* opened.harness.until(() => opened.card(request.id) !== undefined);
+        assert.isNull(request.providerTurnId);
+        return { opened, turn, answer, request };
+      });
+
+      it.effect("reaches Claude once when the turn ended while an agent's card was built", () =>
+        Effect.gen(function* () {
+          const { opened, turn, answer } = yield* askWhileTurnEnds("touch agent.txt");
+          const [request] = yield* storeEvents(opened, [turn]);
+          yield* typeMessage(opened, [request!]);
+          assert.equal(yield* refusal(answer), "User declined tool execution.");
+          assert.equal(timesSent(opened), 1);
+        }).pipe(Effect.scoped, Effect.provide(restartLayer)),
+      );
+
+      it.effect("is the reason Claude gets when the turn ended while its own card was built", () =>
+        Effect.gen(function* () {
+          const { opened, answer, request } = yield* askWhileTurnEnds("touch main.txt", byClaude);
+          yield* typeMessage(opened, [request]);
+          assert.include(yield* refusal(answer), TEXT);
+          assert.equal(timesSent(opened), 0);
+        }).pipe(Effect.scoped, Effect.provide(restartLayer)),
       );
 
       it.effect("is the reason an agent gets while a turn runs", () =>

@@ -63,6 +63,7 @@ import { MAX_OVERDUE_ARM_MS } from "./orchestration-v2/UsageLimitRecoveryWorker.
 import * as WorktreeBranchSync from "./orchestration-v2/WorktreeBranchSync.ts";
 import { forkParked } from "./serverActivation.ts";
 import * as Settings from "./serverSettings.ts";
+import { STAVE_SPACE_UNCHECKED, staveSpaceKeepReason } from "./stave/staveSpaceAbove.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import { isFilesystemRoot, managedWorktreesDirectories } from "./worktreesDirectory.ts";
 import { RepositoryHooks } from "./vcs/RepositoryHooks.ts";
@@ -671,8 +672,20 @@ const make = Effect.gen(function* () {
           return;
         const modified = Option.getOrNull((yield* fs.stat(worktreePath)).mtime);
         if (modified !== null && modified.getTime() > now - ORPHAN_WORKTREE_GRACE_MS) return;
+        const limits = scratch ? [path.dirname(worktreePath)] : roots;
+        if ((yield* staveSpaceKeepReason(worktreePath, limits)) !== null) return;
         const gitPath = path.join(worktreePath, ".git");
         const linked = (yield* fs.exists(gitPath)) && (yield* isLinkedWorktree(worktreePath));
+        // A plain folder can hold Stave spaces; it is theirs as well.
+        if (!linked)
+          for (const name of yield* fs.readDirectory(worktreePath)) {
+            const target = path.join(worktreePath, name);
+            const directory = yield* fs.stat(target).pipe(
+              Effect.map((info) => info.type === "Directory"),
+              Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
+            );
+            if (directory && (yield* staveSpaceKeepReason(target, [target])) !== null) return;
+          }
         reported.set(key, {
           path: worktreePath,
           reason: linked
@@ -1327,6 +1340,8 @@ const make = Effect.gen(function* () {
         return "thread has a scheduled task";
       return null;
     });
+    // Lecturn: a Stave space's checkouts are Stave's to remove.
+    const staveSpaceReason = (folder: string) => staveSpaceKeepReason(folder, roots);
     const worktreePathReason = Effect.fn("StorageCleanup.worktreePathReason")(function* (
       worktreePath: string,
     ) {
@@ -1341,7 +1356,7 @@ const make = Effect.gen(function* () {
         Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
       );
       if (!linked) return "not a linked worktree";
-      return yield* serverFilesReason([worktreePath]);
+      return (yield* serverFilesReason([worktreePath])) ?? (yield* staveSpaceReason(worktreePath));
     });
     // The checks a single worktree passes before removal, for one checkout of a task folder.
     const inspectCheckout = Effect.fn("StorageCleanup.inspectCheckout")(
@@ -1366,14 +1381,16 @@ const make = Effect.gen(function* () {
         if (submodules.reason !== null)
           return { keep: submodules.reason, force: submodules.force, bytes };
         if (rules.worktreeKeepWhen === "tracked-changes" && !submodules.force) {
-          const serverFiles = yield* serverFilesReason([checkoutPath]);
-          if (serverFiles !== null) return { keep: serverFiles, force: false, bytes };
+          const held =
+            (yield* serverFilesReason([checkoutPath])) ?? (yield* staveSpaceReason(checkoutPath));
+          if (held !== null) return { keep: held, force: false, bytes };
           yield* cleanupGit(checkoutPath, ["clean", "-ffdx"], "git clean");
         }
         return {
           keep:
             submodules.reason ??
-            (submodules.force ? yield* localChangesReason(checkoutPath, rules) : null),
+            (submodules.force ? yield* localChangesReason(checkoutPath, rules) : null) ??
+            (yield* staveSpaceReason(checkoutPath)),
           force: submodules.force,
           bytes,
         };
@@ -1517,12 +1534,15 @@ const make = Effect.gen(function* () {
               error.cause.code === "ENOTDIR",
             () => Effect.succeed(false),
           ),
+          // A folder on the way may not be read: it may hold a Stave space's manifest.
+          Effect.catchReason("PlatformError", "PermissionDenied", () => Effect.succeed(null)),
         );
         // Threads bound to another checkout or a subdirectory inside the removed folder share it.
         const threadsElsewhereInFolder = (keys: ReadonlyArray<string>) =>
           Effect.filter(keys, (key) =>
             key === worktreeKey ? Effect.succeed(false) : occupies(guardedPaths, key),
           ).pipe(Effect.map((nested) => nested.length));
+        if (exists === null) return keep(STAVE_SPACE_UNCHECKED);
         if (!exists) return;
         if (deleted && !settings.worktreeOnDelete) return keep("no rules apply");
         const elsewhere = yield* threadsElsewhereInFolder(liveKeys);
@@ -1738,6 +1758,8 @@ const make = Effect.gen(function* () {
               const blockedSinceLease = yield* blockedSinceCheck();
               if (blockedSinceLease !== null) return keep(blockedSinceLease);
               if (yield* settingsChangedSinceCheck) return keep("settings changed since check");
+              const heldSinceLease = yield* staveSpaceReason(taskFolder.root);
+              if (heldSinceLease !== null) return keep(heldSinceLease);
               const checkoutBytes = new Map<string, number | null>();
               const adminDirs = new Map<string, string>();
               // Each checkout passes the checks a single worktree does, or it stays.
@@ -1993,11 +2015,15 @@ const make = Effect.gen(function* () {
             let cleaned = false;
             // Forced removal already discards local files; do not widen its final-check window.
             if (settings.worktreeKeepWhen === "tracked-changes" && !submodules.force) {
-              const serverFiles = yield* serverFilesReason([worktreePath]);
-              if (serverFiles !== null) return keep(serverFiles);
+              const heldBeforeClean =
+                (yield* serverFilesReason([worktreePath])) ??
+                (yield* staveSpaceReason(worktreePath));
+              if (heldBeforeClean !== null) return keep(heldBeforeClean);
               cleaned = yield* cleanupGit(worktreePath, ["clean", "-ffdx"], "git clean");
             }
             const adminDir = yield* worktreeAdminDir(worktreePath);
+            const heldBeforeRemoval = yield* staveSpaceReason(worktreePath);
+            if (heldBeforeRemoval !== null) return keep(heldBeforeRemoval);
             const stays = yield* removeLinkedWorktree({
               operation: "StorageCleanup.cleanupGit",
               cwd: repository,

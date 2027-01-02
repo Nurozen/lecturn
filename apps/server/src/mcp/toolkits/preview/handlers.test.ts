@@ -111,7 +111,8 @@ it.effect("preview_act uploads neither the server's own files nor a folder that 
     const path = yield* Path.Path;
     const secret = path.join(config.secretsDir, "example.bin");
     const other = path.join(config.baseDir, "report", "report.txt");
-    for (const file of [secret, other]) {
+    const copy = path.join(config.stateDir, "unfinished-saves", "example.bin");
+    for (const file of [secret, copy, other]) {
       yield* fileSystem.makeDirectory(path.dirname(file), { recursive: true });
       yield* fileSystem.writeFileString(file, "example");
     }
@@ -122,7 +123,8 @@ it.effect("preview_act uploads neither the server's own files nor a folder that 
       toolkit
         .handle("preview_act", { action: "upload", paths })
         .pipe(Stream.unwrap, Stream.runCollect, Effect.flip);
-    for (const paths of [[secret], [other, secret], [config.secretsDir], [config.baseDir]]) {
+    const refused = [secret, copy, config.secretsDir, path.dirname(copy), config.baseDir];
+    for (const paths of [...refused.map((file) => [file]), [other, secret]]) {
       expect(yield* upload(...paths)).toMatchObject({ code: "invalid_request" });
     }
     // No browser is connected here, which an upload that may go on finds out.

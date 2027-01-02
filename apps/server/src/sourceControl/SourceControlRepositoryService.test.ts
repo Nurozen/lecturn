@@ -317,7 +317,12 @@ it.effect("does not clone into the server's own files", () =>
     yield* fs.makeDirectory(path.join(stateDir, "secrets"), { recursive: true });
     yield* Effect.gen(function* () {
       const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
-      for (const name of ["secrets/new", "secrets/new/deep", "statev2.sqlite-new"]) {
+      for (const name of [
+        "secrets/new",
+        "secrets/new/deep",
+        "unfinished-saves/new",
+        "statev2.sqlite-new",
+      ]) {
         const error = yield* service
           .cloneRepository({
             remoteUrl: CLONE_URLS.sshUrl,

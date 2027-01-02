@@ -1202,13 +1202,13 @@ describe("sends and pending approvals", () => {
   const REDIRECT_PLACEHOLDER = "Send a message to decline and redirect the agent";
   const DRAFT = "Try the other migration";
 
-  const approvalRequest = (id: RuntimeRequestId, second: number) => ({
+  const approvalRequest = (id: RuntimeRequestId, second: number, supportsFeedback = false) => ({
     id,
     threadId: THREAD_ID,
     runId: RUN_2_ID,
     kind: "command",
     status: "pending",
-    responseCapability: { type: "live" },
+    responseCapability: { type: "live", supportsFeedback },
     createdAt: time(second),
     ...(id === APP_TOOL
       ? {
@@ -1224,12 +1224,17 @@ describe("sends and pending approvals", () => {
   });
 
   /** A plain thread with these approvals pending, oldest first, and the right panel open. */
-  async function mountWithApprovals(requests: ReadonlyArray<RuntimeRequestId>) {
+  async function mountWithApprovals(
+    requests: ReadonlyArray<RuntimeRequestId>,
+    supportsFeedback = false,
+  ) {
     seedHomeThread();
     fixture.shell = { ...(fixture.shell as object), squire: undefined };
     fixture.projection = {
       ...(fixture.projection as object),
-      runtimeRequests: requests.map((id, index) => approvalRequest(id, 10 + index)),
+      runtimeRequests: requests.map((id, index) =>
+        approvalRequest(id, 10 + index, supportsFeedback),
+      ),
     };
     const respondToApproval = vi.fn(async () => AsyncResult.success(undefined));
     fixture.respondToApproval = respondToApproval;
@@ -1326,6 +1331,43 @@ describe("sends and pending approvals", () => {
       expect.objectContaining({ description: "Send again when it's ready." }),
     );
     expect(document.body.textContent).toContain("rw:c/fins");
+  });
+
+  it("keeps the text of refused feedback, and sends it once the card takes no feedback", async () => {
+    const { screen, respondToApproval } = await mountWithApprovals([PROVIDER], true);
+    await using _screen = screen;
+    const draft = () => useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt;
+    expect(document.body.innerHTML).toContain("Send feedback to decline this request");
+    respondToApproval.mockResolvedValueOnce(
+      AsyncResult.failure(Cause.fail(new Error("Feedback requires a live approval."))) as never,
+    );
+    const send = await sendButtonWithDraft();
+
+    send.click();
+
+    await vi.waitFor(() =>
+      expect(respondToApproval.mock.calls).toEqual([[PROVIDER, "decline", DRAFT]]),
+    );
+    await vi.waitFor(() => expect(send.disabled).toBe(false));
+    expect(draft()).toBe(DRAFT);
+
+    // The turn ended, so the server stored the request without feedback.
+    fixture.projection = {
+      ...(fixture.projection as object),
+      runtimeRequests: [approvalRequest(PROVIDER, 10)],
+    };
+    useRightPanelStore.getState().openFile(THREAD_REF, "src/other.ts");
+    await vi.waitFor(() => expect(document.body.innerHTML).toContain(REDIRECT_PLACEHOLDER));
+    expect(draft()).toBe(DRAFT);
+
+    // No server takes the message here, so the box gets its text back right after the send took it.
+    const drafts: Array<string | undefined> = [];
+    const unsubscribe = useComposerDraftStore.subscribe(() => drafts.push(draft()));
+    send.click();
+
+    await vi.waitFor(() => expect(drafts.some((text) => !text)).toBe(true));
+    unsubscribe();
+    expect(respondToApproval.mock.calls.slice(1)).toEqual([[PROVIDER, "decline"]]);
   });
 
   it("still declines a provider approval for an annotation send", async () => {

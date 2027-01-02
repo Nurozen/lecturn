@@ -1,9 +1,13 @@
+// @effect-diagnostics nodeBuiltinImport:off - a stubbed library call removes the folder.
+import * as NodeFS from "node:fs";
 import {
   FileFinder,
   type FileItem,
   type GrepCursor,
   type GrepOptions,
   type GrepResult,
+  type Result,
+  type ScanProgress,
   type WatchEvent,
 } from "@ff-labs/fff-node";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -31,6 +35,12 @@ const testLayer = Layer.mergeAll(
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+/** An index takes the real path of its folder, and the temporary folder can lie behind a link. */
+const makeRealTempFolder = Effect.fn(function* (prefix: string) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  return yield* fileSystem.realPath(yield* fileSystem.makeTempDirectoryScoped({ prefix }));
 });
 
 function fileItem(relativePath: string): FileItem {
@@ -61,7 +71,7 @@ it.live("image searches match the image subset of a file search without fetching
       }
     });
 
-    const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "lecturn-image-search-" });
+    const cwd = yield* makeRealTempFolder("lecturn-image-search-");
     yield* vcsProcess.run({ operation: "test.gitInit", command: "git", args: ["init"], cwd });
     yield* fileSystem.writeFileString(path.join(cwd, ".git/info/exclude"), "hidden/\n");
     yield* writeFiles(cwd, [
@@ -122,7 +132,7 @@ it.live("image searches match the image subset of a file search without fetching
 
     // Past 15,000 matches fff drops its filename fallback, which the image glob would otherwise
     // reorder: "x/logo/logo.png" must keep its place relative to "a/xxlogo.png".
-    const largeCwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "lecturn-image-rank-" });
+    const largeCwd = yield* makeRealTempFolder("lecturn-image-rank-");
     yield* writeFiles(largeCwd, [
       ...Array.from({ length: 14_998 }, (_, index) => `b/logo-${index}.png`),
       "x/logo/source.ts",
@@ -140,12 +150,238 @@ it.live("image searches match the image subset of a file search without fetching
   }).pipe(Effect.scoped, Effect.provide(testLayer)),
 );
 
+// Our patch of the library reads its C structs itself, so a wrong layout shows only in real results.
+it.live("reads each field of the search library's results", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cwd = yield* makeRealTempFolder("lecturn-search-fields-");
+    const lines = ["before", "function needle() {} // größe needle", "after"];
+    yield* fileSystem.makeDirectory(path.join(cwd, "src"));
+    yield* fileSystem.writeFileString(path.join(cwd, "src", "größe.ts"), lines.join("\n"));
+    yield* fileSystem.utimes(path.join(cwd, "src", "größe.ts"), 1_700_000_000, 1_700_000_000);
+    const size = Buffer.byteLength(lines.join("\n"));
+
+    const created = FileFinder.create({ basePath: cwd, aiMode: false });
+    if (!created.ok) return yield* Effect.die(created.error);
+    const finder = yield* Effect.acquireRelease(Effect.succeed(created.value), (finder) =>
+      Effect.sync(() => finder.destroy()),
+    );
+    const ask = Effect.fn(function* <A>(answer: () => Promise<Result<A>>) {
+      const result = yield* Effect.promise(answer);
+      return result.ok ? result.value : yield* Effect.die(result.error);
+    });
+    expect(yield* ask(() => finder.waitForIndexReady(15_000))).toBe(true);
+    const file = {
+      relativePath: "src/größe.ts",
+      fileName: "größe.ts",
+      size,
+      modified: 1_700_000_000,
+    };
+
+    const names = yield* ask(() => finder.fileSearchAsync("größe.ts"));
+    expect(names).toMatchObject({ items: [file], totalMatched: 1, totalFiles: 1 });
+    expect(names.scores).toEqual([
+      expect.objectContaining({ exactMatch: true, matchType: expect.stringMatching(/^exact/) }),
+    ]);
+    const mixed = yield* ask(() => finder.mixedSearchAsync(""));
+    expect(mixed.items.toSorted((a, b) => a.type.localeCompare(b.type))).toMatchObject([
+      { type: "directory", item: { relativePath: "src/", dirName: "src/" } },
+      { type: "file", item: file },
+    ]);
+    const folders = yield* ask(() => finder.directorySearchAsync("src"));
+    expect(folders).toMatchObject({ items: [{ relativePath: "src/", dirName: "src/" }] });
+
+    const contents = yield* ask(() =>
+      finder.grepAsync("needle", { beforeContext: 1, afterContext: 1, classifyDefinitions: true }),
+    );
+    expect(contents).toMatchObject({
+      items: [
+        {
+          ...file,
+          lineNumber: 2,
+          lineContent: lines[1],
+          // Counted in bytes, as the two letters before the second match take two each.
+          matchRanges: [
+            [9, 15],
+            [32, 38],
+          ],
+          contextBefore: ["before"],
+          contextAfter: ["after"],
+          isBinary: false,
+          isDefinition: true,
+        },
+      ],
+      totalMatched: 1,
+      totalFilesSearched: 1,
+    });
+    const fuzzy = yield* ask(() => finder.grepAsync("nedle", { mode: "fuzzy" }));
+    expect(fuzzy.items).toMatchObject([{ lineNumber: 2, isBinary: false }]);
+    expect(fuzzy.items[0]?.fuzzyScore).toBeGreaterThan(0);
+  }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
+
+/** Changes the scan progress that the first finder reports. */
+const changeScanProgress = (
+  change: (progress: Result<ScanProgress>, finder: FileFinder) => Promise<Result<ScanProgress>>,
+) => {
+  const finders = { destroyed: 0, reads: 0 };
+  let readsAfterScan = 0;
+  const createFinder = FileFinder.create.bind(FileFinder);
+  vi.spyOn(FileFinder, "create").mockImplementationOnce((options) => {
+    const created = createFinder(options);
+    if (!created.ok) return created;
+    const finder = created.value;
+    // fff's isScanning waits on the picker lock on the JS thread.
+    finder.isScanning = () => {
+      throw new Error("isScanning must not run on the JS thread");
+    };
+    const getScanProgress = finder.getScanProgressAsync.bind(finder);
+    finder.getScanProgressAsync = async () => {
+      finders.reads += 1;
+      const progress = await change(await getScanProgress(), finder);
+      if (progress.ok && !progress.value.isScanning) readsAfterScan += 1;
+      if (readsAfterScan > 10) throw new Error("the scan is over, but the wait goes on");
+      return progress;
+    };
+    const destroy = finder.destroy.bind(finder);
+    finder.destroy = () => {
+      finders.destroyed += 1;
+      destroy();
+    };
+    return created;
+  });
+  return finders;
+};
+
+const withProgress = (progress: Result<ScanProgress>, change: Partial<ScanProgress>) =>
+  progress.ok ? { ok: true as const, value: { ...progress.value, ...change } } : progress;
+
+const makeNeedleFolder = Effect.fn(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const cwd = yield* makeRealTempFolder("lecturn-search-scan-");
+  yield* fileSystem.writeFileString(path.join(cwd, "needle.ts"), "");
+  return cwd;
+});
+
+const findNeedle = Effect.fn(function* (
+  searchIndex: WorkspaceSearchIndex.WorkspaceSearchIndex["Service"],
+) {
+  const names = yield* searchIndex.search("needle", 10);
+  return { paths: names.entries.map((entry) => entry.path), truncated: names.truncated };
+});
+
+it.live("finds file names once the scan is over, before the library's later work is", () =>
+  Effect.gen(function* () {
+    const cwd = yield* makeNeedleFolder();
+    changeScanProgress(async (progress) => withProgress(progress, { isWarmupComplete: false }));
+    const searchIndex = yield* WorkspaceSearchIndex.make(cwd);
+    yield* searchIndex.refresh();
+    expect(yield* findNeedle(searchIndex)).toEqual({ paths: ["needle.ts"], truncated: false });
+  }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
+
+it.live("lists better matches first in the first answer of a new index", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cwd = yield* makeRealTempFolder("lecturn-search-first-");
+    const files = [
+      "needle.ts",
+      "needleNotes.md",
+      "src/needle.test.ts",
+      "src/knitNeedles.ts",
+      "docs/new-edge-log.md",
+    ];
+    for (const file of ["other.ts", ...files.toReversed()]) {
+      yield* fileSystem.makeDirectory(path.dirname(path.join(cwd, file)), { recursive: true });
+      yield* fileSystem.writeFileString(path.join(cwd, file), "");
+    }
+    const searchIndex = yield* WorkspaceSearchIndex.make(cwd);
+    expect(yield* findNeedle(searchIndex)).toEqual({ paths: files, truncated: false });
+  }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
+
+it.live("answers as incomplete when the first scan outlasts the wait", () =>
+  Effect.gen(function* () {
+    const cwd = yield* makeNeedleFolder();
+    const now = performance.now.bind(performance);
+    let skipped = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now() + skipped);
+    let isScanning = true;
+    changeScanProgress(async (progress, finder) => {
+      finder.waitForScanBlocking(5_000);
+      skipped = 15_000;
+      return withProgress(progress, { isScanning });
+    });
+    const searchIndex = yield* WorkspaceSearchIndex.make(cwd);
+    expect(yield* findNeedle(searchIndex)).toEqual({ paths: ["needle.ts"], truncated: true });
+    isScanning = false;
+    expect(yield* findNeedle(searchIndex)).toEqual({ paths: ["needle.ts"], truncated: false });
+  }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
+
+it.live("stops asking about the scan when the index is closed", () =>
+  Effect.gen(function* () {
+    const cwd = yield* makeNeedleFolder();
+    const asked = yield* Deferred.make<void>();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+    const finders = changeScanProgress(async (progress) => {
+      Deferred.doneUnsafe(asked, Effect.void);
+      return withProgress(progress, { isScanning: true });
+    });
+    const opening = yield* Effect.forkChild(Effect.scoped(WorkspaceSearchIndex.make(cwd)));
+    yield* Deferred.await(asked);
+    yield* Fiber.interrupt(opening);
+    const reads = finders.reads;
+    yield* Effect.promise(() => vi.advanceTimersByTimeAsync(1_000));
+    expect({ ...finders, reads: finders.reads - reads }).toEqual({ destroyed: 1, reads: 0 });
+  }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
+
+it.live.each([
+  { when: "fails", fail: async () => ({ ok: false as const, error: "scan failed" }) },
+  { when: "rejects", fail: () => Promise.reject(new Error("scan failed")) },
+])("gives up the index when asking about the scan $when", ({ fail }) =>
+  Effect.gen(function* () {
+    const cwd = yield* makeNeedleFolder();
+    let first = true;
+    const finders = changeScanProgress(async (progress) => {
+      if (!first) return fail();
+      first = false;
+      return withProgress(progress, { isScanning: true });
+    });
+    const error = yield* Effect.flip(Effect.scoped(WorkspaceSearchIndex.make(cwd)));
+    expect(error._tag).toBe("WorkspaceSearchIndexCreateFailed");
+    expect(finders).toEqual({ destroyed: 1, reads: 2 });
+  }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
+
+it.live("ends the wait when the folder disappears during the scan", () =>
+  Effect.gen(function* () {
+    const cwd = yield* makeNeedleFolder();
+    let first = true;
+    changeScanProgress(async (progress, finder) => {
+      if (!first) return progress;
+      first = false;
+      finder.waitForScanBlocking(5_000);
+      NodeFS.rmSync(cwd, { recursive: true });
+      await finder.scanFilesAsync();
+      return withProgress(progress, { isScanning: true });
+    });
+    const searchIndex = yield* WorkspaceSearchIndex.make(cwd);
+    expect(yield* findNeedle(searchIndex)).toEqual({ paths: [], truncated: false });
+  }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
+
 it.effect("fetches past a first page of Git-ignored results", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "lecturn-search-ignored-" });
+      const cwd = yield* makeRealTempFolder("lecturn-search-ignored-");
       const vcsProcess = yield* VcsProcess.VcsProcess;
       yield* vcsProcess.run({ operation: "test.gitInit", command: "git", args: ["init"], cwd });
       yield* fs.writeFileString(path.join(cwd, ".git", "info", "exclude"), "hidden/\n");
@@ -169,7 +405,6 @@ it.effect("fetches past a first page of Git-ignored results", () =>
       }));
       const finder = {
         destroy: vi.fn(),
-        waitForIndexReady: vi.fn(async () => ({ ok: true as const, value: true })),
         getScanProgressAsync: async () => ({
           ok: true as const,
           value: { isScanning: false },
@@ -196,7 +431,6 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         const items = [fileItem("dir\\one/report.txt")];
         const finder = {
           destroy: vi.fn(),
-          waitForIndexReady: vi.fn(async () => ({ ok: true as const, value: true })),
           getScanProgressAsync: async () => ({
             ok: true as const,
             value: { isScanning: false },
@@ -273,7 +507,8 @@ it.effect("continues whole-word searches after a filtered grep page", () =>
       } as unknown as FileFinder;
       vi.spyOn(FileFinder, "create").mockReturnValueOnce({ ok: true, value: finder });
 
-      const searchIndex = yield* WorkspaceSearchIndex.make("/workspace/project", "content");
+      const cwd = yield* makeRealTempFolder("lecturn-search-pages-");
+      const searchIndex = yield* WorkspaceSearchIndex.make(cwd, "content");
       const result = yield* searchIndex.searchContents({
         query: "needle",
         limit: 1,
@@ -306,9 +541,7 @@ it.live("answers content searches with git grep while a slow content index build
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const vcsProcess = yield* VcsProcess.VcsProcess;
-    const repoRoot = yield* fileSystem.makeTempDirectoryScoped({
-      prefix: "lecturn-content-warmup-",
-    });
+    const repoRoot = yield* makeRealTempFolder("lecturn-content-warmup-");
     yield* vcsProcess.run({
       operation: "test.gitInit",
       command: "git",
@@ -527,7 +760,6 @@ function fakeSymlinkFinder(
   }));
   const finder = {
     destroy: vi.fn(),
-    waitForIndexReady: vi.fn(async () => ({ ok: true as const, value: true })),
     // fff's isScanning waits on the picker lock on the JS thread.
     isScanning: () => {
       throw new Error("isScanning must not run on the JS thread");
@@ -575,7 +807,7 @@ it.effect("reads symlinks again after the watcher reports a change", () =>
       if ((yield* HostProcess.Platform) === "win32") return;
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "lecturn-symlink-watch-" });
+      const cwd = yield* makeRealTempFolder("lecturn-symlink-watch-");
       const outside = yield* fileSystem.makeTempDirectoryScoped({ prefix: "lecturn-outside-" });
       yield* fileSystem.writeFileString(path.join(cwd, "a.ts"), "");
       yield* fileSystem.symlink("a.ts", path.join(cwd, "old-link.ts"));
@@ -616,7 +848,7 @@ it.effect("answers from the last symlink scan while a slow rescan runs", () =>
       if ((yield* HostProcess.Platform) === "win32") return;
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "lecturn-symlink-stale-" });
+      const cwd = yield* makeRealTempFolder("lecturn-symlink-stale-");
       yield* fileSystem.writeFileString(path.join(cwd, "a.ts"), "");
       yield* fileSystem.symlink("a.ts", path.join(cwd, "old-link.ts"));
       const { notifyWatchers } = fakeSymlinkFinder([]);
@@ -654,7 +886,7 @@ it.effect("keeps symlinks once the watcher subscribes after starting late", () =
       if ((yield* HostProcess.Platform) === "win32") return;
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "lecturn-symlink-watch-" });
+      const cwd = yield* makeRealTempFolder("lecturn-symlink-watch-");
       yield* fileSystem.writeFileString(path.join(cwd, "a.ts"), "");
       yield* fileSystem.symlink("a.ts", path.join(cwd, "link.ts"));
       const { directorySearch } = fakeSymlinkFinder([], { watchFailures: 2 });
@@ -682,7 +914,7 @@ it.effect(
         if ((yield* HostProcess.Platform) === "win32") return;
         const fileSystem = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
-        const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "lecturn-symlink-dupe-" });
+        const cwd = yield* makeRealTempFolder("lecturn-symlink-dupe-");
         const outside = yield* fileSystem.makeTempDirectoryScoped({ prefix: "lecturn-outside-" });
         yield* fileSystem.makeDirectory(path.join(cwd, "src"));
         yield* fileSystem.symlink("src", path.join(cwd, "src-link"));
@@ -724,7 +956,7 @@ it.effect("finds symlinks in folders past the first page of the index", () =>
       if ((yield* HostProcess.Platform) === "win32") return;
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "lecturn-symlink-pages-" });
+      const cwd = yield* makeRealTempFolder("lecturn-symlink-pages-");
       yield* fileSystem.makeDirectory(path.join(cwd, "late"));
       yield* fileSystem.writeFileString(path.join(cwd, "late/a.ts"), "");
       yield* fileSystem.symlink("a.ts", path.join(cwd, "late/link.ts"));
@@ -749,9 +981,7 @@ it.effect("keeps symlinks Git does not ignore when a link's name looks like a gi
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const vcsProcess = yield* VcsProcess.VcsProcess;
-      const cwd = yield* fileSystem.makeTempDirectoryScoped({
-        prefix: "lecturn-symlink-pathspec-",
-      });
+      const cwd = yield* makeRealTempFolder("lecturn-symlink-pathspec-");
       yield* vcsProcess.run({ operation: "test.gitInit", command: "git", args: ["init"], cwd });
       yield* fileSystem.writeFileString(path.join(cwd, ".gitignore"), "ignored-link\n");
       yield* fileSystem.writeFileString(path.join(cwd, "a.ts"), "");
@@ -782,9 +1012,7 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
-        const home = yield* fs.realPath(
-          yield* fs.makeTempDirectoryScoped({ prefix: "lecturn-search-home-" }),
-        );
+        const home = yield* makeRealTempFolder("lecturn-search-home-");
         yield* fs.makeDirectory(path.join(home, "OneDrive", "Remix"), { recursive: true });
         yield* fs.writeFileString(path.join(home, "OneDrive", "Remix", "part.stl"), "solid part\n");
         yield* Effect.acquireRelease(
@@ -811,7 +1039,7 @@ it.live("finds Git-ignored files that a root .ignore re-includes", () =>
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const vcsProcess = yield* VcsProcess.VcsProcess;
-    const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "lecturn-search-reinclude-" });
+    const cwd = yield* makeRealTempFolder("lecturn-search-reinclude-");
     yield* vcsProcess.run({ operation: "test.gitInit", command: "git", args: ["init"], cwd });
     yield* fileSystem.writeFileString(path.join(cwd, ".gitignore"), "notes/\n");
     yield* fileSystem.writeFileString(
@@ -842,7 +1070,7 @@ it.live.each([
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "lecturn-search-whole-word-" });
+    const cwd = yield* makeRealTempFolder("lecturn-search-whole-word-");
     yield* fileSystem.writeFileString(
       path.join(cwd, "words.ts"),
       "needleSuffix\nneedle, needle.\n\u00e9needle\n",

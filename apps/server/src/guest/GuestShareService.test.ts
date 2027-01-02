@@ -1,5 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
 import { assert, it } from "@effect/vitest";
 import {
   AppId,
@@ -7,7 +8,11 @@ import {
   CommandId,
   EnvironmentId,
   EventId,
+  GUEST_ATTACHMENT_ROUTE,
+  GUEST_MEDIA_ROUTE,
+  GUEST_RENDER_ROUTE,
   GUEST_SHARE_TTL_MS,
+  guestSessionCookieName,
   GuestShareId,
   type GuestStreamEvent,
   MessageId,
@@ -23,6 +28,7 @@ import {
   TurnItemId,
 } from "@lecturn/contracts";
 import { symlinksSupported } from "@lecturn/shared/testing/symlinks";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -36,6 +42,7 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
+import { HttpRouter } from "effect/http";
 import * as TestClock from "effect/testing/TestClock";
 
 import {
@@ -65,6 +72,8 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import * as GuestShareService from "./GuestShareService.ts";
+import * as GuestHttp from "./http.ts";
+import type { OpenMediaFile } from "../assets/MediaFile.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
 const adapter = {
@@ -995,7 +1004,7 @@ it.effect("gives a fork's guest the commands the fork shows from its source thre
     assert.deepEqual(frames, [
       { kind: "replace", text: "/work/src/auth.ts\n", truncated: false, running: false },
     ]);
-    assert.deepEqual(yield* guestShares.render(session, render), {
+    assert.deepInclude(yield* guestShares.render(session, render), {
       path: resolveAttachmentPathById({ attachmentsDir, attachmentId: page })!,
       title: "Plan",
     });
@@ -1086,10 +1095,7 @@ it.effect("pages the guest back through turns older than the stream's snapshot",
       cursor = page.hasMoreHistory ? page.nextCursor : null;
     }
     assert.includeMembers(older, ["item:old-image", "item:old-edit"]);
-    assert.deepStrictEqual(yield* guestShares.media(session, shot), {
-      path: shot,
-      mimeType: "image/png",
-    });
+    assert.equal((yield* guestShares.media(session, shot)).mimeType, "image/png");
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
@@ -1801,10 +1807,7 @@ it.effect("serves an image on the host only when an agent reply the guest sees s
 
     // The page still shows every reply it was sent, so each image loads.
     for (const path of [shot, fileUrl, later]) {
-      assert.deepStrictEqual(yield* guestShares.media(session, path), {
-        path,
-        mimeType: "image/png",
-      });
+      assert.equal((yield* guestShares.media(session, path)).mimeType, "image/png");
     }
     for (const path of [page, fromUser, unnamed, `${directory}/missing.png`]) {
       assert.equal((yield* Effect.flip(guestShares.media(session, path))).reason, "unavailable");
@@ -1873,8 +1876,8 @@ const sharedWithImage = Effect.fn(function* (id: ThreadId, images: ReadonlyArray
       },
     ],
   });
-  const { token } = yield* guestShares.redeem({ credential, name: "Sam" });
-  return { guestShares, token };
+  const { token, shareId } = yield* guestShares.redeem({ credential, name: "Sam" });
+  return { guestShares, token, shareId };
 });
 
 it.effect("keeps a connected guest's images while other shares come and go", () =>
@@ -1921,8 +1924,13 @@ it.effect("shows a guest no image that is one of the server's own files", () =>
     const fileSystem = yield* FileSystem.FileSystem;
     const { secretsDir, stateDir } = yield* ServerConfig.ServerConfig;
     const shown = [`${stateDir}/shot.png`];
-    const hidden = [`${secretsDir}/shot.png`, `${stateDir}/shot.sqlite.png`];
+    const hidden = [
+      `${secretsDir}/shot.png`,
+      `${stateDir}/unfinished-saves/shot.png`,
+      `${stateDir}/shot.sqlite.png`,
+    ];
     yield* fileSystem.makeDirectory(secretsDir, { recursive: true });
+    yield* fileSystem.makeDirectory(`${stateDir}/unfinished-saves`, { recursive: true });
     for (const image of [...shown, ...hidden]) yield* fileSystem.writeFile(image, PNG);
     if (yield* fileSystem.exists(secretsDir.toUpperCase())) {
       hidden.push(`${stateDir}/SECRETS/shot.png`, `${stateDir}/shot.SQLITE.png`);
@@ -1944,6 +1952,153 @@ it.effect("shows a guest no image that is one of the server's own files", () =>
     for (const image of hidden) {
       const error = yield* guestShares.media(token, image).pipe(Effect.flip);
       assert.equal(error.reason, "unavailable");
+    }
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+/** The guest's routes, with one file for each that sends one. */
+const guestFileRoutes = Effect.gen(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const { secretsDir, attachmentsDir } = yield* ServerConfig.ServerConfig;
+  const secret = `${secretsDir}/shot.png`;
+  yield* fileSystem.makeDirectory(secretsDir, { recursive: true });
+  yield* fileSystem.writeFile(secret, png("secret", 99).bytes);
+  const shot = `${yield* fileSystem.makeTempDirectoryScoped()}/shot.png`;
+  yield* fileSystem.writeFile(shot, PNG);
+
+  const { guestShares, token, shareId } = yield* sharedWithImage(threadId, [shot]);
+  yield* Stream.runDrain(Stream.take(yield* guestShares.stream(token), 2));
+  yield* guestShares.submit(token, { shareId, text: "Mine" }, yield* uploadsOf([png("a.png")]));
+  const upload = (yield* waitingMessages)[0]!.attachments![0]!;
+  const page = createAttachmentId(threadId, "html")!;
+  const render = yield* writeItem("item:render", {
+    type: "dynamic_tool",
+    status: "completed",
+    toolName: "mcp__lecturn__html_render",
+    input: {},
+    output: [
+      {
+        type: "text",
+        text: JSON.stringify({ htmlRender: { attachmentId: page, title: "Plan", height: 300 } }),
+      },
+    ],
+  });
+  const files = {
+    media: [shot, `${GUEST_MEDIA_ROUTE}?path=${encodeURIComponent(shot)}`, PNG],
+    attachment: [
+      resolveAttachmentPath({ attachmentsDir, attachment: upload })!,
+      `${GUEST_ATTACHMENT_ROUTE}?id=${upload.id}`,
+      PNG,
+    ],
+    render: [
+      resolveAttachmentRelativePath({ attachmentsDir, relativePath: `${page}.html` })!,
+      `${GUEST_RENDER_ROUTE}?item=${render}`,
+      new TextEncoder().encode("<p>Plan</p>"),
+    ],
+  } as const;
+
+  const between = {
+    /** Runs when the service has answered and the response is still to be made. */
+    run: (_answer: { readonly file: OpenMediaFile }): Effect.Effect<void> => Effect.void,
+  };
+  const then = <A extends { readonly file: OpenMediaFile }, E, R>(answer: Effect.Effect<A, E, R>) =>
+    Effect.tap(answer, (sent) => between.run(sent));
+  const context = Context.add(
+    // The requests share the clock of the test.
+    Context.add(
+      yield* Layer.build(Layer.mergeAll(NodeHttpPlatform.layer, NodeServices.layer)),
+      Clock.Clock,
+      yield* Clock.Clock,
+    ),
+    GuestShareService.GuestShareService,
+    {
+      ...guestShares,
+      media: (...args) => guestShares.media(...args).pipe(then),
+      attachment: (...args) => guestShares.attachment(...args).pipe(then),
+      render: (...args) => guestShares.render(...args).pipe(then),
+    },
+  );
+  const { handler, dispose } = HttpRouter.toWebHandler(
+    GuestHttp.layer.pipe(Layer.provide(Layer.succeedContext(context))),
+    { disableLogger: true },
+  );
+  yield* Effect.addFinalizer(() => Effect.promise(dispose));
+  const request = (url: string, method = "GET") =>
+    Effect.promise(() =>
+      handler(
+        new Request(`https://env.lecturn.test${url}&share=${shareId}`, {
+          method,
+          headers: { cookie: `${guestSessionCookieName(shareId)}=${token}` },
+        }),
+        context,
+      ),
+    );
+  return { files, secret, between, request };
+});
+
+it.effect.each(["media", "attachment", "render"] as const)(
+  "sends a guest the %s that was checked, and none of the server's own files",
+  (kind) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const { files, secret, between, request } = yield* guestFileRoutes;
+      const load = Effect.fnUntraced(function* (url: string) {
+        const response = yield* request(url);
+        return {
+          status: response.status,
+          length: response.headers.get("content-length"),
+          bytes: new Uint8Array(yield* Effect.promise(() => response.arrayBuffer())),
+        };
+      });
+      const [file, url, bytes] = files[kind];
+      const other = (link: boolean) =>
+        fileSystem
+          .remove(file)
+          .pipe(
+            Effect.andThen(link ? fileSystem.symlink(secret, file) : fileSystem.link(secret, file)),
+            Effect.orDie,
+          );
+      for (const isLink of symlinksSupported ? [true, false] : [false]) {
+        yield* fileSystem.remove(file, { force: true });
+        yield* fileSystem.writeFile(file, bytes);
+        assert.deepStrictEqual(yield* load(url), {
+          status: 200,
+          length: `${bytes.length}`,
+          bytes,
+        });
+        between.run = () => other(isLink);
+        assert.deepStrictEqual((yield* load(url)).bytes, bytes, url);
+        between.run = () => Effect.void;
+        // From now on it is one of the server's own.
+        const refused = yield* load(url);
+        assert.equal(refused.status, 403, url);
+      }
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("closes a guest's file when the response ends", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const { files, between, request } = yield* guestFileRoutes;
+    for (const [file, url, bytes] of Object.values(files)) {
+      yield* fileSystem.writeFile(file, bytes);
+      for (const [method, finish] of [
+        ["GET", (response: Response) => response.arrayBuffer()],
+        ["GET", (response: Response) => response.body?.cancel()],
+        ["HEAD", (response: Response) => response.arrayBuffer()],
+      ] as const) {
+        const closed = yield* Deferred.make<void>();
+        between.run = ({ file }) =>
+          Effect.sync(() => {
+            const close = file.handle.close.bind(file.handle);
+            file.handle.close = () =>
+              close().finally(() => Deferred.doneUnsafe(closed, Effect.void));
+          });
+        const response = yield* request(url, method);
+        assert.equal(response.status, 200, url);
+        yield* Effect.promise(async () => finish(response));
+        yield* Deferred.await(closed);
+      }
     }
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );

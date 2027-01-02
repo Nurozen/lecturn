@@ -26,7 +26,7 @@ import {
   makeThreadRequestsResolvedAnnouncer,
   sendApprovalFeedback,
 } from "@lecturn/client-runtime/state/thread-requests";
-import { DateTime } from "effect";
+import { Cause, DateTime } from "effect";
 import { AsyncResult, type Atom } from "effect/reactivity";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -316,6 +316,26 @@ describe("mobile task permissions", () => {
     });
     expect(state.enqueue).not.toHaveBeenCalled();
     expect(state.clearDraft).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the draft when the server refuses an approval reply", async () => {
+    state.grantedEnvironments.add("secondary");
+    state.approve.mockResolvedValue(
+      AsyncResult.failure(Cause.fail(new Error("Feedback requires a live approval."))),
+    );
+    const composer = useThreadComposerState(NO_SIDE_CHATS);
+    const requests = useSelectedThreadRequests();
+    const approval = { ...state.pendingRequests.approvals[0]!, supportsFeedback: true };
+    const messageId = await composer.onSendMessage(undefined, async (text) =>
+      (await sendApprovalFeedback(approval, text, requests.onRespondToApproval))
+        ? "responded"
+        : false,
+    );
+    expect(messageId).toBeNull();
+    expect(state.approve).toHaveBeenCalledOnce();
+    expect(state.enqueue).not.toHaveBeenCalled();
+    expect(state.clearDraft).not.toHaveBeenCalled();
+    expect(state.draft.text).toBe("Keep my draft");
   });
 
   it("preserves a draft changed during an approval reply and never sends it to the parent", async () => {

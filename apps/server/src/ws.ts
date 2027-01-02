@@ -854,6 +854,7 @@ function projectFileFailureContext(
   readonly operation?: ProjectFileOperation;
   readonly operationPath?: string;
   readonly currentVersion?: string | undefined;
+  readonly serverDiskUnwritable?: boolean | undefined;
 } {
   switch (error._tag) {
     case "WorkspacePathOutsideRootError":
@@ -865,6 +866,7 @@ function projectFileFailureContext(
         resolvedPath: error.resolvedPath,
         operation: error.operation,
         operationPath: error.operationPath,
+        serverDiskUnwritable: error.serverDiskUnwritable,
       };
     case "WorkspaceFilePathEscapeError":
       return {

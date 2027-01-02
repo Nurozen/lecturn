@@ -879,6 +879,7 @@
   "824399675009e523": "L’environnement source n’est pas connecté.",
   "0be82b1ce2054608": "Cet environnement exécute une ancienne version de Lecturn. Mettez-le à jour, puis associez-le à nouveau.",
   "c67f4c995f7463d0": "Le dossier des fils sans projet n’est pas encore arrivé sur cet appareil. Réessayez.",
+  "b2ccbf3d965a2331": "Le fichier n’a pas été enregistré, car le disque où le serveur conserve ses propres données est plein ou en lecture seule.",
   "e55530f4783b9162": "Restaurez-le depuis Nouveau projet → Stave pour démarrer un fil.",
   "29d8f46d9cf75b32": "Aucun projet",
   "0c4f94983b71ebde": "{count, plural, one {Retirer le checkout « {label} » et supprimer son fil ({count}) ?} other {Retirer le checkout « {label} » et supprimer ses {count} fils ?}}",

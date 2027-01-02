@@ -879,6 +879,7 @@
   "824399675009e523": "Die Quellumgebung ist nicht verbunden.",
   "0be82b1ce2054608": "Diese Umgebung verwendet eine ältere Version von Lecturn. Aktualisiere sie und verknüpfe sie dann erneut.",
   "c67f4c995f7463d0": "Der Ordner für Threads ohne Projekt ist noch nicht auf diesem Gerät angekommen. Versuche es erneut.",
+  "b2ccbf3d965a2331": "Die Datei wurde nicht gespeichert, weil der Datenträger, auf dem der Server seine eigenen Daten ablegt, voll oder schreibgeschützt ist.",
   "e55530f4783b9162": "Stelle ihn über „Neues Projekt → Stave“ wieder her, um einen Thread zu starten.",
   "29d8f46d9cf75b32": "Kein Projekt",
   "0c4f94983b71ebde": "{count, plural, one {Checkout „{label}“ entfernen und seinen {count} Thread löschen?} other {Checkout „{label}“ entfernen und seine {count} Threads löschen?}}",

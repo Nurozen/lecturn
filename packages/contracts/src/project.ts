@@ -534,6 +534,7 @@ type ProjectFileFailureContext = {
   readonly operation?: ProjectFileOperation;
   readonly operationPath?: string;
   readonly currentVersion?: string | undefined;
+  readonly serverDiskUnwritable?: boolean | undefined;
   readonly cause?: unknown;
 };
 
@@ -623,6 +624,9 @@ export class ProjectWriteFileError extends Schema.TaggedError<ProjectWriteFileEr
     // With `file_changed`: what the file has now, or `PROJECT_FILE_ABSENT_VERSION`. Omitted when that
     // is unknown, as for a folder or an unreadable file. That never means "write without a check".
     currentVersion: Schema.optional(TrimmedNonEmptyString),
+    // With `operation_failed`, since older clients cannot decode a new `failure`. The disk is the one
+    // with the server's own data, not the one with the file.
+    serverDiskUnwritable: Schema.optional(Schema.Boolean),
     message: TrimmedNonEmptyString,
     cause: Schema.optional(Schema.Defect()),
   },
@@ -633,7 +637,9 @@ export class ProjectWriteFileError extends Schema.TaggedError<ProjectWriteFileEr
       ...props,
       message:
         decodedProjectErrorMessage(props) ??
-        `Failed to write workspace file '${props.relativePath}' in '${props.cwd}'.`,
+        (props.serverDiskUnwritable
+          ? "The file was not saved, because the disk where the server keeps its own data is full or read-only."
+          : `Failed to write workspace file '${props.relativePath}' in '${props.cwd}'.`),
     } as any);
   }
 }
