@@ -37,7 +37,7 @@ import * as StorageCleanup from "./storageCleanup.ts";
 import * as CheckpointCaptureIndex from "./vcs/checkpointCaptureIndex.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
-import { layerTaskFoldersWithGit } from "./workspace/TaskFolders.testkit.ts";
+import { approveLayoutCommands, layerTaskFoldersWithGit } from "./workspace/TaskFolders.testkit.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as Settings from "./serverSettings.ts";
@@ -1476,6 +1476,99 @@ describe("a worktree with the server's own files", () => {
             reason: "Holds Lecturn's own files",
           });
           expect(readFolderState(worktree)).toEqual(before);
+        }),
+      ),
+  );
+
+  it.live.each(
+    (["uncommitted-changes", "tracked-changes"] as const).flatMap((rule) =>
+      ["sub/userdata", ".lecturn"].map((below) => ({ rule, below })),
+    ),
+  )(
+    "looks below each checkout of a task folder before its remove command: $below, rule $rule",
+    ({ rule, below }) =>
+      runWithStateIn("unused", () =>
+        Effect.gen(function* () {
+          const config = yield* ServerConfig.ServerConfig;
+          const { service, fs, command, setTaskFolders, setThreads, setPolicy } =
+            yield* cleanupFixture();
+          yield* fs.makeDirectory(config.stateDir, { recursive: true });
+          setPolicy(rule);
+          const shop = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+          const ran = `${shop}/ran`;
+          const each = (git: string) =>
+            `for name in api web; do git -C "$LECTURN_PROJECT_ROOT/$name" worktree ${git}; done`;
+          const repositories = yield* Effect.forEach(
+            ["api", "web"],
+            Effect.fnUntraced(function* (name) {
+              const folder = `${shop}/${name}`;
+              yield* fs.makeDirectory(folder);
+              yield* command(folder, ["init", "-b", "main"]);
+              yield* command(folder, ["config", "user.email", "cleanup@example.test"]);
+              yield* command(folder, ["config", "user.name", "Cleanup test"]);
+              yield* fs.writeFileString(`${folder}/.gitignore`, "sub/\n.lecturn/\n");
+              yield* command(folder, ["add", "."]);
+              yield* command(folder, ["commit", "-m", "initial"]);
+              return { name, path: folder };
+            }),
+          );
+          yield* fs.writeFileString(
+            `${shop}/lecturn.json`,
+            JSON.stringify({
+              worktreeLayout: {
+                create: `mkdir -p "$LECTURN_WORKTREE_PROJECT_PATH" && ${each(`add -q -b "$LECTURN_WORKTREE_BRANCH" "$LECTURN_WORKTREE_PROJECT_PATH/$name"`)}`,
+                remove: `echo remove >> "${ran}"; ${each(`remove --force "$LECTURN_WORKTREE_PROJECT_PATH/$name"`)}`,
+              },
+            }),
+          );
+          const context = yield* Layer.build(
+            layerTaskFoldersWithGit({
+              workspaceRoot: shop,
+              trackedFolders: repositories,
+              thread: null,
+            }).pipe(Layer.provide(NodeCrypto.layer)),
+          );
+          yield* approveLayoutCommands.pipe(Effect.provide(context));
+          const taskFolders = Context.get(context, TaskFolders.TaskFolders);
+          const plan = yield* taskFolders.plan({ projectId: ProjectId.make("project-1") });
+          const { taskFolder } = yield* taskFolders.create({
+            plan: plan!,
+            branch: "task",
+            projectStart: { refName: "main", baseRefName: "main" },
+            startFromOrigin: false,
+            projectCommands: "permitted",
+          });
+          const { root } = taskFolder;
+          const web = taskFolder.repositories.find((entry) => entry.name === "web")!;
+          const stateDir = `${web.worktreePath}/${below}`;
+          yield* fs.makeDirectory(stateDir, { recursive: true });
+          setTaskFolders(taskFolders);
+          setThreads([shell({ branch: "task", worktreePath: root })]);
+          const sweep = service.runNow.pipe(
+            Effect.map((report) =>
+              report.entries
+                .filter((entry) => entry.path?.startsWith(root))
+                .map(({ path, outcome, reason }) => [path, outcome, reason]),
+            ),
+          );
+          const read = () => [root, `${shop}/api/.git`, `${shop}/web/.git`].map(readFolderState);
+
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              yield* holdServerOwnershipLock(`${stateDir}/server-runtime.json`);
+              const before = read();
+              expect(yield* sweep).toEqual([[root, "kept", "Holds Lecturn's own files"]]);
+              expect(read()).toEqual(before);
+              expect(yield* fs.exists(ran)).toBe(false);
+              expect(yield* taskFolders.find(root)).toEqual(taskFolder);
+            }),
+          );
+
+          // The server has stopped: only a checkout's own dev home goes with it.
+          const goes = below === ".lecturn";
+          yield* sweep;
+          expect(yield* fs.exists(stateDir)).toBe(!goes);
+          expect(yield* fs.exists(ran)).toBe(goes);
         }),
       ),
   );

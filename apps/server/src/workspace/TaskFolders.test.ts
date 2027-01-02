@@ -717,6 +717,101 @@ it.live.each([
   ),
 );
 
+it.live.each(
+  (
+    [
+      ["a folder directly below it", ["sub", "userdata"]],
+      ["its .lecturn", [".lecturn"]],
+    ] as const
+  ).flatMap(([at, below]) =>
+    (["removes the checkouts", "changes nothing", "is not set"] as const).map((command) => ({
+      at,
+      below,
+      command,
+    })),
+  ),
+)(
+  "looks for a server below each checkout of a task folder: $at, remove command $command",
+  ({ below, command }) =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, tmp, repository, worktreeCount } = yield* fixture;
+        const shop = path.join(tmp, "shop");
+        const api = yield* repository("shop/api");
+        const web = yield* repository("shop/web");
+        for (const folder of [api, web])
+          yield* fileSystem.writeFileString(
+            path.join(folder, ".git", "info", "exclude"),
+            "sub/\n.lecturn/\n",
+          );
+        const ran = path.join(tmp, "ran");
+        const each = (git: string) =>
+          `for name in api web; do git -C "$LECTURN_PROJECT_ROOT/$name" worktree ${git}; done`;
+        if (command !== "is not set")
+          yield* fileSystem.writeFileString(
+            path.join(shop, "lecturn.json"),
+            JSON.stringify({
+              worktreeLayout: {
+                create: `mkdir -p "$LECTURN_WORKTREE_PROJECT_PATH" && ${each(`add -q -b "$LECTURN_WORKTREE_BRANCH" "$LECTURN_WORKTREE_PROJECT_PATH/$name"`)}`,
+                remove: `echo remove >> "${ran}"${command === "changes nothing" ? "" : `; ${each(`remove --force "$LECTURN_WORKTREE_PROJECT_PATH/$name"`)}`}`,
+              },
+            }),
+          );
+        state.workspaceRoot = shop;
+        state.trackedFolders = tracked(api, web);
+        yield* approveLayoutCommands;
+        const taskFolders = yield* TaskFolders.TaskFolders;
+        const make = Effect.fnUntraced(function* (branch: string) {
+          const { taskFolder } = yield* create(branch);
+          const checkout = taskFolder.repositories.find((entry) => entry.name === "web")!;
+          const stateDir = path.join(checkout.worktreePath, ...below);
+          yield* fileSystem.makeDirectory(stateDir, { recursive: true });
+          yield* fileSystem.writeFileString(path.join(stateDir, "settings.json"), "{}");
+          const lock = holdServerOwnershipLock(path.join(stateDir, "server-runtime.json"));
+          return { taskFolder, lock };
+        });
+        const remove = (taskFolder: TaskFolder, force: boolean) =>
+          taskFolders.removeIfTaskFolder({
+            path: taskFolder.root,
+            force,
+            projectCommands: "permitted",
+          });
+        const refuses = Effect.fnUntraced(function* (taskFolder: TaskFolder, force: boolean) {
+          const read = () =>
+            [taskFolder.root, path.join(api, ".git"), path.join(web, ".git")].map(readFolderState);
+          const before = read();
+          const refused = yield* Effect.flip(remove(taskFolder, force));
+          assert.equal(refused.reason, "holds_server_files");
+          assert.deepEqual(read(), before);
+          assert.isFalse(yield* fileSystem.exists(ran));
+          assert.deepEqual(yield* taskFolders.find(taskFolder.root), taskFolder);
+        });
+        const goes = Effect.fnUntraced(function* (taskFolder: TaskFolder, force: boolean) {
+          assert.isTrue(yield* remove(taskFolder, force));
+          assert.isFalse(yield* fileSystem.exists(taskFolder.root));
+          assert.equal(yield* worktreeCount(web), 1);
+        });
+
+        const { taskFolder, lock } = yield* make("feature");
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* lock;
+            yield* refuses(taskFolder, true);
+            yield* refuses(taskFolder, false);
+          }),
+        );
+
+        // The server has stopped: a checkout's own dev home goes with it, other data by force.
+        if (below[0] === "sub") {
+          yield* refuses(taskFolder, false);
+          yield* goes(taskFolder, true);
+        } else {
+          yield* goes(taskFolder, false);
+        }
+      }),
+    ),
+);
+
 it.live("says that part of a task folder is gone when a server starts during its removal", () =>
   withState((state) =>
     Effect.gen(function* () {

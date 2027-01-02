@@ -45,6 +45,7 @@ import { parse as parseYaml } from "yaml";
 import {
   HOLDS_SERVER_FILES,
   HOLDS_SERVER_FILES_PARTLY_REMOVED,
+  type LookBelow,
   isServerFilesReason,
   makeFindServerFolder,
 } from "./auth/serverInternalPaths.ts";
@@ -1266,7 +1267,7 @@ const make = Effect.gen(function* () {
   const loggedServerFolders = new Set<string>();
   const serverFilesReason = Effect.fn("StorageCleanup.serverFilesReason")(function* (
     folders: readonly [string, ...string[]],
-    below: { readonly childrenOf?: ReadonlyArray<string>; readonly worktree?: string } = {},
+    below: LookBelow = {},
   ) {
     const held = yield* findServerFolder(folders, { force: false, ...below });
     return held?.reason === HOLDS_SERVER_FILES
@@ -1382,7 +1383,7 @@ const make = Effect.gen(function* () {
           return { keep: submodules.reason, force: submodules.force, bytes };
         if (rules.worktreeKeepWhen === "tracked-changes" && !submodules.force) {
           const held =
-            (yield* serverFilesReason([checkoutPath], { worktree: checkoutPath })) ??
+            (yield* serverFilesReason([checkoutPath], { worktrees: [checkoutPath] })) ??
             (yield* staveSpaceReason(checkoutPath));
           if (held !== null) return { keep: held, force: false, bytes };
           yield* cleanupGit(checkoutPath, ["clean", "-ffdx"], "git clean");
@@ -1748,10 +1749,8 @@ const make = Effect.gen(function* () {
           // Merged and unchanged compare one branch with one default branch; a task folder has
           // a repository per folder, so only age, settling and deletion remove it.
           if (!eligible) return keep(notDueReason);
-          const places = TaskFolders.taskFolderPlaces(path, taskFolder);
-          const serverFiles = yield* serverFilesReason(places.folders, {
-            childrenOf: places.childrenOf,
-          });
+          const { folders, ...below } = TaskFolders.taskFolderPlaces(path, taskFolder);
+          const serverFiles = yield* serverFilesReason(folders, below);
           if (serverFiles !== null) return keep(serverFiles);
           const blockedTaskFolder = yield* blockedSinceCheck();
           if (blockedTaskFolder !== null) return keep(blockedTaskFolder);
@@ -2017,7 +2016,7 @@ const make = Effect.gen(function* () {
             const repository = yield* worktreeRepository(worktreePath);
             // Before the first change. The question about a Stave space is shorter and comes last.
             const serverFiles = yield* serverFilesReason([worktreePath], {
-              worktree: worktreePath,
+              worktrees: [worktreePath],
             });
             if (serverFiles !== null) return keep(serverFiles);
             let cleaned = false;

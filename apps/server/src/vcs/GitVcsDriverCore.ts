@@ -7032,7 +7032,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const mustStay = (folder: string, first: boolean) =>
       holdsServerFiles(folder, {
         force: input.force === true && input.automatic !== true,
-        ...(first ? { worktree: folder } : {}),
+        ...(first ? { worktrees: [folder] } : {}),
       });
     const result = yield* removeLinkedWorktree({
       operation: "GitVcsDriver.removeWorktree",

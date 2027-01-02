@@ -223,7 +223,9 @@ describe("holdsServerFiles for a worktree", () => {
       yield* holdServerOwnershipLock(path.join(state, "server-runtime.json"));
       for (const force of FORCES) {
         expect(yield* holds(home, { force })).toBe("holds Lecturn's own files");
-        expect(yield* holds(worktree, { force, worktree })).toBe("holds Lecturn's own files");
+        expect(yield* holds(worktree, { force, worktrees: [worktree] })).toBe(
+          "holds Lecturn's own files",
+        );
       }
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );
@@ -235,7 +237,7 @@ describe("holdsServerFiles for a worktree", () => {
         Effect.provide(ServerConfig.layerTest(top, home)),
       );
       const worktree = yield* makeDirectory("worktree");
-      const look = (force: boolean) => holds(worktree, { force, worktree });
+      const look = (force: boolean) => holds(worktree, { force, worktrees: [worktree] });
       const held = "holds Lecturn's own files";
       const ownDevHome = yield* makeDirectory("worktree", ".lecturn", "dev");
       yield* Effect.scoped(

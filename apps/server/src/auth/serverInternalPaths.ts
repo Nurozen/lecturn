@@ -296,11 +296,13 @@ export const isOtherServerRunningIn = (folder: string) =>
 
 const reportedMissing = new Set<string>();
 
-interface FindOptions {
-  readonly force: boolean;
+export interface LookBelow {
   readonly childrenOf?: ReadonlyArray<string>;
-  /** Like `childrenOf`, but its own dev home needs no force there either. */
-  readonly worktree?: string;
+  /** Like `childrenOf`, but the own dev home of each needs no force there either. */
+  readonly worktrees?: ReadonlyArray<string>;
+}
+interface FindOptions extends LookBelow {
+  readonly force: boolean;
 }
 
 /**
@@ -328,19 +330,22 @@ export const makeFindServerFolder = Effect.gen(function* () {
       : null;
   };
   return Effect.fn("ServerInternalPaths.findServerFolder")(
-    (folders: readonly [string, ...string[]], { force, childrenOf, worktree }: FindOptions) =>
+    (
+      folders: readonly [string, ...string[]],
+      { force, childrenOf = [], worktrees = [] }: FindOptions,
+    ) =>
       Effect.promise(async () => {
         const state = walkPath(stateDir);
         for (const path of new Set(folders)) {
           const reason = await holds(state, path, force).catch(() => HOLDS_SERVER_FILES);
           if (reason !== null) return { path, reason };
         }
-        const ownDevHome = worktree === undefined ? null : NodePath.join(worktree, ".lecturn");
-        for (const path of new Set([...(childrenOf ?? []), ...(worktree ? [worktree] : [])])) {
+        const ownDevHomes = new Set(worktrees.map((path) => NodePath.join(path, ".lecturn")));
+        for (const path of new Set([...childrenOf, ...worktrees])) {
           const children = await childFolders(path).catch(() => null);
           if (children === null) return { path, reason: HOLDS_SERVER_FILES };
           for (const child of children)
-            if (await holdsOtherServer(child, force || child === ownDevHome).catch(() => true))
+            if (await holdsOtherServer(child, force || ownDevHomes.has(child)).catch(() => true))
               return { path: child, reason: HOLDS_SERVER_FILES };
         }
         return null;

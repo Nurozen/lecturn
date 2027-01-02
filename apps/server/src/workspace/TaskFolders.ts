@@ -269,13 +269,14 @@ const BEHIND_A_LINK =
 const NOT_A_WORKTREE =
   "is not a worktree that Git can remove; delete the folder yourself if you no longer want it";
 
-/** Where the removal of a task folder can meet a server: its checkouts, and what lies beside them. */
+/** Where the removal of a task folder can meet a server: in its checkouts, directly below or beside. */
 export const taskFolderPlaces = (path: Path.Path, taskFolder: TaskFolder) => {
   const { root, projectPath } = taskFolder;
   const checkouts = taskFolder.repositories.map((repository) => repository.worktreePath);
   return {
     folders: [root, projectPath, ...checkouts] as const,
     childrenOf: [root, projectPath, ...checkouts.map((checkout) => path.dirname(checkout))],
+    worktrees: checkouts,
   };
 };
 
@@ -935,11 +936,8 @@ const make = Effect.gen(function* () {
     const kept: Array<TaskFolderRemoval["kept"][number]> = [];
     const forced = input.force && input.inspect === undefined;
     const automatic = input.automatic === true || input.inspect !== undefined;
-    const places = taskFolderPlaces(path, taskFolder);
-    const serverFolder = findServerFolder(places.folders, {
-      force: input.force && !automatic,
-      childrenOf: places.childrenOf,
-    });
+    const { folders, ...below } = taskFolderPlaces(path, taskFolder);
+    const serverFolder = findServerFolder(folders, { ...below, force: input.force && !automatic });
     /** Whether a server's own files keep the folder; `kept` then says where they are. */
     const mustStay = Effect.gen(function* () {
       const held = yield* serverFolder;
