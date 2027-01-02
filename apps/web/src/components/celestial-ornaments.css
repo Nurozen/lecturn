@@ -8,12 +8,16 @@
   mask-image: linear-gradient(to right, #000, #000 140px, transparent 440px);
 }
 
+/* Each instrument swings into its resting angle once, then stops. Never loop this:
+   it sits beneath masks and glass blurs, so an endless turn redraws the window on
+   every vsync, even when idle or merely unfocused. */
 .lecturn-celestial-instrument {
   position: absolute;
   display: block;
   opacity: 0.29;
+  transform: rotate(var(--instrument-rest));
   transform-origin: center;
-  animation: lecturn-instrument-turn 1320s linear infinite;
+  animation: lecturn-instrument-settle 2.4s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .lecturn-celestial-astrolabe {
@@ -21,8 +25,8 @@
   height: 430px;
   left: -170px;
   top: -140px;
-  animation-duration: 1500s;
-  animation-delay: -110s;
+  --instrument-rest: 26deg;
+  --instrument-sweep: -14deg;
 }
 
 .lecturn-celestial-orrery {
@@ -31,9 +35,8 @@
   left: -25px;
   top: 42%;
   opacity: 0.25;
-  animation-duration: 1320s;
-  animation-direction: reverse;
-  animation-delay: -190s;
+  --instrument-rest: -52deg;
+  --instrument-sweep: 24deg;
 }
 
 .lecturn-celestial-compass {
@@ -41,13 +44,13 @@
   height: 300px;
   left: -85px;
   bottom: 5%;
-  animation-duration: 1080s;
-  animation-delay: -50s;
+  --instrument-rest: 17deg;
+  --instrument-sweep: -18deg;
 }
 
-@keyframes lecturn-instrument-turn {
-  to {
-    transform: rotate(360deg);
+@keyframes lecturn-instrument-settle {
+  from {
+    transform: rotate(calc(var(--instrument-rest) + var(--instrument-sweep)));
   }
 }
 

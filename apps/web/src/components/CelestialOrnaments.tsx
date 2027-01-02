@@ -1,6 +1,6 @@
 import ornamentUrl from "../assets/lecturn-glass-constellations.svg";
 
-/** Only the engraved instruments turn; the surrounding star field stays still. */
+/** Engraved instruments that swing into place on mount, then rest. Change `key` to replay. */
 export function CelestialOrnaments() {
   return (
     <div className="lecturn-celestial-ornaments" aria-hidden="true">
