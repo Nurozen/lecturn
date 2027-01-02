@@ -6119,6 +6119,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         detail: "Failed to swap the refreshed worktree index.",
         cause,
       });
+    // Git writes the worktree's path here, so this tells when another one has taken the folder over.
+    const readOwner = () =>
+      NodeFS.readFileSync(path.join(path.dirname(indexPath), "gitdir"), "utf8");
+    const owner = yield* Effect.try({ try: readOwner, catch: swapFailed });
     yield* Effect.gen(function* () {
       yield* Effect.sleep(Duration.millis(delay));
       const copied = yield* Effect.try({ try: stamp, catch: swapFailed });
@@ -6145,7 +6149,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         try: () => {
           NodeFS.linkSync(copyPath, lockPath);
           try {
-            if (stamp() === copied) NodeFS.renameSync(lockPath, indexPath);
+            if (stamp() === copied && readOwner() === owner) NodeFS.renameSync(lockPath, indexPath);
             else NodeFS.rmSync(lockPath);
           } catch (cause) {
             NodeFS.rmSync(lockPath, { force: true });

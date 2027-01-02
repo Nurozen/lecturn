@@ -8109,6 +8109,55 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           }),
       );
 
+      it.effect.each(["the same path", "another path"] as const)(
+        "refreshes only its own worktree's index when the name was taken over (%s)",
+        (where) =>
+          Effect.gen(function* () {
+            const cwd = yield* makeTmpDir();
+            const { initialBranch } = yield* initRepoWithCommit(cwd);
+            const path = yield* Path.Path;
+            yield* writeCheckoutSecondHook(cwd);
+            const ended = yield* Deferred.make<void>();
+            const driver = yield* makeDriver((fs) => ({
+              remove: (file, options) =>
+                fs
+                  .remove(file, options)
+                  .pipe(
+                    Effect.ensuring(
+                      isCopy(file) ? Deferred.succeed(ended, undefined) : Effect.void,
+                    ),
+                  ),
+            }));
+            const firstPath = path.join(yield* makeTmpDir("git-worktrees-"), "ctx");
+            const takenOverBy =
+              where === "the same path"
+                ? firstPath
+                : path.join(yield* makeTmpDir("git-worktrees-"), "ctx");
+            yield* TestClock.setTime(checkoutSecond * 1000 + 500);
+            yield* driver.createWorktree({
+              cwd,
+              path: firstPath,
+              refName: initialBranch,
+              newRefName: "feature/first",
+            });
+            const indexPath = yield* indexPathOf(firstPath);
+            // Plain Git makes the next ones, so the only refresh is that of the removed worktree.
+            yield* driver.removeWorktree({ cwd, path: firstPath });
+            yield* git(cwd, ["worktree", "add", "--detach", takenOverBy]);
+            if (takenOverBy !== firstPath) {
+              yield* git(cwd, ["worktree", "add", "--detach", firstPath]);
+            }
+            assert.equal(yield* indexPathOf(takenOverBy), indexPath);
+            const before = NodeFS.statSync(indexPath).ino;
+            yield* TestClock.adjust("1 second");
+            yield* Deferred.await(ended);
+
+            assert.equal(NodeFS.statSync(indexPath).ino !== before, takenOverBy === firstPath);
+            assert.equal(yield* git(takenOverBy, ["status", "--porcelain"]), "");
+            assert.deepEqual(yield* leftovers(takenOverBy), []);
+          }),
+      );
+
       it.effect.each(["before", "during"] as const)(
         "never swaps in an empty index when its copy disappears %s the refresh",
         (when) =>
