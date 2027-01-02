@@ -185,6 +185,7 @@ import {
   threadComposerErrorsAtom,
 } from "../../state/thread-composer-error";
 import {
+  childThreadApprovalsAtom,
   environmentThreadDetails,
   environmentThreadShells,
   threadEnvironment,
@@ -225,6 +226,7 @@ import type { ThreadStatusLineModel } from "./thread-context-divider";
 import {
   derivePendingUserInputMaxHeight,
   questionBottomLayout,
+  questionLineRoom,
   ESTIMATED_KEYBOARD_HEIGHT,
   USER_INPUT_TOGGLE_DURATION_MS,
 } from "./pendingUserInputLayout";
@@ -1111,8 +1113,38 @@ function ThreadDetailBody(
   const [userInputToggle, setUserInputToggle] = useState<{
     readonly requestId: RuntimeRequestId;
     readonly collapsed: boolean;
+    /** The pinned approval whose card folded the open question, which comes back after that card. */
+    readonly behind?: RuntimeRequestId;
   } | null>(null);
   const activeUserInputRequestId = props.activePendingUserInput?.requestId ?? null;
+  const [approvalPage, setApprovalPage] = useState<RuntimeRequestId | null>(null);
+  const card = approvalCard({
+    activeApproval: props.activePendingApproval,
+    approvals: props.activePendingApprovals,
+    asksEvery: true,
+    page: approvalPage,
+  });
+  // The card stays on what it shows, also when that becomes a pinned one behind an older one.
+  if (card.approval && card.approval.requestId !== approvalPage) {
+    setApprovalPage(card.approval.requestId);
+  }
+  const pinnedCardApproval = card.approval?.background !== undefined;
+  // Lecturn: subagent approvals follow the agents gate a Squire's home thread denies.
+  const childApprovals = useAtomValue(
+    childThreadApprovalsAtom(allows("agents") ? props.selectedThreadDetailRef : null),
+  );
+  // The keyboard of a question takes the line away by itself, and leaves the fold as it was.
+  const [folded, setFolded] = useApprovalFold(
+    pinnedCardApproval,
+    isKeyboardVisible && activeUserInputRequestId === null,
+    childApprovals.length,
+  );
+  if (
+    userInputToggle?.behind !== undefined &&
+    (folded || userInputToggle.behind !== card.approval?.requestId)
+  ) {
+    setUserInputToggle({ requestId: userInputToggle.requestId, collapsed: false });
+  }
   const questionInFlow = Platform.OS === "android" && activeUserInputRequestId !== null;
   // A settled thread, a pending user-input request, or a failed creation owns
   // the composer slot.
@@ -1164,9 +1196,25 @@ function ThreadDetailBody(
     setUsageLimitsPanel((current) =>
       current !== null && current.threadKey === threadKey ? null : current,
     );
+  // Waiting for a visibility render misses the first keyboard frames.
+  const keyboardStickyEnabled =
+    Platform.OS === "ios"
+      ? deviceType !== "duo-unfolded" || (composerOwnsKeyboard && !sidebarSearchActive)
+      : !keyboardStateSuspect;
   const userInputToggled =
     userInputToggle !== null && userInputToggle.requestId === activeUserInputRequestId;
   const userInputCollapsed = userInputToggled && userInputToggle.collapsed;
+  const questionOpen = activeUserInputRequestId !== null && !userInputCollapsed;
+  // An open question leaves a pinned approval one line, and its keyboard takes that line's place.
+  const pinnedOnLine = pinnedCardApproval && (folded || questionOpen);
+  const showApprovalLine =
+    pinnedOnLine && !(questionOpen && isKeyboardVisible && keyboardStickyEnabled);
+  // What stands at the message box, so that a card which moves there ignores presses at first.
+  const requestPlace = [
+    pinnedOnLine ? "line" : (card.approval?.requestId ?? ""),
+    activeUserInputRequestId ?? "",
+    questionOpen ? "open" : "",
+  ].join(":");
   // A height React sets from keyboard state lags the sticky translation by a Yoga pass and
   // flashes over the nav header on the way up, so the usage panel reserves the keyboard instead.
   const [lastKnownKeyboardHeight, setLastKnownKeyboardHeight] = useState(0);
@@ -1175,11 +1223,6 @@ function ThreadDetailBody(
   }
   const reservedKeyboardHeight =
     lastKnownKeyboardHeight > 0 ? lastKnownKeyboardHeight : ESTIMATED_KEYBOARD_HEIGHT;
-  // Waiting for a visibility render misses the first keyboard frames.
-  const keyboardStickyEnabled =
-    Platform.OS === "ios"
-      ? deviceType !== "duo-unfolded" || (composerOwnsKeyboard && !sidebarSearchActive)
-      : !keyboardStateSuspect;
   const estimatedOverlayHeight = composerOverlapHeight;
   const contentInsetEndAdjustment = useSharedValue(estimatedOverlayHeight);
   const onComposerLayout = useCallback(
@@ -1211,7 +1254,16 @@ function ThreadDetailBody(
   // The question card reads the keyboard frame on the UI thread, in the same frame the sticky
   // view translates, so it gets the full height while the keyboard is closed and never crosses
   // the header while the keyboard moves.
-  const { height: keyboardTranslation } = useReanimatedKeyboardAnimation();
+  const { height: keyboardTranslation, progress: keyboardProgress } =
+    useReanimatedKeyboardAnimation();
+  const approvalLineHeight = useSharedValue(0);
+  const lineAboveQuestion = pinnedOnLine && activeUserInputRequestId !== null;
+  const questionLineSpace = useDerivedValue(() =>
+    questionLineRoom({
+      lineHeight: lineAboveQuestion ? approvalLineHeight.value : null,
+      keyboardProgress: keyboardStickyEnabled ? keyboardProgress.value : 0,
+    }),
+  );
   const pendingUserInputMaxHeight = useDerivedValue(() =>
     derivePendingUserInputMaxHeight({
       windowHeight: screenAreaHeight,
@@ -1220,13 +1272,14 @@ function ThreadDetailBody(
       // An in-flow question shares the room above it with the floating control.
       composerOverlapHeight:
         heightBelowQuestion +
+        questionLineSpace.value +
         (questionInFlow && showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : 0),
     }),
   );
   // A question pads itself clear of the bottom inset, below the card's own height limit.
   const questionBottomInset = activeUserInputRequestId !== null ? questionBottom.padding : 0;
   const composerPanelsHeightStyle = useAnimatedStyle(() => ({
-    maxHeight: pendingUserInputMaxHeight.value + questionBottomInset,
+    maxHeight: pendingUserInputMaxHeight.value + questionLineSpace.value + questionBottomInset,
     flexGrow: 0,
   }));
   // Questions overlay the composer on iOS; an approval sits above it, so it gives up its height.
@@ -1334,12 +1387,23 @@ function ThreadDetailBody(
         userInputCoverageApplies
           ? userInputCardProgress.value * userInputCardCoverage.value -
               userInputPanelsTop.value -
-              userInputCardTop.value
+              // The line above the card rises with it.
+              (showApprovalLine ? 0 : userInputCardTop.value)
           : 0,
         composerPopoverLift.value,
       ),
-    [userInputCoverageApplies],
+    [userInputCoverageApplies, showApprovalLine],
   );
+  // The open card grows up over the panels on iOS; in the flow of Android it pushes the line up.
+  const approvalLineStyle = useAnimatedStyle(() => ({
+    transform: [
+      {
+        translateY: userInputCoverageApplies
+          ? -userInputCardProgress.value * userInputCardCoverage.value
+          : 0,
+      },
+    ],
+  }));
   // A jump this thread never reached lets go when it closes.
   // oxlint-disable-next-line lecturn/no-unreasoned-state-sync -- aborts the thread scope, clears its timers and ends a pending message jump when the thread changes
   useEffect(() => {
@@ -1351,16 +1415,35 @@ function ThreadDetailBody(
       finishThreadMessageJump(selectedThreadKey);
     };
   }, [selectedThreadKey]);
+  // React Native's own dismiss does not reach the composer's native editor.
+  const closeKeyboard = () => {
+    void KeyboardController.dismiss();
+    composerEditorRef.current?.blur();
+  };
   const handleToggleUserInputCollapsed = () => {
     if (activeUserInputRequestId === null) {
       return;
     }
-    if (userInputCollapsed) {
-      setUserInputToggle({ requestId: activeUserInputRequestId, collapsed: false });
-    } else {
-      Keyboard.dismiss();
-      setUserInputToggle({ requestId: activeUserInputRequestId, collapsed: true });
+    if (!userInputCollapsed) closeKeyboard();
+    if (pinnedCardApproval) setFolded(true);
+    setUserInputToggle({ requestId: activeUserInputRequestId, collapsed: !userInputCollapsed });
+  };
+  const openPinnedApproval = () => {
+    closeKeyboard();
+    setFolded(false);
+    if (questionOpen && card.approval) {
+      setUserInputToggle({
+        requestId: activeUserInputRequestId,
+        collapsed: true,
+        behind: card.approval.requestId,
+      });
     }
+  };
+  const pageApproval = (requestId: RuntimeRequestId) => {
+    setApprovalPage(requestId);
+    setUserInputToggle((current) =>
+      current?.behind === undefined ? current : { ...current, behind: requestId },
+    );
   };
   const showContent = props.showContent ?? true;
   // Lecturn: frozen per open, and read in render so it precedes the tracker's visit below.
@@ -1445,20 +1528,6 @@ function ThreadDetailBody(
   );
   const sendDeclinesApprovals =
     waitingApprovals.length > 0 && !hasAppToolApproval(waitingApprovals);
-  const [approvalPage, setApprovalPage] = useState<RuntimeRequestId | null>(null);
-  const card = approvalCard({
-    activeApproval: props.activePendingApproval,
-    approvals: props.activePendingApprovals,
-    asksEvery: true,
-    answeringQuestion: props.activePendingUserInput !== null,
-    page: approvalPage,
-  });
-  // The card stays on what it shows, also when that becomes a pinned one behind an older one.
-  if (card.approval && card.approval.requestId !== approvalPage) {
-    setApprovalPage(card.approval.requestId);
-  }
-  const pinnedCardApproval = card.approval?.background !== undefined;
-  const [folded, setFolded] = useApprovalFold(pinnedCardApproval, isKeyboardVisible);
   const currentPendingApprovals = () =>
     props.selectedThreadDetailRef === null
       ? []
@@ -1931,13 +2000,11 @@ function ThreadDetailBody(
                       environmentId={props.environmentId}
                       readOnly={!allows("usage-limits") || !props.canOperateThread}
                     />
-                    {/* Lecturn: subagent approvals follow the agents gate a Squire's home thread denies. */}
-                    {allows("agents") ? (
-                      <ChildThreadApprovals
-                        threadRef={props.selectedThreadDetailRef}
-                        maxHeight={pendingUserInputMaxHeight}
-                      />
-                    ) : null}
+                    <ChildThreadApprovals
+                      approvals={childApprovals}
+                      maxHeight={pendingUserInputMaxHeight}
+                      place={requestPlace}
+                    />
                     {/* Lecturn: a guest link is an owner action, which a Squire's home thread denies. */}
                     {allows("thread-actions") ? (
                       <ThreadGuestShareBar
@@ -2041,16 +2108,21 @@ function ThreadDetailBody(
                         entering={FadeInDown.duration(220)}
                         exiting={FadeOut.duration(140)}
                       >
-                        {card.approval && pinnedCardApproval && folded ? (
-                          <FoldedApprovalCard
-                            approval={card.approval}
-                            count={card.count}
-                            onUnfold={() => {
-                              Keyboard.dismiss();
-                              setFolded(false);
-                            }}
-                          />
-                        ) : card.approval ? (
+                        {card.approval && showApprovalLine ? (
+                          <Animated.View
+                            key={`line:${activeUserInputRequestId}`}
+                            style={approvalLineStyle}
+                            onLayout={(event) =>
+                              approvalLineHeight.set(event.nativeEvent.layout.height)
+                            }
+                          >
+                            <FoldedApprovalCard
+                              approval={card.approval}
+                              count={card.count}
+                              onUnfold={openPinnedApproval}
+                            />
+                          </Animated.View>
+                        ) : card.approval && !pinnedOnLine ? (
                           <Animated.ScrollView
                             key={card.approval.requestId}
                             style={approvalHeightStyle}
@@ -2063,7 +2135,8 @@ function ThreadDetailBody(
                               respondingApprovalId={props.respondingApprovalId}
                               onRespond={props.onRespondToApproval}
                               card={card}
-                              onPage={setApprovalPage}
+                              place={requestPlace}
+                              onPage={pageApproval}
                               onFold={pinnedCardApproval ? () => setFolded(true) : undefined}
                             />
                           </Animated.ScrollView>
@@ -2077,6 +2150,7 @@ function ThreadDetailBody(
                             canOperateThread={props.canOperateThread}
                             pendingUserInput={props.activePendingUserInput}
                             maxHeight={pendingUserInputMaxHeight}
+                            lineRoom={questionLineSpace}
                             collapsed={userInputCollapsed}
                             onToggleCollapsed={handleToggleUserInputCollapsed}
                             onStopThread={props.onStopThread}

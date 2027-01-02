@@ -68,6 +68,8 @@ describe("nextThreadAnnouncement", () => {
     ).toEqual(["Working", "Needs approval", "Needs approval", "Done", "Needs approval"]);
     expect(speak([busy(), pinned(done, "pinned-1")])).toEqual(["Done. Needs approval"]);
     expect(speak([pinned(done, "pinned-1")])).toEqual([]);
+    // Also beside an open question, whose keyboard hides the approval's line on the phone.
+    expect(speak([busy("input"), pinned(busy("input"), "pinned-1")])).toEqual(["Needs approval"]);
     // The thread list can name the request before the thread's detail pins it.
     expect(
       speak([busy(), { ...busy(), requestId: "pinned-1" }, pinned(busy(), "pinned-1")]),

@@ -7,7 +7,6 @@ import { readEnvironmentScope } from "./session";
 import { useAtomValue } from "@effect/atom-react";
 import { compactBeforeSendTokens } from "@lecturn/client-runtime/state/context-window";
 import { threadRuntimeIsActive } from "@lecturn/client-runtime/state/shell";
-import { approvalsBesideQuestion } from "@lecturn/client-runtime/state/thread-requests";
 import { threadSteersDuringCompaction } from "@lecturn/client-runtime/state/thread-workflows";
 import { resolvePendingHandoff } from "@lecturn/client-runtime/handoff";
 import {
@@ -319,10 +318,7 @@ export function useThreadComposerState(input: {
       anchoredMessages: pendingCreation,
       attempts: selectedThreadAttempts,
       nodes: selectedThreadNodes,
-      cardApprovals: approvalsBesideQuestion(
-        selectedThreadPendingRequests?.approvals ?? [],
-        (selectedThreadPendingRequests?.userInputs.length ?? 0) > 0,
-      ),
+      cardApprovals: selectedThreadPendingRequests?.approvals ?? [],
       cache: feedCache,
       resolve,
       locale,

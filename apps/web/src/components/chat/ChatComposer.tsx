@@ -63,7 +63,10 @@ import {
 } from "@lecturn/contracts";
 import type { EnvironmentConnectionPresentation } from "@lecturn/client-runtime/connection";
 import { settlePromise, squashAtomCommandFailure } from "@lecturn/client-runtime/state/runtime";
-import { approvalCard } from "@lecturn/client-runtime/state/thread-requests";
+import {
+  approvalCard,
+  approvalsBesideQuestion,
+} from "@lecturn/client-runtime/state/thread-requests";
 import * as Schema from "effect/Schema";
 import { formatComposerModelMention } from "@lecturn/client-runtime/composer-model-mentions";
 import { isPasteAsTextShortcut } from "@lecturn/client-runtime/text-paste";
@@ -737,9 +740,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const [approvalPage, setApprovalPage] = useState<RuntimeRequestId | null>(null);
   const card = approvalCard({
     activeApproval: activePendingApproval,
-    approvals: shownPendingApprovals,
+    approvals: approvalsBesideQuestion(shownPendingApprovals, incomingPendingUserInputs.length > 0),
     asksEvery: composerEmbedded,
-    answeringQuestion: incomingPendingUserInputs.length > 0,
     page: approvalPage,
   });
   const composerCardApproval = card.approval;

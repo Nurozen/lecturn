@@ -23,6 +23,7 @@ import { applyOrchestrationV2ProjectionEvent } from "./orchestrationV2Projection
 import { v2Now, v2Projection, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 import {
   approvalCard,
+  approvalsBesideQuestion,
   askingAgentText,
   createQuestionHistoryProjector,
   createChildThreadApprovalsAtom,
@@ -604,7 +605,6 @@ describe("the approval card above the message box", () => {
       activeApproval: approvals.find(({ background }) => background === undefined) ?? null,
       approvals,
       asksEvery: true,
-      answeringQuestion: false,
       page: null,
       ...input,
     });
@@ -617,7 +617,8 @@ describe("the approval card above the message box", () => {
   ])(
     "asks pinned approvals last, and leaves the place to a typed question: %s %s",
     (asksEvery, answeringQuestion, approval, count) => {
-      expect(card([docs, own, app], { asksEvery, answeringQuestion })).toEqual({
+      const approvals = approvalsBesideQuestion([docs, own, app], answeringQuestion);
+      expect(card(approvals, { asksEvery })).toEqual({
         approval,
         position: 1,
         count,

@@ -119,6 +119,8 @@ it("says who asks and that messages leave it open, and folds to a line without a
   expect(onFold).toHaveBeenCalledOnce();
 
   const onUnfold = vi.fn();
+  let now = 10_000;
+  using _clock = vi.spyOn(performance, "now").mockImplementation(() => now);
   screen.show(<FoldedApprovalCard approval={approval("docs")} count={3} onUnfold={onUnfold} />);
   expect(screen.container.textContent).toBe('Approval needed "Update the docs"echo docs3');
   expect(screen.container.querySelectorAll("button")).toHaveLength(1);
@@ -127,13 +129,20 @@ it("says who asks and that messages leave it open, and folds to a line without a
     'Approval needed "Update the docs" echo docs, 3 requests',
   );
   act(() => line.click());
+  expect(onUnfold).not.toHaveBeenCalled();
+  now += 500;
+  act(() => line.click());
   expect(onUnfold).toHaveBeenCalledOnce();
 });
 
-it("folds only beside an open keyboard or by a tap, and not for the next approval", () => {
+it("folds only as the keyboard or a child's request comes or by a tap, and not for the next approval", () => {
   using screen = setup();
-  function Fold({ pinned, keyboard }: { readonly pinned: boolean; readonly keyboard: boolean }) {
-    const [folded, setFolded] = useApprovalFold(pinned, keyboard);
+  function Fold(props: {
+    readonly pinned: boolean;
+    readonly keyboard: boolean;
+    readonly childRequests: number;
+  }) {
+    const [folded, setFolded] = useApprovalFold(props.pinned, props.keyboard, props.childRequests);
     return (
       <>
         <button type="button" aria-label="fold" onClick={() => setFolded(true)} />
@@ -142,8 +151,8 @@ it("folds only beside an open keyboard or by a tap, and not for the next approva
       </>
     );
   }
-  const shown = (pinned: boolean, keyboard: boolean) => {
-    screen.show(<Fold pinned={pinned} keyboard={keyboard} />);
+  const shown = (pinned: boolean, keyboard: boolean, childRequests = 0) => {
+    screen.show(<Fold {...{ pinned, keyboard, childRequests }} />);
     return screen.container.textContent;
   };
   // A message was typed before an agent asks.
@@ -165,4 +174,14 @@ it("folds only beside an open keyboard or by a tap, and not for the next approva
   expect(shown(true, false)).toBe("folded");
   expect(shown(false, true)).toBe("open");
   expect(shown(true, true)).toBe("folded");
+
+  // A request that comes while the keyboard still goes down folds it as well.
+  screen.press("unfold");
+  expect(shown(true, true, 1)).toBe("folded");
+  screen.press("unfold");
+  expect(shown(true, false, 1)).toBe("open");
+  expect(shown(true, false, 2)).toBe("folded");
+  expect(shown(true, false, 0)).toBe("folded");
+  expect(shown(false, false, 1)).toBe("open");
+  expect(shown(true, false, 1)).toBe("folded");
 });

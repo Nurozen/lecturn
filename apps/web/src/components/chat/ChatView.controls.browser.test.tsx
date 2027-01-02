@@ -1229,8 +1229,8 @@ describe("sends and pending approvals", () => {
       : {}),
     ...(agentNames.has(id) ? { background: { agentName: agentNames.get(id) } } : {}),
   });
-  const approvalItem = (id: RuntimeRequestId, second: number) =>
-    turnItem(`${id}-item`, second, RUN_2_ID, {
+  const approvalItem = (id: RuntimeRequestId, second: number, runId = RUN_2_ID) =>
+    turnItem(`${id}-item`, second, runId, {
       type: "approval_request",
       status: "waiting",
       completedAt: null,
@@ -1415,6 +1415,21 @@ describe("sends and pending approvals", () => {
     [...document.querySelectorAll('[data-v2-item-type="approval_request"]')].map(
       (row) => row.textContent ?? "",
     );
+  const typedQuestion = {
+    requestId: RuntimeRequestId.make("typed-question"),
+    createdAt: "2026-10-01T12:00:20.000Z",
+    responseCapability: "live",
+    dismissible: false,
+    questions: [
+      {
+        id: "q",
+        header: "Target",
+        question: "Which branch?",
+        options: [{ label: "main", description: "The default one" }],
+        multiSelect: false,
+      },
+    ],
+  } as const;
   const showNextRequest = () =>
     document.querySelector<HTMLButtonElement>('button[aria-label="Next request"]')!.click();
   /** Sends, and waits until the send took the text: no server takes it here, so it comes back. */
@@ -1549,28 +1564,51 @@ describe("sends and pending approvals", () => {
     expect(card()).toContain("echo provider-approval");
   });
 
+  it("asks on a row with buttons beside a question when its finished run is folded", async () => {
+    const { screen, respondToApproval } = await mountWithApprovals([DOCS]);
+    await using _screen = screen;
+    await vi.waitFor(() => expect(card()).toContain("echo docs-agent-approval"));
+
+    // Asked in the first run, whose reply follows; the second one asks the question.
+    const item = approvalItem(DOCS, 2, RUN_ID);
+    const rowsNow = fixture.items as ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
+    const others = rowsNow.filter((row) => row.item.type !== "approval_request");
+    const reply = others.findIndex((row) => row.item.id === "assistant-item");
+    const items = others
+      .toSpliced(reply, 0, { ...others[reply]!, sourceItemId: item.id, item })
+      .map((row, position) => ({ ...row, position }));
+    fixture.items = items;
+    fixture.projection = {
+      ...(fixture.projection as object),
+      turnItems: items.map((row) => row.item),
+      visibleTurnItems: items,
+    };
+    fixture.userInputs = [typedQuestion];
+    useRightPanelStore.getState().openFile(THREAD_REF, "src/question.ts");
+
+    await vi.waitFor(() => expect(card()).toContain("Which branch?"));
+    // The timeline remembers a run that an earlier test of this thread unfolded.
+    const work = () => document.querySelector('[data-v2-item-type="file_change"]');
+    const fold = document.querySelector(`[data-timeline-row-id="turn-fold:${RUN_ID}"] button`)!;
+    if (work()) (fold as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(work()).toBeNull());
+    const row = document.querySelector<HTMLElement>('[data-v2-item-type="approval_request"]')!;
+    await expect.element(row).toBeVisible();
+    expect(row.textContent).toContain("echo docs-agent-approval");
+    const approve = [...row.querySelectorAll("button")].find(
+      (button) => button.textContent === "Approve",
+    )!;
+    await expect.element(approve).toBeVisible();
+    approve.click();
+    await vi.waitFor(() => expect(respondToApproval).toHaveBeenCalledWith(DOCS, "accept"));
+  });
+
   it("gives the card's place to a typed question and asks on the row meanwhile", async () => {
     const { screen } = await mountWithApprovals([DOCS]);
     await using _screen = screen;
     await vi.waitFor(() => expect(card()).toContain("echo docs-agent-approval"));
 
-    fixture.userInputs = [
-      {
-        requestId: RuntimeRequestId.make("typed-question"),
-        createdAt: "2026-10-01T12:00:20.000Z",
-        responseCapability: "live",
-        dismissible: false,
-        questions: [
-          {
-            id: "q",
-            header: "Target",
-            question: "Which branch?",
-            options: [{ label: "main", description: "The default one" }],
-            multiSelect: false,
-          },
-        ],
-      },
-    ];
+    fixture.userInputs = [typedQuestion];
     let now = 10_000;
     using _clock = vi.spyOn(performance, "now").mockImplementation(() => now);
     useRightPanelStore.getState().openFile(THREAD_REF, "src/question.ts");

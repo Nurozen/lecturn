@@ -869,61 +869,68 @@ describe("mobile handoff preview and submission", () => {
   });
 });
 
-it("keeps a pinned approval's row out of the thread unless a typed question has the card", () => {
-  const requestId = RuntimeRequestId.make("pinned");
-  const threadId = ThreadId.make("thread");
-  const sourceItemId = TurnItemId.make("pinned-item");
-  state.visibleTurnItems = [
-    {
-      position: 1,
-      visibility: "local",
-      sourceThreadId: threadId,
-      sourceItemId,
-      item: {
-        id: sourceItemId,
-        threadId,
-        runId: null,
-        nodeId: null,
-        providerThreadId: null,
-        providerTurnId: null,
-        nativeItemRef: null,
-        parentItemId: null,
-        ordinal: 1,
-        status: "waiting",
-        title: null,
-        startedAt: v2Now,
-        completedAt: null,
-        updatedAt: v2Now,
-        type: "approval_request",
-        requestId,
-        requestKind: "command",
-        prompt: "touch one.txt",
-      },
-    },
-  ];
-  const createdAt = "2026-09-05T00:00:00.000Z";
-  const pinned = {
-    requestId,
-    requestKind: "command" as const,
-    createdAt,
-    responseCapability: "live" as const,
-    background: {},
-  };
-  const feed = (userInputs: PendingThreadRequests["userInputs"]) => {
-    state.pendingRequests = { approvals: [pinned], userInputs };
-    return useThreadComposerState(NO_SIDE_CHATS).selectedThreadFeed;
-  };
-
-  expect(feed([])).toEqual([]);
-  expect(
-    feed([
+it.each([
+  ["an earlier, finished run", RunId.make("finished-run")],
+  ["the question's run", RunId.make("open-run")],
+  ["no run", null],
+])(
+  "keeps the row of a pinned approval of %s out of the thread, also beside a question",
+  (_name, runId) => {
+    const requestId = RuntimeRequestId.make("pinned");
+    const threadId = ThreadId.make("thread");
+    const sourceItemId = TurnItemId.make("pinned-item");
+    state.visibleTurnItems = [
       {
-        requestId: RuntimeRequestId.make("question"),
-        createdAt,
-        responseCapability: "live",
-        dismissible: false,
-        questions: [state.question],
+        position: 1,
+        visibility: "local",
+        sourceThreadId: threadId,
+        sourceItemId,
+        item: {
+          id: sourceItemId,
+          threadId,
+          runId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "waiting",
+          title: null,
+          startedAt: v2Now,
+          completedAt: null,
+          updatedAt: v2Now,
+          type: "approval_request",
+          requestId,
+          requestKind: "command",
+          prompt: "touch one.txt",
+        },
       },
-    ]),
-  ).toHaveLength(1);
-});
+    ];
+    const createdAt = "2026-09-05T00:00:00.000Z";
+    const pinned = {
+      requestId,
+      requestKind: "command" as const,
+      createdAt,
+      responseCapability: "live" as const,
+      background: {},
+    };
+    const feed = (userInputs: PendingThreadRequests["userInputs"]) => {
+      state.pendingRequests = { approvals: [pinned], userInputs };
+      return useThreadComposerState(NO_SIDE_CHATS).selectedThreadFeed;
+    };
+
+    expect(feed([])).toEqual([]);
+    expect(
+      feed([
+        {
+          requestId: RuntimeRequestId.make("question"),
+          createdAt,
+          responseCapability: "live",
+          dismissible: false,
+          questions: [state.question],
+        },
+      ]),
+    ).toEqual([]);
+  },
+);

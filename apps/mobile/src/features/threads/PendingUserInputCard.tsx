@@ -1,10 +1,7 @@
 import { Button } from "../../components/ui/Button";
 import { QuestionAttachments } from "./QuestionAttachments";
 import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@lecturn/contracts";
-import {
-  NEW_REQUEST_GUARD_MS,
-  type ThreadUserInputQuestion,
-} from "@lecturn/client-runtime/state/thread-requests";
+import type { ThreadUserInputQuestion } from "@lecturn/client-runtime/state/thread-requests";
 import {
   markdownProseDirection,
   textDirection,
@@ -12,7 +9,7 @@ import {
 } from "@lecturn/shared/textDirection";
 import { useNavigation } from "@react-navigation/native";
 import { Plural, T, useGT, Var } from "gt-react-native";
-import { useRef, useState, type ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, View, type LayoutChangeEvent } from "react-native";
 import Animated, {
   useAnimatedStyle,
@@ -41,6 +38,7 @@ import {
   type PendingUserInputDraftAnswer,
 } from "@lecturn/client-runtime/state/pending-user-input";
 import type { PendingUserInput } from "../../lib/threadActivity";
+import { useNewRequestGuard } from "./useNewRequestGuard";
 
 export interface PendingUserInputCardProps {
   readonly environmentId: EnvironmentId;
@@ -49,6 +47,8 @@ export interface PendingUserInputCardProps {
   readonly canOperateThread: boolean;
   readonly pendingUserInput: PendingUserInput;
   readonly maxHeight: DerivedValue<number>;
+  /** The line above the open card, which stands outside this view's own height on iOS. */
+  readonly lineRoom: DerivedValue<number>;
   readonly collapsed: boolean;
   readonly onToggleCollapsed: () => void;
   readonly onStopThread?: () => void;
@@ -133,12 +133,9 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
   const { onDismiss } = props;
   const isResponding = props.respondingUserInputId === props.pendingUserInput.requestId;
   const responseDisabled = !canRespond || isResponding;
-  const [shownAt] = useState(() => performance.now());
-  const press = (action: () => unknown) => {
-    if (performance.now() - shownAt >= NEW_REQUEST_GUARD_MS) void action();
-  };
+  const press = useNewRequestGuard(props.collapsed);
 
-  const { cardCoverage, cardProgress, maxHeight } = props;
+  const { cardCoverage, cardProgress, lineRoom, maxHeight } = props;
   const barHeightRef = useRef(0);
   const cardHeightRef = useRef(0);
   const cardHeight = useSharedValue(0);
@@ -172,7 +169,9 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
   const androidBoundsStyle = useAnimatedStyle(() => ({
     paddingTop: cardCoverage.value * cardProgress.value,
   }));
-  const overlayHeightStyle = useAnimatedStyle(() => ({ height: maxHeight.value }));
+  // iOS hit-tests what stands outside a view only within the bounds laid out there, so the overlay
+  // reaches over the line that the screen lifts above the card.
+  const overlayHeightStyle = useAnimatedStyle(() => ({ height: maxHeight.value + lineRoom.value }));
 
   const stopButton = props.onStopThread ? (
     <ControlPill

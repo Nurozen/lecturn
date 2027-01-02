@@ -1,5 +1,4 @@
-import { useAtomValue } from "@effect/atom-react";
-import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@lecturn/contracts";
+import { AuthOrchestrationOperateScope } from "@lecturn/contracts";
 import type { ChildThreadApproval } from "@lecturn/client-runtime/state/thread-requests";
 import {
   isAtomCommandInterrupted,
@@ -11,11 +10,11 @@ import { useEnvironmentScope } from "../../state/session";
 import { ScrollView, View } from "react-native";
 import Animated, { useAnimatedStyle, type DerivedValue } from "react-native-reanimated";
 import { AppText } from "../../components/ui/AppText";
-import { childThreadApprovalsAtom, threadEnvironment } from "../../state/threads";
+import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { PendingApprovalCard } from "./PendingApprovalCard";
 
-function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
+function ChildApproval({ entry, place }: { entry: ChildThreadApproval; place: string }) {
   const gt = useGT();
   const canRespond = useEnvironmentScope(entry.thread.environmentId, AuthOrchestrationOperateScope);
   const respond = useAtomCommand(threadEnvironment.respondToApproval, { reportFailure: false });
@@ -31,6 +30,7 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
       <PendingApprovalCard
         canOperateThread={canRespond}
         approval={entry.approval}
+        place={place}
         respondingApprovalId={responding ? entry.approval.requestId : null}
         onRespond={async (requestId, decision) => {
           if (!canRespond || responding) return;
@@ -66,13 +66,15 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
 }
 
 export function ChildThreadApprovals({
-  threadRef,
+  approvals,
   maxHeight,
+  place,
 }: {
-  threadRef: ScopedThreadRef | null;
+  approvals: ReadonlyArray<ChildThreadApproval>;
   maxHeight: DerivedValue<number>;
+  /** Names what stands below; when that changes, these cards move. */
+  place: string;
 }) {
-  const approvals = useAtomValue(childThreadApprovalsAtom(threadRef));
   const heightStyle = useAnimatedStyle(() => ({ maxHeight: Math.min(320, maxHeight.value / 2) }));
   if (approvals.length === 0) return null;
   return (
@@ -86,6 +88,7 @@ export function ChildThreadApprovals({
               entry.approval.requestId,
             ])}
             entry={entry}
+            place={`${place}:${approvals.length}`}
           />
         ))}
       </ScrollView>

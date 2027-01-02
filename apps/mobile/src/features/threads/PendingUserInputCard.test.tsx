@@ -110,6 +110,7 @@ function setup(
         canOperateThread
         pendingUserInput={pendingUserInput}
         maxHeight={{ value: 600 } as never}
+        lineRoom={{ value: 0 } as never}
         cardProgress={{ value: 1, set: () => {} } as never}
         cardCoverage={{ value: 0, set: () => {} } as never}
         collapsed={false}

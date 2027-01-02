@@ -103,7 +103,7 @@ export function askingAgentText(
     : resolve(msg('Asked by background agent "{name}"', { name: agentName }));
 }
 
-/** Pinned approvals give way to a typed question, and then ask on their rows in the thread. */
+/** On the web pinned approvals give way to a typed question, and then ask on their rows in the thread. */
 export function approvalsBesideQuestion<Approval extends Pick<ThreadPendingApproval, "background">>(
   approvals: ReadonlyArray<Approval>,
   answeringQuestion: boolean,
@@ -130,10 +130,9 @@ export function approvalCard(input: {
   readonly activeApproval: ThreadPendingApproval | null;
   readonly approvals: ReadonlyArray<ThreadPendingApproval>;
   readonly asksEvery: boolean;
-  readonly answeringQuestion: boolean;
   readonly page: RuntimeRequestId | null;
 }): ApprovalCard {
-  const approvals = approvalsBesideQuestion(input.approvals, input.answeringQuestion);
+  const { approvals } = input;
   const pinned = approvals.filter((approval) => approval.background !== undefined);
   const inOrder = approvals.filter((approval) =>
     input.asksEvery
