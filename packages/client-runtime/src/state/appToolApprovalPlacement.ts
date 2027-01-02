@@ -118,13 +118,13 @@ function claimHeldAppToolCalls<Row>(
 export interface CardApproval {
   readonly requestId: RuntimeRequestId;
   readonly connectedAppTool?: { readonly toolName: string };
+  readonly background?: object | undefined;
 }
 
 /**
- * The rows beside the composer's approval card. A waiting app approval's row repeats the card and
- * its held call waits on the card, so both stay out until answered; then the call returns with
- * its approval below it. A provider's waiting approval row stays unless `hideProviderApprovals`,
- * since its card shows the command under a generic title.
+ * The rows beside the composer's approval card. The card repeats a waiting app or pinned approval's
+ * row, and an app's held call waits on it, so they stay out until answered. Any other provider
+ * approval's row stays unless `hideProviderApprovals`: its card shows a generic title.
  */
 export function withoutApprovalCardRows<Row>(
   rows: ReadonlyArray<Row>,
@@ -135,7 +135,10 @@ export function withoutApprovalCardRows<Row>(
   const hidden =
     options?.hideProviderApprovals === true
       ? approvals
-      : approvals.filter((approval) => approval.connectedAppTool !== undefined);
+      : approvals.filter(
+          (approval) =>
+            approval.connectedAppTool !== undefined || approval.background !== undefined,
+        );
   if (hidden.length === 0) return rows;
   const appApprovals = hidden.flatMap((approval) =>
     approval.connectedAppTool === undefined

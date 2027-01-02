@@ -6,6 +6,7 @@ import { BackgroundThreadContext } from "./backgroundThread";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { type PendingUserInput } from "../../session-logic";
 import type { PendingUserInputDraftAnswer } from "@lecturn/client-runtime/state/pending-user-input";
+import { NEW_REQUEST_GUARD_MS } from "@lecturn/client-runtime/state/thread-requests";
 import { derivePendingUserInputProgress } from "../../pendingUserInput";
 import { CheckboxMark } from "../ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
@@ -91,6 +92,8 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   const responseDisabled = disabled || isResponding || !canRespond;
   const autoAdvanceTimerRef = useRef<number | null>(null);
   const advance = useStableCallback(onAdvance);
+  const [shownAt] = useState(() => performance.now());
+  const justShown = () => performance.now() - shownAt < NEW_REQUEST_GUARD_MS;
   const [optimisticSingleSelect, setOptimisticSingleSelect] = useState<{
     questionId: string;
     optionValue: string;
@@ -251,7 +254,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
               onClick={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
-                if (!isResponding) onDismiss(prompt.requestId);
+                if (!isResponding && !justShown()) onDismiss(prompt.requestId);
               }}
               onKeyDown={(event) => {
                 if (event.key !== "Enter" && event.key !== " ") return;
@@ -327,7 +330,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                       aria-pressed={isSelected}
                       disabled={disabled || isResponding}
                       onClick={() => {
-                        handleOptionSelection(activeQuestion.id, optionValue);
+                        if (!justShown()) handleOptionSelection(activeQuestion.id, optionValue);
                       }}
                       className={className}
                     >

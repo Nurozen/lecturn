@@ -1,4 +1,5 @@
 import {
+  askingAgentText,
   FULL_ACCESS_OVERRIDE_QUESTION,
   fullAccessOverrideExplanation,
 } from "@lecturn/client-runtime/state/thread-requests";
@@ -77,6 +78,11 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
       <div className="ms-7.5 flex min-w-0 flex-col gap-1 pb-1 text-xs">
         {approval.appName ? (
           <span className="text-muted-foreground wrap-anywhere">{approval.appName}</span>
+        ) : null}
+        {approval.background ? (
+          <span className="text-muted-foreground select-text wrap-anywhere">
+            {askingAgentText(approval.background, m)}
+          </span>
         ) : null}
         {approval.reason ? (
           <span className="text-muted-foreground select-text wrap-anywhere">{approval.reason}</span>

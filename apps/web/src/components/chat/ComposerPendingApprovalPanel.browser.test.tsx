@@ -2,7 +2,7 @@ import "../../index.css";
 
 import { AppId, RuntimeRequestId } from "@lecturn/contracts";
 import { ShieldIcon } from "lucide-react";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { render as renderUi, type Screen } from "../../../test/render";
 
 import type { PendingApproval } from "../../session-logic";
@@ -146,5 +146,91 @@ describe("ComposerPendingApprovalPanel for a connected app's tool", () => {
     expect(
       container.querySelector('[data-app-tool-approval="true"]')?.getAttribute("aria-label"),
     ).toBe("Approve Flash window");
+  });
+});
+
+describe("a background agent's approval", () => {
+  const LONG_COMMAND = `echo one${"\n".repeat(8)}touch two.txt`;
+  const showCommand = (id: string, detail: string) =>
+    testScreen.rerender(
+      <ComposerPendingApprovalPanel
+        approval={{
+          requestId: RuntimeRequestId.make(id),
+          requestKind: "command",
+          createdAt: "2026-10-25T00:00:00.000Z",
+          responseCapability: "live",
+          detail,
+          background: {},
+        }}
+        pendingCount={1}
+      />,
+    );
+
+  it("shows the next command from its start", async () => {
+    await using _setup = await setup();
+    const viewport = () =>
+      testScreen.getByRole("group", { name: "Command", exact: true }).element();
+    await showCommand("first", LONG_COMMAND);
+    viewport().scrollTop = 40;
+    expect(viewport().scrollTop).toBe(40);
+    expect(viewport().getAttribute("tabindex")).toBe("0");
+    await showCommand("second", LONG_COMMAND);
+    expect(viewport().scrollTop).toBe(0);
+  });
+
+  it.each([
+    ["echo one", false],
+    [LONG_COMMAND, true],
+  ])("shows a scrollbar only when more of the command follows: %j", async (detail, more) => {
+    await using _setup = await setup();
+    await showCommand("first", detail);
+    const scrollbar = () =>
+      container.querySelector('[data-slot="scroll-area-scrollbar"][data-orientation="vertical"]');
+    if (!more) {
+      expect(scrollbar()).toBeNull();
+      return;
+    }
+    await vi.waitFor(() => expect(scrollbar()).not.toBeNull());
+    await vi.waitFor(() => expect(getComputedStyle(scrollbar()!).opacity).toBe("1"));
+  });
+});
+
+describe("ComposerPendingApprovalActions", () => {
+  it("ignores a click in the first half second of each request it shows", async () => {
+    await using _ = await setup();
+    let now = 10_000;
+    using _clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const answers: string[] = [];
+    const show = (requestId: string) =>
+      testScreen.rerender(
+        <ComposerPendingApprovalActions
+          key={requestId}
+          requestId={RuntimeRequestId.make(requestId)}
+          canRespond
+          isResponding={false}
+          onRespondToApproval={async (id, decision) => answers.push(`${id} ${decision}`)}
+        />,
+      );
+    const approve = () =>
+      [...container.querySelectorAll("button")]
+        .find((button) => button.textContent === "Approve")!
+        .click();
+
+    await show("first");
+    now += 499;
+    approve();
+    expect(answers).toEqual([]);
+    now += 1;
+    approve();
+    expect(answers).toEqual(["first accept"]);
+
+    await show("second");
+    approve();
+    now += 499;
+    approve();
+    expect(answers).toEqual(["first accept"]);
+    now += 1;
+    approve();
+    expect(answers).toEqual(["first accept", "second accept"]);
   });
 });

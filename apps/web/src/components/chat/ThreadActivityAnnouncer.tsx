@@ -46,6 +46,7 @@ export const ThreadActivityAnnouncer = memo(function ThreadActivityAnnouncer({
   threadKey,
   status,
   requestId,
+  pinnedRequestIds,
   runId,
   runStatus,
   detailBehind,
@@ -113,7 +114,7 @@ export const ThreadActivityAnnouncer = memo(function ThreadActivityAnnouncer({
     const previous = memoryRef.current?.threadKey === threadKey ? memoryRef.current : null;
     const turn = nextThreadAnnouncement(
       previous?.memory ?? null,
-      { status, requestId, runId, runStatus },
+      { status, requestId, pinnedRequestIds, runId, runStatus },
       m,
     );
     // A new level starts from what the turn already holds, so raising it mid-turn replays nothing.
@@ -166,6 +167,7 @@ export const ThreadActivityAnnouncer = memo(function ThreadActivityAnnouncer({
     threadKey,
     status,
     requestId,
+    pinnedRequestIds,
     runId,
     runStatus,
     detailBehind,

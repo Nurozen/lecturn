@@ -349,7 +349,9 @@ export function usePendingThreadRequests(input: {
     ? activePendingUserInput.responseCapability === "not_resumable" ||
       respondingUserInputRequestIds.includes(activePendingUserInput.requestId)
     : false;
-  const activePendingApproval = pendingApprovals[0] ?? null;
+  // The one that holds its turn and takes the typed text; a pinned approval does neither.
+  const activePendingApproval =
+    pendingApprovals.find((approval) => approval.background === undefined) ?? null;
 
   const onRespondToApproval = async (
     requestId: RuntimeRequestId,

@@ -1549,6 +1549,10 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
   answers: Schema.optional(ProviderUserInputAnswers),
   /** Lecturn: set when Lecturn itself raised the request to gate an app tool call. */
   connectedAppTool: Schema.optionalKey(ConnectedAppToolApprovalInfo),
+  /** Set when a background agent asks: the turn does not stop for it, and a message leaves it open. */
+  background: Schema.optionalKey(
+    Schema.Struct({ agentName: Schema.optionalKey(TrimmedNonEmptyString) }),
+  ),
 });
 export type OrchestrationV2RuntimeRequest = typeof OrchestrationV2RuntimeRequest.Type;
 

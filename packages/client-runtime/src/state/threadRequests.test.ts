@@ -10,16 +10,21 @@ import {
   type ScopedThreadRef,
   NodeId,
   ProviderSessionId,
+  ProviderTurnId,
   RuntimeRequestId,
   TurnItemId,
   type OrchestrationV2ThreadProjection,
 } from "@lecturn/contracts";
+import { withAskingAgent } from "@lecturn/shared/askingAgent";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
 import * as Cause from "effect/Cause";
 import { applyOrchestrationV2ProjectionEvent } from "./orchestrationV2Projection.ts";
 import { v2Now, v2Projection, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 import {
+  approvalCard,
+  approvalsBesideQuestion,
+  askingAgentText,
   createQuestionHistoryProjector,
   createChildThreadApprovalsAtom,
   type PendingThreadRequests,
@@ -496,6 +501,154 @@ describe("pending connected-app tool approvals", () => {
     }).approvals;
     expect(approval).not.toHaveProperty("connectedAppTool");
     expect(approval).not.toHaveProperty("options");
+  });
+});
+
+describe("pending approvals of background agents", () => {
+  const requestId = RuntimeRequestId.make("agent-approval");
+  const nodeId = NodeId.make("agent-approval-node");
+  const derive = (
+    reason: string | undefined,
+    background: { readonly agentName?: string } | undefined,
+    providerTurnId: ProviderTurnId | null = null,
+  ) =>
+    derivePendingThreadRequests({
+      runtimeRequests: [
+        {
+          id: requestId,
+          nodeId,
+          providerTurnId,
+          nativeRequestRef: null,
+          kind: "command",
+          status: "pending",
+          responseCapability: {
+            type: "live",
+            providerSessionId: ProviderSessionId.make("calling-session"),
+          },
+          createdAt: v2Now,
+          resolvedAt: null,
+          ...(background === undefined ? {} : { background }),
+        },
+      ],
+      turnItems: [
+        {
+          id: TurnItemId.make("agent-approval-item"),
+          threadId: v2Projection.thread.id,
+          runId: null,
+          nodeId,
+          providerThreadId: null,
+          providerTurnId,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 0,
+          status: "waiting",
+          title: null,
+          startedAt: v2Now,
+          completedAt: null,
+          updatedAt: v2Now,
+          type: "approval_request",
+          requestId,
+          requestKind: "command",
+          prompt: "touch one.txt",
+          ...(reason === undefined ? {} : { reason }),
+        },
+      ],
+    }).approvals[0]!;
+  const agent = { agentName: "Touch one file" };
+  const line = withAskingAgent(undefined, agent);
+
+  it("names the agent once, apart from the reason", () => {
+    expect(derive(line, agent)).toMatchObject({ background: agent });
+    expect(derive(line, agent)).not.toHaveProperty("reason");
+    expect(derive(withAskingAgent("Not allowed yet.", agent), agent).reason).toBe(
+      "Not allowed yet.",
+    );
+    expect(derive(withAskingAgent(undefined, {}), {})).not.toHaveProperty("reason");
+    expect(askingAgentText(agent)).toBe(line);
+    expect(askingAgentText({})).toBe(withAskingAgent(undefined, {}));
+  });
+
+  it("keeps the same words in the agent's own reason", () => {
+    expect(derive(withAskingAgent(line, agent), agent).reason).toBe(line);
+    expect(derive(line, undefined).reason).toBe(line);
+    expect(derive(line, agent, ProviderTurnId.make("asked-during-this-turn")).reason).toBe(line);
+  });
+});
+
+describe("the approval card above the message box", () => {
+  const approval = (id: string, extra?: Partial<ThreadPendingApproval>): ThreadPendingApproval => ({
+    requestId: RuntimeRequestId.make(id),
+    requestKind: "command",
+    createdAt: "2026-10-25T00:00:00.000Z",
+    responseCapability: "live",
+    ...extra,
+  });
+  const own = approval("own");
+  const docs = approval("docs", { background: { agentName: "Update the docs" } });
+  const tests = approval("tests", { background: {} });
+  const lint = approval("lint", { background: {} });
+  const app = approval("app", {
+    connectedAppTool: {
+      appId: AppId.make("dev.rocketwright.app"),
+      appName: "RocketWright",
+      toolName: "rw_simulate",
+      reason: null,
+      source: "static",
+    },
+  });
+
+  const card = (
+    approvals: ReadonlyArray<ThreadPendingApproval>,
+    input?: Partial<Parameters<typeof approvalCard>[0]>,
+  ) =>
+    approvalCard({
+      activeApproval: approvals.find(({ background }) => background === undefined) ?? null,
+      approvals,
+      asksEvery: true,
+      page: null,
+      ...input,
+    });
+
+  it.each([
+    [false, false, app, 2],
+    [false, true, app, 1],
+    [true, false, own, 3],
+    [true, true, own, 2],
+  ])(
+    "asks pinned approvals last, and leaves the place to a typed question: %s %s",
+    (asksEvery, answeringQuestion, approval, count) => {
+      const approvals = approvalsBesideQuestion([docs, own, app], answeringQuestion);
+      expect(card(approvals, { asksEvery })).toEqual({
+        approval,
+        position: 1,
+        count,
+        next: null,
+      });
+    },
+  );
+
+  it("pages in a circle among pinned approvals", () => {
+    const start = card([docs, tests]);
+    expect(start).toMatchObject({ approval: docs, position: 1, count: 2 });
+    const second = card([docs, tests], { page: start.next });
+    expect(second).toMatchObject({ approval: tests, position: 2 });
+    expect(card([docs, tests], { page: second.next })).toMatchObject({ approval: docs });
+    expect(card([docs], { page: start.next })).toEqual({
+      approval: docs,
+      position: 1,
+      count: 1,
+      next: null,
+    });
+    expect(card([])).toMatchObject({ approval: null, count: 0, next: null });
+  });
+
+  it("stays on the approval paged to while that one is open", () => {
+    const page = lint.requestId;
+    expect(card([tests, lint], { page })).toMatchObject({ approval: lint, position: 2 });
+    expect(card([docs, tests], { page })).toMatchObject({ approval: docs });
+    // One that is answered in order comes first, and the page is kept behind it.
+    expect(card([own, tests, lint], { page })).toMatchObject({ approval: own, next: null });
+    expect(card([tests, lint], { page })).toMatchObject({ approval: lint });
   });
 });
 

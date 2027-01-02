@@ -12,6 +12,7 @@ import type {
   ProviderRequestKind,
   RuntimeRequestId,
 } from "@lecturn/contracts";
+import { withoutAskingAgent } from "@lecturn/shared/askingAgent";
 import { Atom } from "effect/reactivity";
 import { parseThreadKey, threadKey } from "./entities.ts";
 import { getProjectionArrayReplacementIndex } from "./orchestrationV2Projection.ts";
@@ -72,6 +73,8 @@ export interface ThreadPendingApproval {
   /** A connected app's tool is waiting on this answer, not the provider. */
   readonly connectedAppTool?: ConnectedAppToolApprovalInfo;
   readonly supportsFeedback?: boolean;
+  /** No turn waits for this answer: it stays pinned at the message box, and a send leaves it open. */
+  readonly background?: OrchestrationV2RuntimeRequest["background"];
 }
 
 // One app approval lets one call through, so an option that would widen it
@@ -89,6 +92,69 @@ const connectedAppToolOptions = (options: ReadonlyArray<ProviderApprovalOption> 
   );
   return scoped === undefined || scoped.length === 0 ? CONNECTED_APP_TOOL_OPTIONS : scoped;
 };
+
+/** Who asks, for an approval whose `background` is set. */
+export function askingAgentText(
+  { agentName }: NonNullable<ThreadPendingApproval["background"]>,
+  resolve: MFunctionType = mFallback,
+): string {
+  return agentName === undefined
+    ? resolve(msg("Asked by a background agent"))
+    : resolve(msg('Asked by background agent "{name}"', { name: agentName }));
+}
+
+/** On the web pinned approvals give way to a typed question, and then ask on their rows in the thread. */
+export function approvalsBesideQuestion<Approval extends Pick<ThreadPendingApproval, "background">>(
+  approvals: ReadonlyArray<Approval>,
+  answeringQuestion: boolean,
+): ReadonlyArray<Approval> {
+  return answeringQuestion
+    ? approvals.filter((approval) => approval.background === undefined)
+    : approvals;
+}
+
+export interface ApprovalCard {
+  readonly approval: ThreadPendingApproval | null;
+  readonly position: number;
+  readonly count: number;
+  /** The request to page to next, or null where they are answered in order. */
+  readonly next: RuntimeRequestId | null;
+}
+
+/**
+ * The card above the message box. `asksEvery` is for clients whose thread shows no buttons of its
+ * own; otherwise only app tools and pinned approvals ask here. Pinned ones come last, and only
+ * among them `page` chooses, for as long as that request is open.
+ */
+export function approvalCard(input: {
+  readonly activeApproval: ThreadPendingApproval | null;
+  readonly approvals: ReadonlyArray<ThreadPendingApproval>;
+  readonly asksEvery: boolean;
+  readonly page: RuntimeRequestId | null;
+}): ApprovalCard {
+  const { approvals } = input;
+  const pinned = approvals.filter((approval) => approval.background !== undefined);
+  const inOrder = approvals.filter((approval) =>
+    input.asksEvery
+      ? input.activeApproval !== null && approval.background === undefined
+      : approval.connectedAppTool !== undefined,
+  );
+  const count = inOrder.length + pinned.length;
+  if (inOrder[0]) return { approval: inOrder[0], position: 1, count, next: null };
+  const paged = pinned.findIndex((approval) => approval.requestId === input.page);
+  const index = Math.max(0, paged);
+  return {
+    approval: pinned[index] ?? null,
+    position: index + 1,
+    count,
+    next: count > 1 ? pinned[(index + 1) % count]!.requestId : null,
+  };
+}
+
+/** A press meant for the last card must not answer the one that took its place. */
+export const NEW_REQUEST_GUARD_MS = 500;
+
+export const PINNED_APPROVAL_NOTE = msg("Messages you send leave this open");
 
 export const FULL_ACCESS_OVERRIDE_QUESTION = msg("Why am I being asked this?");
 
@@ -308,12 +374,20 @@ export function derivePendingThreadRequests(
     const itemOptions = item?.type === "approval_request" ? item.options : undefined;
     const options =
       request.connectedAppTool === undefined ? itemOptions : connectedAppToolOptions(itemOptions);
+    const { background } = request;
+    // The server names the agent in the reason only when no turn ran as it asked.
+    const reason =
+      item?.type !== "approval_request" || !item.reason
+        ? undefined
+        : background === undefined || request.providerTurnId !== null
+          ? item.reason
+          : withoutAskingAgent(item.reason, background);
     approvals.push({
       requestId: request.id,
       requestKind: request.kind,
       createdAt: DateTime.formatIso(request.createdAt),
       ...(item?.type === "approval_request" && item.prompt ? { detail: item.prompt } : {}),
-      ...(item?.type === "approval_request" && item.reason ? { reason: item.reason } : {}),
+      ...(reason ? { reason } : {}),
       ...(item?.type === "approval_request" && item.fullAccessOverride
         ? { fullAccessOverride: item.fullAccessOverride }
         : {}),
@@ -326,6 +400,7 @@ export function derivePendingThreadRequests(
       ...(request.responseCapability.type === "live" && request.responseCapability.supportsFeedback
         ? { supportsFeedback: true }
         : {}),
+      ...(background === undefined ? {} : { background }),
     });
   }
 

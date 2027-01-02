@@ -260,6 +260,14 @@ const takesFeedback = (request: OrchestrationV2RuntimeRequest) =>
   request.responseCapability.type === "live" &&
   request.responseCapability.supportsFeedback === true;
 
+/** Whether an open approval that its completed turn kept must be marked: only an agent still waits. */
+const isUnmarkedApproval = ({ kind, status, background }: OrchestrationV2RuntimeRequest) =>
+  status === "pending" &&
+  background === undefined &&
+  kind !== "user_input" &&
+  kind !== "dynamic_tool_call" &&
+  kind !== "auth_refresh";
+
 /** The question an event shows to the user, or null for every other event. */
 const openedQuestion = ({ event, threadId }: ProviderEventIngestInput) => {
   switch (event.type) {
@@ -390,21 +398,31 @@ export const layer: Layer.Layer<
       },
     );
 
+    /** Requests that a completed turn kept and that are not stored yet: either can come first. */
+    const keptUnstored = new Set<RuntimeRequestId>();
+
     /** The turn's end is already stored, so a failure here must not fail the run with it. */
-    const stopFeedback = Effect.fn("ProviderEventIngestor.stopFeedback")(
+    const releaseApprovals = Effect.fn("ProviderEventIngestor.releaseApprovals")(
       function* (
         input: ProviderEventIngestInput,
-        providerTurnId: ProviderTurnId,
+        { id: providerTurnId, status }: OrchestrationV2ProviderTurn,
         threadId: ThreadId,
+        retained: ReadonlyArray<RuntimeRequestId> | undefined,
       ) {
+        // A failed or stopped turn can leave the provider itself waiting for the answer.
+        const outlives = ({ id }: OrchestrationV2RuntimeRequest) =>
+          status === "completed" && retained?.includes(id) === true;
         const open = projections
           .getThreadRecords(threadId, ["runtimeRequests"], { runtimeRequestStatuses: ["pending"] })
           .pipe(
-            Effect.map(({ runtimeRequests }) =>
-              runtimeRequests.filter(
-                (request) => request.providerTurnId === providerTurnId && takesFeedback(request),
-              ),
-            ),
+            Effect.map(({ runtimeRequests }) => {
+              for (const { id } of runtimeRequests) keptUnstored.delete(id);
+              return runtimeRequests.filter(
+                (request) =>
+                  request.providerTurnId === providerTurnId &&
+                  (takesFeedback(request) || (outlives(request) && isUnmarkedApproval(request))),
+              );
+            }),
           );
         if ((yield* open).length === 0) return [];
         // Read again and stored in one transaction, so an answer cannot land between and be undone.
@@ -415,19 +433,22 @@ export const layer: Layer.Layer<
                 type: "runtime-request.updated",
                 threadId,
                 nodeId: request.nodeId,
-                payload: withoutFeedback(request),
+                payload: {
+                  ...withoutFeedback(request),
+                  ...(outlives(request) && isUnmarkedApproval(request) ? { background: {} } : {}),
+                },
               }),
             );
             return events.length === 0 ? [] : yield* eventSink.write({ events });
           }),
         );
       },
-      (effect, _input, providerTurnId, threadId) =>
+      (effect, _input, { id: providerTurnId }, threadId) =>
         effect.pipe(
           Effect.catchCause((cause) =>
             Cause.hasInterrupts(cause)
               ? Effect.interrupt
-              : Effect.logWarning("Switching off feedback after a turn's end failed", {
+              : Effect.logWarning("Updating open approvals after a turn's end failed", {
                   threadId,
                   providerTurnId,
                   error: causeErrorTag(cause),
@@ -702,6 +723,8 @@ export const layer: Layer.Layer<
                   ];
             }
             case "provider_turn.updated":
+              if (input.event.providerTurn.status === "completed")
+                input.event.retainedRuntimeRequestIds?.forEach((id) => keptUnstored.add(id));
               return [
                 ...(hasEnded(input.event.providerTurn)
                   ? yield* dismissNativeUserInputs(
@@ -766,6 +789,7 @@ export const layer: Layer.Layer<
             case "runtime_request.updated": {
               const { runtimeRequest } = input.event;
               const threadId = input.event.threadId ?? input.threadId;
+              if (runtimeRequest.status !== "pending") keptUnstored.delete(runtimeRequest.id);
               const { providerTurns } =
                 takesFeedback(runtimeRequest) && runtimeRequest.providerTurnId !== null
                   ? yield* projections.getThreadRecords(threadId, ["providerTurns"], {
@@ -776,9 +800,12 @@ export const layer: Layer.Layer<
                 yield* makeDomainEvent(input, {
                   type: "runtime-request.updated",
                   threadId,
-                  payload: providerTurns.some(hasEnded)
-                    ? withoutFeedback(runtimeRequest)
-                    : runtimeRequest,
+                  payload:
+                    keptUnstored.has(runtimeRequest.id) && isUnmarkedApproval(runtimeRequest)
+                      ? { ...withoutFeedback(runtimeRequest), background: {} }
+                      : providerTurns.some(hasEnded)
+                        ? withoutFeedback(runtimeRequest)
+                        : runtimeRequest,
                   nodeId: runtimeRequest.nodeId,
                 }),
               ];
@@ -1081,10 +1108,11 @@ export const layer: Layer.Layer<
                 input.event.type !== "provider_turn.updated" ||
                 !hasEnded(input.event.providerTurn)
                   ? Effect.succeed(storedEvents)
-                  : stopFeedback(
+                  : releaseApprovals(
                       input,
-                      input.event.providerTurn.id,
+                      input.event.providerTurn,
                       input.event.threadId ?? input.threadId,
+                      input.event.retainedRuntimeRequestIds,
                     ).pipe(Effect.map((changed) => [...storedEvents, ...changed])),
               ),
               Effect.tap((storedEvents) =>

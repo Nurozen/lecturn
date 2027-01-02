@@ -253,7 +253,7 @@ describe("a provider command approval in a 352 px embed pane", () => {
   it("keeps its command in monospace", async () => {
     await using _setup = await setup();
     await render(352, true, undefined, commandApproval);
-    const detail = container.querySelector<HTMLElement>('[aria-label="Command"]')!;
+    const detail = container.querySelector<HTMLElement>("[data-approval-detail]")!;
 
     expect(detail.textContent).toBe("vp test run apps/web/src/components/chat");
     expect(getComputedStyle(detail).fontFamily).toBe(fontFamilyOf("font-mono"));

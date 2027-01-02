@@ -1,13 +1,17 @@
 import { msg, useGT, useMessages } from "gt-react";
-import type { ConnectedAppToolApprovalInfo } from "@lecturn/contracts";
+import type { ConnectedAppToolApprovalInfo, RuntimeRequestId } from "@lecturn/contracts";
 
 import {
+  askingAgentText,
   FULL_ACCESS_OVERRIDE_QUESTION,
   fullAccessOverrideExplanation,
+  PINNED_APPROVAL_NOTE,
 } from "@lecturn/client-runtime/state/thread-requests";
+import { ChevronRightIcon } from "lucide-react";
 import { memo } from "react";
 import { type PendingApproval } from "../../session-logic";
 import { InlineButton } from "../ui/button";
+import { ScrollArea } from "../ui/scroll-area";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { composerFloatingLayerProps } from "./composerEventScope";
 import { cn } from "~/lib/utils";
@@ -21,12 +25,19 @@ const NOT_RESUMABLE_DETAIL = msg(
 interface ComposerPendingApprovalPanelProps {
   approval: PendingApproval;
   pendingCount: number;
+  /** Which of the pending ones this is, from 1. */
+  position?: number;
+  next?: RuntimeRequestId | null;
+  onPage?: (requestId: RuntimeRequestId) => void;
   className?: string;
 }
 
 export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprovalPanel({
   approval,
   pendingCount,
+  position = 1,
+  next = null,
+  onPage,
   className,
 }: ComposerPendingApprovalPanelProps) {
   const gt = useGT();
@@ -89,27 +100,60 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
           </Popover>
         ) : null}
         {pendingCount > 1 ? (
-          <span className="ml-auto shrink-0 tabular-nums">1/{pendingCount}</span>
+          <span className="ml-auto flex shrink-0 items-center gap-1 tabular-nums">
+            {position}/{pendingCount}
+            {next !== null ? (
+              <InlineButton
+                tone="muted"
+                touchTarget="padded"
+                className="pointer-coarse:-my-3.5"
+                aria-label={gt("Next request")}
+                onClick={() => onPage?.(next)}
+              >
+                <ChevronRightIcon aria-hidden className="size-3.5" />
+              </InlineButton>
+            ) : null}
+          </span>
         ) : null}
       </span>
-      <Detail
-        aria-label={detailAriaLabel}
+      {approval.background ? (
+        <span className="w-full min-w-0 text-2xs text-muted-foreground wrap-anywhere">
+          {askingAgentText(approval.background, resolveMessage)}
+        </span>
+      ) : null}
+      <ScrollArea
+        key={approval.requestId}
+        keepScrollbarVisible
         className={cn(
-          "block w-full min-w-0 overflow-auto text-xs text-foreground [scrollbar-width:thin] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70 [&::-webkit-scrollbar]:h-1.5",
-          approval.requestKind === "mcp-elicitation"
-            ? "max-h-20 whitespace-pre-wrap font-sans wrap-break-word"
-            : "max-h-40 whitespace-pre-wrap font-mono wrap-anywhere",
+          approval.requestKind === "mcp-elicitation" ? "max-h-20" : "max-h-40",
+          // Low, as it can stay open for hours.
+          approval.background && "max-h-22",
         )}
-        data-approval-detail="complete"
-        tabIndex={0}
+        viewportTabIndex={0}
+        viewportLabel={detailAriaLabel}
       >
-        {approval.responseCapability === "not_resumable"
-          ? resolveMessage(NOT_RESUMABLE_DETAIL)
-          : approval.detail || fallbackLabel}
-      </Detail>
+        <Detail
+          className={cn(
+            "block min-w-0 pe-2.5 text-xs text-foreground whitespace-pre-wrap",
+            approval.requestKind === "mcp-elicitation"
+              ? "font-sans wrap-break-word"
+              : "font-mono wrap-anywhere",
+          )}
+          data-approval-detail="complete"
+        >
+          {approval.responseCapability === "not_resumable"
+            ? resolveMessage(NOT_RESUMABLE_DETAIL)
+            : approval.detail || fallbackLabel}
+        </Detail>
+      </ScrollArea>
       {approval.reason ? (
         <span className="w-full min-w-0 text-2xs text-muted-foreground wrap-break-word">
           {approval.reason}
+        </span>
+      ) : null}
+      {approval.background ? (
+        <span className="w-full min-w-0 text-2xs text-muted-foreground">
+          {resolveMessage(PINNED_APPROVAL_NOTE)}
         </span>
       ) : null}
     </span>

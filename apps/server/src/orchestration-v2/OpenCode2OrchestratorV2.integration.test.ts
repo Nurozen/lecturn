@@ -848,6 +848,97 @@ describe("OpenCode 2 through the orchestrator", () => {
   );
 
   it.effect(
+    "answers a background subagent's approval after the thread's idle time has passed",
+    () =>
+      Effect.gen(function* () {
+        const name = "opencode2-background-approval-idle";
+        const cwd = yield* checkpointWorkspace(name);
+        const recorded = yield* readProviderReplayTranscript(
+          new URL(
+            "./testkit/fixtures/opencode2_background/opencode_transcript.ndjson",
+            import.meta.url,
+          ),
+        );
+        const afterChildCall =
+          recorded.entries.findIndex(
+            (entry) => entry.type !== "runtime_exit" && entry.label === "session.tool.called.2",
+          ) + 1;
+        assert.isAtLeast(afterChildCall, 1);
+        const requestID = "per_background_child";
+        const asked = { sessionID: BACKGROUND_CHILD, requestID };
+        // OpenCode's stream counts as lost after 45 silent seconds, so time passes between heartbeats.
+        const heartbeats = Array.from({ length: 12 }, (_, index) => `heartbeat-${index}`);
+        const transcript = yield* OpenCode2OrchestratorReplayHarness.decodeTranscript({
+          ...recorded,
+          scenario: name,
+          entries: [
+            ...recorded.entries.slice(0, afterChildCall),
+            event("permission.asked", {
+              id: requestID,
+              sessionID: BACKGROUND_CHILD,
+              action: "shell",
+              resources: ["sleep 20"],
+            }),
+            ...heartbeats.map((label) => labelled(event("server.heartbeat", {}), label)),
+            out("permission.reply", { ...asked, decision: "once" }),
+            reply("permission.reply", null),
+            event("permission.replied", { ...asked, reply: "once" }),
+            ...recorded.entries.slice(afterChildCall),
+          ],
+        });
+        const thread = threadCommands({ name, worktreePath: cwd });
+        const ids = yield* IdAllocator.IdAllocatorV2;
+        const run = (ordinal: number) => ids.derive.run({ threadId: thread.threadId, ordinal });
+        const start = thread.message("start", bigPickle, BACKGROUND_PROMPT);
+        const ended = (ordinal: number): OrchestratorV2ScenarioStep => ({
+          type: "await_run_status",
+          threadId: thread.threadId,
+          runId: run(ordinal),
+          status: "completed",
+        });
+        const result = yield* runOrchestratorV2ProviderReplayScenario(
+          {
+            name,
+            transcript,
+            commands: [thread.create, start],
+            steps: [
+              { type: "dispatch", command: thread.create },
+              { type: "advance_clock", duration: "1 millis" },
+              { type: "dispatch", command: start },
+              { type: "advance_clock", duration: "1 millis" },
+              ended(1),
+              ...heartbeats.flatMap((label): Array<OrchestratorV2ScenarioStep> => [
+                { type: "release_replay_gate", label },
+                { type: "advance_clock", duration: "40 seconds" },
+              ]),
+              {
+                type: "respond_to_next_runtime_request",
+                threadId: thread.threadId,
+                commandId: thread.command("approve"),
+                decision: "accept",
+              },
+              { type: "advance_clock", duration: "1 millis" },
+              ended(2),
+              { type: "await_thread_idle", threadId: thread.threadId },
+            ],
+          },
+          OpenCode2OrchestratorReplayHarness,
+          { runContinuationWorker: true },
+        ).pipe(provideDeterministicTestRuntime);
+        const projection = result.projections.get(thread.threadId);
+        assert.deepEqual(
+          projection?.runtimeRequests.map(({ status, decision, background }) => [
+            status,
+            decision,
+            background,
+          ]),
+          [["resolved", "accept", {}]],
+        );
+        assert.include(projection?.subagents[0]?.result ?? "", "CHILD_OK");
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeServices.layer, IdAllocator.layer))),
+  );
+
+  it.effect(
     "settles a background subagent whose report OpenCode delivers into the launching turn",
     () =>
       Effect.gen(function* () {
