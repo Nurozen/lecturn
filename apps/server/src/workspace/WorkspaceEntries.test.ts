@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -833,18 +834,43 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
         yield* writeTextFile(base, "Caf\u00e9/one-file.ts");
         yield* writeTextFile(base, "Cafe\u0301/one-file.ts");
         NodeFS.symlinkSync(link, `${base}/second-link`);
+        // Capture-only: the folder by its network name, by a substituted and by a mapped drive.
+        const isWindows = NodePath.sep === "\\";
+        const share = base.replace(/^([a-z]):/iu, "\\\\localhost\\$1$");
+        const run = (command: string, args: ReadonlyArray<string>) =>
+          NodeChildProcess.execFileSync(command, [...args], { stdio: "pipe" });
+        if (isWindows) {
+          run("subst", ["X:", base]);
+          yield* Effect.addFinalizer(() => Effect.sync(() => run("subst", ["X:", "/D"])));
+          run("net", ["use", "Y:", share.split("\\").slice(0, 4).join("\\"), "/persistent:no"]);
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => run("net", ["use", "Y:", "/delete", "/y"])),
+          );
+        }
+        const drives = isWindows ? [`${share}\\one`, "X:\\one", `Y:${base.slice(2)}\\one`] : [];
+        for (const cwd of drives) {
+          const real = NodeFS.realpathSync.native(cwd);
+          const again = NodeFS.realpathSync.native(real);
+          const { dev, ino } = NodeFS.statSync(cwd, { bigint: true });
+          console.log(
+            "CAPTURE",
+            JSON.stringify({ cwd, real, again, dev: `${dev}`, ino: `${ino}` }),
+          );
+        }
+        for (const cwd of drives) {
+          console.log("CAPTURE", cwd, String(yield* Effect.exit(names(cwd))));
+        }
         for (const cwd of [
+          ...drives,
           `${base}/ONE`,
           `${base}/second-link`,
           `${base}/one/`,
           `/System/Volumes/Data${base}/one`,
-          // The path by which Windows shares its own disks, as a mapped drive resolves to.
-          `${base.replace(/^([a-z]):/iu, "\\\\localhost\\$1$")}/one`,
           `${base}/Caf\u00e9`,
           `${base}/Cafe\u0301`,
           `${base}/CAFE\u0301`,
         ]) {
-          if (!NodeFS.existsSync(cwd)) continue;
+          if (!drives.includes(cwd) && !NodeFS.existsSync(cwd)) continue;
           expect(yield* names(cwd)).toEqual(["one-file.ts"]);
           expect(yield* names(cwd)).toEqual(["one-file.ts"]);
         }
