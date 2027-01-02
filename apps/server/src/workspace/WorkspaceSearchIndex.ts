@@ -48,13 +48,14 @@ const IMAGE_SEARCH_CONSTRAINT = `**/*.{${PROJECT_FAVICON_EXTENSIONS.map((extensi
   extension.slice(1).replace(/[a-z]/g, (letter) => `[${letter}${letter.toUpperCase()}]`),
 ).join(",")}}`;
 
-// fff 0.11 disables filename fallback above this match count per base/overflow segment.
+// fff 0.12 disables filename fallback above this match count per base/overflow segment.
 const FFF_FILENAME_FALLBACK_MAX_MATCHES = 15_000;
 
 const WORKSPACE_INDEX_MAX_ENTRIES = 25_000;
 const WORKSPACE_INDEX_PAGE_SIZE = WORKSPACE_INDEX_MAX_ENTRIES + 2;
 const WORKSPACE_INDEX_SCAN_TIMEOUT = "15 seconds";
 const WORKSPACE_INDEX_SCAN_TIMEOUT_MS = 15_000;
+const SCAN_PROGRESS_INTERVAL_MS = 50;
 export const WORKSPACE_INDEX_IDLE_TTL = "15 minutes";
 const CONTENT_SEARCH_TIME_BUDGET_MS = 250;
 const CONTENT_SEARCH_MAX_MATCHES_PER_FILE = 100;
@@ -412,9 +413,9 @@ const joinEntryPath = (directory: string, name: string) =>
   directory ? `${directory}/${name}` : name;
 
 /**
- * fff skips symlinks, and `followSymlinks` drops file links, dedupes folder links, and walks out
- * of the workspace. So links are read from the folders fff already indexed (ignore rules applied),
- * without descending into them, and kept only when they resolve inside the workspace.
+ * fff skips symlinks, and `followSymlinks` dedupes folder links and walks out of the workspace. So
+ * links are read from the folders fff already indexed (ignore rules applied), without descending
+ * into them, and kept only when they resolve inside the workspace.
  */
 const scanDirectory = Effect.fn("WorkspaceSearchIndex.scanDirectory")(function* (
   fileSystem: FileSystem.FileSystem,
@@ -610,16 +611,37 @@ const createFinder = Effect.fn("WorkspaceSearchIndex.createFinder")(function* (
   });
 });
 
+/**
+ * File names are complete after the scan, while fff's index ready comes after it has read the start
+ * of each file. Its own `waitForScan` waits on the picker lock on the JS thread.
+ */
+const waitForScan = async (finder: FileFinderType, signal: AbortSignal) => {
+  const deadline = performance.now() + WORKSPACE_INDEX_SCAN_TIMEOUT_MS;
+  while (!signal.aborted) {
+    const progress = await finder.getScanProgressAsync();
+    if (!progress.ok) return progress;
+    if (!progress.value.isScanning) return { ok: true as const, value: true };
+    if (performance.now() >= deadline) break;
+    // @effect-diagnostics-next-line globalTimers:off -- the scan runs on real time, not a test clock.
+    await new Promise((resolve) => setTimeout(resolve, SCAN_PROGRESS_INTERVAL_MS));
+  }
+  return { ok: true as const, value: false };
+};
+
 const waitForIndexReady = Effect.fn("WorkspaceSearchIndex.waitForIndexReady")(function* <E>(
   cwd: string,
   finder: FileFinderType,
+  variant: WorkspaceSearchIndexVariant,
   onFailure: (input: { readonly reason: string; readonly cause?: unknown }) => E,
 ): Effect.fn.Return<void, E | WorkspaceSearchIndexScanTimedOut> {
   const result = yield* Effect.tryPromise({
-    try: () => finder.waitForIndexReady(WORKSPACE_INDEX_SCAN_TIMEOUT_MS),
+    try: (signal) =>
+      variant === "paths"
+        ? waitForScan(finder, signal)
+        : finder.waitForIndexReady(WORKSPACE_INDEX_SCAN_TIMEOUT_MS),
     catch: (cause) =>
       onFailure({
-        reason: "FileFinder.waitForIndexReady rejected unexpectedly.",
+        reason: "Waiting for the FileFinder index rejected unexpectedly.",
         cause,
       }),
   });
@@ -720,6 +742,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     yield* waitForIndexReady(
       cwd,
       finder,
+      variant,
       ({ reason, cause }) =>
         new WorkspaceSearchIndexCreateFailed({
           cwd,
@@ -1307,6 +1330,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     yield* waitForIndexReady(
       cwd,
       finder,
+      variant,
       ({ reason, cause }) =>
         new WorkspaceSearchIndexRefreshFailed({
           cwd,
@@ -1442,6 +1466,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       yield* waitForIndexReady(
         cwd,
         finder,
+        variant,
         ({ reason, cause }) =>
           new WorkspaceSearchIndexSearchFailed({
             cwd,
