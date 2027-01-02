@@ -52,6 +52,7 @@ import {
   StaveLifecycleRepository,
   type StaveLifecycleRow,
 } from "../persistence/StaveLifecycleRepository.ts";
+import { listFolders, type LookBelow, makeFindServerFolder } from "../auth/serverInternalPaths.ts";
 import { TerminalManager } from "../terminal/Manager.ts";
 import { WorkspacePaths } from "../workspace/WorkspacePaths.ts";
 import { isPathUnder, StaveSpaceLock } from "./StaveSpaceLock.ts";
@@ -330,6 +331,49 @@ export const make = Effect.fn("StaveOperations.make")(function* (
   const snapshotQuery = orchestration;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const findServerFolder = yield* makeFindServerFolder;
+  /** Stave deletes or moves these folders, so one with the server's own files refuses it all. */
+  const keepServerFiles = (
+    folders: readonly [string, ...string[]],
+    force: boolean,
+    below: LookBelow,
+  ) =>
+    findServerFolder(folders, { ...below, force }).pipe(
+      Effect.flatMap((held) =>
+        held === null
+          ? Effect.void
+          : Effect.fail(
+              refuse(
+                "invalid_arguments",
+                `The folder ${held.path} ${held.reason}, so nothing was changed.`,
+              ),
+            ),
+      ),
+    );
+  /** A space's repositories lie below it and below its `references`; each can hold a server. */
+  const keepSpaces = (spaces: ReadonlyArray<string>, force: boolean) =>
+    Effect.forEach(
+      spaces,
+      Effect.fnUntraced(function* (space) {
+        const references = path.join(space, "references");
+        const inSpace = yield* listFolders(space);
+        const inReferences = yield* listFolders(references);
+        if (inSpace === null || inReferences === null)
+          return yield* refuse(
+            "unreadable",
+            `The folder ${inSpace === null ? space : references} cannot be read, so nothing was changed.`,
+          );
+        yield* keepServerFiles([space], force, {
+          childrenOf: [space, references],
+          worktrees: [...inSpace.filter((folder) => folder !== references), ...inReferences],
+        });
+      }),
+      { discard: true },
+    );
+  const keepRepository = (space: string, name: string, force: boolean) => {
+    const folders = [path.join(space, name), path.join(space, "references", name)] as const;
+    return keepServerFiles(folders, force, { worktrees: folders });
+  };
   const lifecycle = yield* StaveLifecycleRepository;
   const providers = orchestration;
   const terminals = yield* TerminalManager;
@@ -996,12 +1040,14 @@ export const make = Effect.fn("StaveOperations.make")(function* (
           );
         if (terminals.closeSessionsUnder === undefined)
           return yield* refuse("unknown", "Session quiescence is unavailable.");
+        yield* keepSpaces([candidate], operation.force === true);
         yield* providers
           .stopSessionsUnder(candidate)
           .pipe(Effect.mapError((cause) => refuse("unknown", cause.message)));
         yield* terminals
           .closeSessionsUnder(candidate)
           .pipe(Effect.mapError((cause) => refuse("unknown", cause.message)));
+        yield* keepSpaces([candidate], operation.force === true);
         entry.partialCleanupEdges = memberships.length > 0 ? memberships : null;
         for (const member of memberships) {
           const removal = { sagaId: member.sagaId, spaceId: operation.spaceId };
@@ -1460,6 +1506,13 @@ export const make = Effect.fn("StaveOperations.make")(function* (
             "Use Archive saga or Destroy saga to review all member spaces.",
           );
         yield* requireSagaRemove(operation, id, info.createdAt);
+        const keepServerFolders =
+          operation.kind === "archiveSpace" || operation.kind === "destroySpace"
+            ? keepSpaces([operation.workspaceRoot], operation.force)
+            : operation.kind === "removeRepo"
+              ? keepRepository(operation.workspaceRoot, operation.repo, operation.force)
+              : Effect.void;
+        yield* keepServerFolders;
         const isLifecycle =
           operation.kind === "archiveSpace" ||
           operation.kind === "destroySpace" ||
@@ -1636,6 +1689,7 @@ export const make = Effect.fn("StaveOperations.make")(function* (
             }
           }
           yield* revalidate;
+          yield* keepServerFolders;
           let outcome: OperationOutcome;
           switch (operation.kind) {
             case "addRepo": {
@@ -2359,6 +2413,10 @@ export const make = Effect.fn("StaveOperations.make")(function* (
             "The saga roster changed. Review it again before retrying.",
           );
         if (operation.kind === "sagaArchive" || operation.kind === "sagaDestroy") {
+          yield* keepSpaces(
+            fresh.participants.map((member) => member.root),
+            operation.force,
+          );
           const shell = yield* snapshotQuery.getShellSnapshot().pipe(Effect.mapError(asRefusal));
           for (const member of fresh.participants)
             for (const project of shell.projects) {
@@ -2683,6 +2741,10 @@ export const make = Effect.fn("StaveOperations.make")(function* (
           yield* revalidate;
           if (revalidateParticipant)
             for (const row of leases) yield* revalidateParticipant(row.projectId);
+          yield* keepSpaces(
+            final.participants.map((member) => member.root),
+            operation.force,
+          );
           return yield* mutate;
         });
         const recovered = Effect.gen(function* () {

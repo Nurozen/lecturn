@@ -1,6 +1,12 @@
 import * as Schema from "effect/Schema";
 
-import { ProjectId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  ForwardCompatibleOptional,
+  ProjectId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
+import { GitCommandFailureReason } from "./git.ts";
 
 /** `git` folders are repositories with their own history; `plain` folders are only files. */
 export const WorkspaceFolderState = Schema.Literals(["git", "plain", "missing"]);
@@ -140,6 +146,7 @@ export type WorkspaceApproveLayoutCommandsInput = typeof WorkspaceApproveLayoutC
 export class TaskFolderError extends Schema.TaggedError<TaskFolderError>()("TaskFolderError", {
   operation: Schema.Literals(["plan", "create", "add-repository", "remove", "read", "approve"]),
   detail: Schema.String,
+  reason: ForwardCompatibleOptional(GitCommandFailureReason),
   cause: Schema.optional(Schema.Defect()),
 }) {
   override get message(): string {

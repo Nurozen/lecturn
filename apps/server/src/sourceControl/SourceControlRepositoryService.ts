@@ -23,7 +23,7 @@ import {
   type SourceControlRepositoryLookupInput,
 } from "@lecturn/contracts";
 
-import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
+import { makeHoldsServerFiles, makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
 import * as ServerConfig from "../config.ts";
 import { expandHomePath } from "@lecturn/provider-core/server/pathExpansion";
 import * as SourceControlRateLimit from "@lecturn/source-control-core/server/SourceControlRateLimit";
@@ -204,6 +204,7 @@ function selectRemoteUrl(
 export const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const isServerInternalPath = yield* makeIsServerInternalPath;
+  const holdsServerFiles = yield* makeHoldsServerFiles;
   const fileSystem = yield* FileSystem.FileSystem;
   const git = yield* GitVcsDriver.GitVcsDriver;
   const path = yield* Path.Path;
@@ -520,19 +521,33 @@ export const make = Effect.gen(function* () {
         detail: "Destination path contains files that are not from the clone.",
       });
     }
+    const keepServerFiles = Effect.gen(function* () {
+      const held = yield* holdsServerFiles(normalized, { force: false, worktrees: [normalized] });
+      if (held === null) return;
+      return yield* new SourceControlRepositoryError({
+        operation: "discardClone",
+        provider: SourceControlProviderKind.make("unknown"),
+        detail: `The clone destination ${held}.`,
+      });
+    });
     // Preserve the workspace directory after removing partial contents; retry while interrupted git closes files.
-    yield* fileSystem.remove(normalized, { recursive: true, force: true }).pipe(
+    yield* keepServerFiles.pipe(
+      Effect.andThen(fileSystem.remove(normalized, { recursive: true, force: true })),
       Effect.andThen(fileSystem.makeDirectory(normalized, { recursive: true })),
-      Effect.retry({ schedule: Schedule.spaced("200 millis"), times: 5 }),
-      Effect.mapError(
-        (cause) =>
+      Effect.retry({
+        schedule: Schedule.spaced("200 millis"),
+        times: 5,
+        while: (error) => error._tag === "PlatformError",
+      }),
+      Effect.catchTags({
+        PlatformError: (cause) =>
           new SourceControlRepositoryError({
             operation: "discardClone",
             provider: SourceControlProviderKind.make("unknown"),
             detail: "The partial clone could not be removed.",
             cause,
           }),
-      ),
+      }),
     );
   });
 

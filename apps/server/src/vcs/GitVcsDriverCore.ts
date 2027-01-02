@@ -56,7 +56,11 @@ import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
 import * as RepositoryHooks from "./RepositoryHooks.ts";
 import { gitConfigEnv, serverGitConfigEnv, unsetInheritedRepositoryEnv } from "./VcsProcess.ts";
 import { makeWorktreeCheckoutCache } from "./worktreeCheckoutCache.ts";
-import { removeLinkedWorktree, WORKTREE_REMOVE_TIMEOUT_MS } from "./worktreeRemoval.ts";
+import {
+  dropMissingWorktree,
+  removeLinkedWorktree,
+  WORKTREE_REMOVE_TIMEOUT_MS,
+} from "./worktreeRemoval.ts";
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import {
   parseRemoteNames,
@@ -65,7 +69,11 @@ import {
 } from "../git/remoteRefs.ts";
 import { StaveRootsProvider } from "../stave/StaveRoots.ts";
 import { makeClientFiles } from "../assets/MediaFile.ts";
-import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
+import {
+  isServerFilesReason,
+  makeHoldsServerFiles,
+  makeIsServerInternalPath,
+} from "../auth/serverInternalPaths.ts";
 import * as ServerConfig from "../config.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 
@@ -1098,6 +1106,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const commandSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const { worktreesDir, worktreeCheckoutCacheDir } = yield* ServerConfig.ServerConfig;
   const isServerInternalPath = yield* makeIsServerInternalPath;
+  const holdsServerFiles = yield* makeHoldsServerFiles;
   const clientFiles = yield* makeClientFiles;
   const digest = yield* Digest.Digest;
   const random = yield* SecureRandom.SecureRandom;
@@ -6199,7 +6208,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         "--",
         registered,
       ]);
-      if (remove) yield* removeWorktree({ cwd, path: registered, force: true });
+      if (remove) yield* removeWorktree({ cwd, path: registered, force: true, automatic: true });
     }
   });
 
@@ -6359,7 +6368,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             Effect.onError(() =>
               (lockReason
                 ? releaseWorktreeRegistration(input.cwd, lockReason, true)
-                : removeWorktree({ cwd: input.cwd, path: worktreePath, force: true })
+                : removeWorktree({
+                    cwd: input.cwd,
+                    path: worktreePath,
+                    force: true,
+                    automatic: true,
+                  })
               ).pipe(Effect.ignore),
             ),
           );
@@ -7014,11 +7028,18 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     // folder than this path. Resolving it once keeps Git, the folder deletion
     // in removeLinkedWorktree, and the leftover cleanup below on one directory.
     const target = path.resolve(input.cwd, input.path);
+    // A large worktree has too many folders to look into them again before each entry.
+    const mustStay = (folder: string, first: boolean) =>
+      holdsServerFiles(folder, {
+        force: input.force === true && input.automatic !== true,
+        ...(first ? { worktrees: [folder] } : {}),
+      });
     const result = yield* removeLinkedWorktree({
       operation: "GitVcsDriver.removeWorktree",
       cwd: input.cwd,
       worktreePath: target,
       force: input.force === true,
+      holdsServerFiles: mustStay,
       execute,
       run: (args, cwd) =>
         executeGitWithStableDiagnostics("GitVcsDriver.removeWorktree", cwd, args, {
@@ -7026,13 +7047,22 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           allowNonZeroExit: true,
         }).pipe(Effect.map((result) => ({ ...result, args }))),
     }).pipe(
+      Effect.tapError((error) =>
+        input.automatic === true && isServerFilesReason(error.reason)
+          ? Effect.logWarning(error.detail, { path: target })
+          : Effect.void,
+      ),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
     );
+    if (result === null) return;
     if (result.exitCode === 0) {
       // Git for Windows reports success without removing NTFS junctions or their parent directories.
       // Log leftover cleanup failures: Git already unregistered the worktree, so removal cannot be retried.
-      if (yield* fileSystem.exists(target).pipe(Effect.orElseSucceed(() => false))) {
+      if (
+        (yield* fileSystem.exists(target).pipe(Effect.orElseSucceed(() => false))) &&
+        !(yield* mustStay(target, false))
+      ) {
         const removed = yield* removeLeftoverLinks(target).pipe(
           Effect.catch((error) =>
             Effect.logWarning("GitVcsDriver.removeWorktree: failed to delete leftover links", {
@@ -7055,7 +7085,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       isMissingWorktreeStderr(result.stderr) &&
       !(yield* fileSystem.exists(target).pipe(Effect.orElseSucceed(() => false)));
     if (alreadyGone) {
-      yield* pruneWorktrees({ cwd: input.cwd });
+      yield* pruneWorktrees({ cwd: input.cwd, path: target });
       return;
     }
     yield* Effect.logWarning(
@@ -7077,6 +7107,16 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const pruneWorktrees: GitVcsDriver.GitVcsDriver["Service"]["pruneWorktrees"] = Effect.fn(
     "pruneWorktrees",
   )(function* (input) {
+    if (input.path !== undefined)
+      return yield* dropMissingWorktree({
+        operation: "GitVcsDriver.pruneWorktrees",
+        cwd: input.cwd,
+        worktreePath: input.path,
+        execute,
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      );
     yield* executeGit("GitVcsDriver.pruneWorktrees", input.cwd, ["worktree", "prune"], {
       timeoutMs: 15_000,
       fallbackErrorDetail: "git worktree prune failed",

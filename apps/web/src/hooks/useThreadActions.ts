@@ -14,6 +14,7 @@ import {
   AuthSourceControlWriteScope,
   EnvironmentAuthorizationError,
   EnvironmentId,
+  GitCommandError,
   type ScopedThreadRef,
   ThreadId,
   sessionGrantsScope,
@@ -71,6 +72,8 @@ import { showThreadUndoNotice } from "./showThreadUndoNotice";
 import { useAtomCommand } from "../state/use-atom-command";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
+
+const isGitCommandError = Schema.is(GitCommandError);
 
 export class ThreadArchiveBlockedError extends Schema.TaggedError<ThreadArchiveBlockedError>()(
   "ThreadArchiveBlockedError",
@@ -770,9 +773,13 @@ export function useThreadActions() {
       const removalFailed = removeResult._tag === "Failure";
       const error = squashAtomCommandFailure(cleanupFailure);
       const message =
-        staveAdmissionErrorMessage(error, m) ??
-        thrownErrorMessage(error, m) ??
-        m(msg("An error occurred."));
+        isGitCommandError(error) && error.reason === "holds_server_files"
+          ? m(msg("It holds Lecturn's own files."))
+          : isGitCommandError(error) && error.reason === "holds_server_files_partly_removed"
+            ? m(msg("It holds Lecturn's own files. Part of it was already removed."))
+            : (staveAdmissionErrorMessage(error, m) ??
+              thrownErrorMessage(error, m) ??
+              m(msg("An error occurred.")));
       console.error("Worktree cleanup failed after thread deletion", {
         threadId: threadRef.threadId,
         projectCwd: threadProject.workspaceRoot,

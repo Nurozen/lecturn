@@ -3711,7 +3711,11 @@ it.effect(
         );
         yield* Deferred.await(claimed);
         assert.isTrue(yield* tracker.cancel(launched.threadId));
-        assert.equal(harness.removeWorktree.mock.calls[0]?.[0].path, "/repo-worktrees/feature");
+        assert.deepInclude(harness.removeWorktree.mock.calls[0]?.[0], {
+          path: "/repo-worktrees/feature",
+          force: true,
+          automatic: true,
+        });
         assert.equal(
           harness.deleteLocalBranch.mock.calls[0]?.[0].refName,
           harness.createWorktree.mock.calls[0]?.[0].newRefName,

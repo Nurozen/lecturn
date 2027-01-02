@@ -1318,6 +1318,7 @@ const make = Effect.gen(function* () {
                         cwd: project.workspaceRoot,
                         path: removedPath,
                         force: true,
+                        automatic: true,
                       })
                       .pipe(
                         Effect.andThen(
@@ -1336,6 +1337,7 @@ const make = Effect.gen(function* () {
                       .remove({
                         root: removedTaskFolder,
                         force: true,
+                        automatic: true,
                         forget: true,
                         projectCommands: projectCommandsNow,
                         deleteBranch: removedBranch ?? undefined,

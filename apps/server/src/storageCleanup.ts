@@ -42,6 +42,13 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { parse as parseYaml } from "yaml";
 
+import {
+  HOLDS_SERVER_FILES,
+  HOLDS_SERVER_FILES_PARTLY_REMOVED,
+  type LookBelow,
+  isServerFilesReason,
+  makeFindServerFolder,
+} from "./auth/serverInternalPaths.ts";
 import * as ServerConfig from "./config.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
@@ -362,6 +369,7 @@ export class StorageCleanup extends Context.Service<
 
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
+  const findServerFolder = yield* makeFindServerFolder;
   const settingsService = yield* Settings.ServerSettingsService;
   const projectStore = yield* ProjectStore.ProjectStoreV2;
   const engine = yield* Orchestrator.OrchestratorV2;
@@ -1156,6 +1164,7 @@ const make = Effect.gen(function* () {
         cwd,
         detail: result.stderr.trim().split(/\r?\n/)[0]?.slice(0, 1000) || "command failed",
       });
+    return result.stdout !== "";
   });
 
   // Git deletes a checkout before its metadata under `<repository>/.git/worktrees`. When the
@@ -1255,6 +1264,31 @@ const make = Effect.gen(function* () {
       );
   });
 
+  const loggedServerFolders = new Set<string>();
+  const serverFilesReason = Effect.fn("StorageCleanup.serverFilesReason")(function* (
+    folders: readonly [string, ...string[]],
+    below: LookBelow = {},
+  ) {
+    const held = yield* findServerFolder(folders, { force: false, ...below });
+    return held?.reason === HOLDS_SERVER_FILES
+      ? yield* keptServerFolder(held.path, HOLDS_SERVER_FILES)
+      : (held?.reason ?? null);
+  });
+  const keptServerFolder = Effect.fn("StorageCleanup.keptServerFolder")(function* (
+    folder: string,
+    reason: string,
+  ) {
+    // Every sweep finds the folder again; one line says it.
+    if (!loggedServerFolders.has(`${reason}:${folder}`)) {
+      loggedServerFolders.add(`${reason}:${folder}`);
+      yield* Effect.logInfo("storage cleanup kept a folder with the server's own files", {
+        path: folder,
+        reason,
+      });
+    }
+    return reason;
+  });
+
   const cleanWorktrees = Effect.fn("StorageCleanup.cleanWorktrees")(function* (
     serverSettings: ServerSettings,
     now: number,
@@ -1323,7 +1357,7 @@ const make = Effect.gen(function* () {
         Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
       );
       if (!linked) return "not a linked worktree";
-      return yield* staveSpaceReason(worktreePath);
+      return (yield* serverFilesReason([worktreePath])) ?? (yield* staveSpaceReason(worktreePath));
     });
     // The checks a single worktree passes before removal, for one checkout of a task folder.
     const inspectCheckout = Effect.fn("StorageCleanup.inspectCheckout")(
@@ -1348,7 +1382,9 @@ const make = Effect.gen(function* () {
         if (submodules.reason !== null)
           return { keep: submodules.reason, force: submodules.force, bytes };
         if (rules.worktreeKeepWhen === "tracked-changes" && !submodules.force) {
-          const held = yield* staveSpaceReason(checkoutPath);
+          const held =
+            (yield* serverFilesReason([checkoutPath], { worktrees: [checkoutPath] })) ??
+            (yield* staveSpaceReason(checkoutPath));
           if (held !== null) return { keep: held, force: false, bytes };
           yield* cleanupGit(checkoutPath, ["clean", "-ffdx"], "git clean");
         }
@@ -1713,6 +1749,9 @@ const make = Effect.gen(function* () {
           // Merged and unchanged compare one branch with one default branch; a task folder has
           // a repository per folder, so only age, settling and deletion remove it.
           if (!eligible) return keep(notDueReason);
+          const { folders, ...below } = TaskFolders.taskFolderPlaces(path, taskFolder);
+          const serverFiles = yield* serverFilesReason(folders, below);
+          if (serverFiles !== null) return keep(serverFiles);
           const blockedTaskFolder = yield* blockedSinceCheck();
           if (blockedTaskFolder !== null) return keep(blockedTaskFolder);
           return yield* withWorkspaceLease(
@@ -1975,19 +2014,30 @@ const make = Effect.gen(function* () {
               if (changes !== null) return keep(changes);
             }
             const repository = yield* worktreeRepository(worktreePath);
+            // Before the first change. The question about a Stave space is shorter and comes last.
+            const serverFiles = yield* serverFilesReason([worktreePath], {
+              worktrees: [worktreePath],
+            });
+            if (serverFiles !== null) return keep(serverFiles);
+            let cleaned = false;
             // Forced removal already discards local files; do not widen its final-check window.
             if (settings.worktreeKeepWhen === "tracked-changes" && !submodules.force) {
               const heldBeforeClean = yield* staveSpaceReason(worktreePath);
               if (heldBeforeClean !== null) return keep(heldBeforeClean);
-              yield* cleanupGit(worktreePath, ["clean", "-ffdx"], "git clean");
+              cleaned = yield* cleanupGit(worktreePath, ["clean", "-ffdx"], "git clean");
             }
             const adminDir = yield* worktreeAdminDir(worktreePath);
             const heldBeforeRemoval = yield* staveSpaceReason(worktreePath);
             if (heldBeforeRemoval !== null) return keep(heldBeforeRemoval);
-            yield* removeLinkedWorktree({
+            const stays = yield* removeLinkedWorktree({
               operation: "StorageCleanup.cleanupGit",
               cwd: repository,
               worktreePath,
+              holdsServerFiles: (folder) =>
+                Effect.map(
+                  findServerFolder([folder], { force: false }),
+                  (held) => held?.reason ?? null,
+                ),
               // Git requires force for submodules; recursive checks above cannot make removal atomic.
               force: submodules.force,
               execute: git.execute,
@@ -1995,7 +2045,20 @@ const make = Effect.gen(function* () {
             }).pipe(
               Effect.provideService(RepositoryHooks, "off"),
               Effect.tapError(() => noteLeftover(adminDir, entry)),
+              Effect.as(null),
+              Effect.catchIf(
+                (error) => isGitCommandError(error) && isServerFilesReason(error.reason),
+                (error) =>
+                  keptServerFolder(
+                    worktreePath,
+                    cleaned ||
+                      ("reason" in error && error.reason === "holds_server_files_partly_removed")
+                      ? HOLDS_SERVER_FILES_PARTLY_REMOVED
+                      : HOLDS_SERVER_FILES,
+                  ),
+              ),
             );
+            if (stays !== null) return keep(stays);
             entries.push({ ...entry, outcome: "removed", reason: sentence(removalReason), bytes });
             yield* gitManager.invalidateStatus(project.workspaceRoot);
             // Preserve branch/path so ProviderTurnStartService can recreate the checkout on resume.

@@ -34,6 +34,7 @@ import * as Layer from "effect/Layer";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { readFolderState } from "../testUtils/readFolderState.ts";
 import { RepositoryHooks } from "../vcs/RepositoryHooks.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import { withTurnStartReservation, withWorkspaceLease } from "../workspace/workspaceLease.ts";
@@ -205,7 +206,22 @@ it.effect.each([
   { order: "cleanup-first", restoreFiles: false, leavesFolder: true },
   { order: "cleanup-first", restoreFiles: true, leavesFolder: true, shared: true },
   { order: "cleanup-first", restoreFiles: true, leavesFolder: true, renameFails: true },
+  { order: "cleanup-first", restoreFiles: true, leavesFolder: true, serverFiles: true },
   { order: "cleanup-first", restoreFiles: true, leavesFolder: true, createFails: true },
+  {
+    order: "cleanup-first",
+    restoreFiles: true,
+    leavesFolder: true,
+    createFails: true,
+    serverStarts: "userdata",
+  },
+  {
+    order: "cleanup-first",
+    restoreFiles: true,
+    leavesFolder: true,
+    createFails: true,
+    serverStarts: "sub/userdata",
+  },
   // Lecturn: a Stave space gets no worktree back, with or without its files.
   { order: "cleanup-first", restoreFiles: true, refused: true },
   { order: "cleanup-first", restoreFiles: false, refused: true },
@@ -225,7 +241,10 @@ it.effect.each([
   readonly leavesFolder?: boolean;
   readonly shared?: boolean;
   readonly renameFails?: boolean;
+  readonly serverFiles?: boolean;
   readonly createFails?: boolean;
+  /** Where the checkout that fails leaves the state folder of another server. */
+  readonly serverStarts?: string;
   readonly refused?: boolean;
   readonly runtimeMode?: RuntimeMode;
   readonly link?: AuthMcpClientAccess | undefined;
@@ -238,7 +257,9 @@ it.effect.each([
     leavesFolder,
     shared,
     renameFails,
+    serverFiles,
     createFails,
+    serverStarts,
     refused,
     runtimeMode,
     link,
@@ -254,6 +275,7 @@ it.effect.each([
         ? path.join(workspaceRoot, "elsewhere", "feature")
         : path.join(worktreesDir, "repo", "feature");
       yield* fileSystem.makeDirectory(path.join(worktreePath, ".git"), { recursive: true });
+      yield* fileSystem.makeDirectory(path.join(workspaceRoot, "userdata"));
       const threadId = ThreadId.make("rollback-worktree");
       const projectId = ProjectId.make("rollback-worktree-project");
       const providerThreadId = ProviderThreadId.make("rollback-worktree-provider-thread");
@@ -312,7 +334,10 @@ it.effect.each([
                     ),
                 })
               : Layer.succeed(FileSystem.FileSystem, fileSystem),
-            Layer.mock(ServerConfig.ServerConfig)({ worktreesDir } as never),
+            Layer.mock(ServerConfig.ServerConfig)({
+              worktreesDir,
+              stateDir: path.join(serverFiles ? worktreePath : workspaceRoot, "userdata"),
+            } as never),
             ServerSettings.layerTest(),
             layerNoTaskFolders,
             refused ? layerRefuseWorktrees : LecturnOrchestrationHooks.layer,
@@ -338,6 +363,15 @@ it.effect.each([
                   calls.push("create");
                   // A person asked for the rollback, but a fenced link still runs no hooks.
                   assert.equal(yield* RepositoryHooks, link === "auto" ? "off" : "run");
+                  if (serverStarts !== undefined) {
+                    const stateDir = path.join(worktreePath, serverStarts);
+                    yield* fileSystem
+                      .makeDirectory(stateDir, { recursive: true })
+                      .pipe(Effect.orDie);
+                    yield* fileSystem
+                      .writeFileString(path.join(stateDir, "server-owner.sqlite"), "unreadable")
+                      .pipe(Effect.orDie);
+                  }
                   if (createFails) return yield* Effect.die("the branch is gone");
                   yield* fileSystem
                     .makeDirectory(path.join(worktreePath, ".git"), { recursive: true })
@@ -429,6 +463,7 @@ it.effect.each([
             if (leavesFolder) {
               yield* fileSystem.makeDirectory(worktreePath);
               yield* fileSystem.writeFileString(path.join(worktreePath, "unsaved.txt"), "keep");
+              if (serverFiles) yield* fileSystem.makeDirectory(path.join(worktreePath, "userdata"));
             }
             calls.push("cleanup");
           }),
@@ -449,13 +484,21 @@ it.effect.each([
         if (order === "rollback-first") assert.isFalse(cleanupEntered);
         yield* Deferred.succeed(release, undefined);
         if (cleanup !== undefined) yield* Fiber.join(cleanup);
-        if (unmanaged || shared || renameFails || refused) {
+        if (unmanaged || shared || renameFails || refused || serverFiles) {
           const error = yield* Fiber.join(rollback).pipe(Effect.flip);
           assert.equal(error._tag, "CheckpointRollbackExecutionError");
           assert.deepEqual(calls, ["cleanup"]);
           if (refused) {
             assert.equal(error.reason, "restore-refused");
             assert.equal(error.message, "Stave spaces have no worktrees.");
+          }
+          if (serverFiles) {
+            assert.equal(error.reason, "restore-refused");
+            assert.include(error.message, "holds Lecturn's own files");
+            assert.deepEqual(yield* fileSystem.readDirectory(path.dirname(worktreePath)), [
+              "feature",
+            ]);
+            assert.deepEqual(notices, []);
           }
           if (shared || renameFails) {
             assert.equal(error.reason, shared ? "shared-workspace" : "unexpected-failure");
@@ -466,6 +509,24 @@ it.effect.each([
         if (createFails) {
           yield* Fiber.join(rollback).pipe(Effect.exit);
           assert.deepEqual(calls, ["cleanup", "prune", "create"]);
+          if (serverStarts !== undefined) {
+            // The new folder stays, and the thread names the one that was moved aside.
+            // The folder itself, the lock file and the folders down to it.
+            assert.lengthOf(readFolderState(worktreePath), serverStarts.split("/").length + 2);
+            const aside = (yield* fileSystem.readDirectory(path.dirname(worktreePath))).filter(
+              (name) => name !== "feature",
+            );
+            assert.lengthOf(aside, 1);
+            assert.equal(
+              yield* fileSystem.readFileString(
+                path.join(path.dirname(worktreePath), aside[0]!, "unsaved.txt"),
+              ),
+              "keep",
+            );
+            assert.lengthOf(notices, 1);
+            assert.include(notices[0], aside[0]!);
+            return;
+          }
           assert.equal(
             yield* fileSystem.readFileString(path.join(worktreePath, "unsaved.txt")),
             "keep",

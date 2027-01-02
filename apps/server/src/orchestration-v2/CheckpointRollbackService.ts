@@ -21,6 +21,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import { makeHoldsServerFiles } from "../auth/serverInternalPaths.ts";
 import type * as ServerConfig from "../config.ts";
 import type * as ServerSettings from "../serverSettings.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
@@ -162,6 +163,7 @@ export const layer: Layer.Layer<
     const taskFolders = yield* TaskFolders.TaskFolders;
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
     const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
+    const holdsServerFiles = yield* makeHoldsServerFiles;
 
     /** Lecturn: tells the thread about files a rollback left. Folder names only: guests see it. */
     const writeNotice = Effect.fn("CheckpointRollbackService.writeNotice")(
@@ -403,6 +405,15 @@ export const layer: Layer.Layer<
             );
             if (leftover) {
               if (!(yield* isolated)) return yield* sharedWorkspace();
+              const held = yield* holdsServerFiles(worktreePath, { force: false });
+              if (held !== null)
+                return yield* new CheckpointRollbackExecutionError({
+                  reason: "restore-refused",
+                  threadId: input.threadId,
+                  providerThreadId: input.providerThreadId,
+                  checkpointId: input.checkpointId,
+                  cause: new Error(`The thread's folder ${held}, so its files were not restored.`),
+                });
               // Lecturn: the folder can hold the user's own files, so it is renamed, never deleted.
               // A checkout that fails puts it back.
               const stamp = DateTime.formatIso(yield* DateTime.now).replace(/[-:.]/g, "");
@@ -426,7 +437,17 @@ export const layer: Layer.Layer<
                 (_, exit) =>
                   Exit.isSuccess(exit)
                     ? reportMoved
-                    : fileSystem.remove(worktreePath, { recursive: true, force: true }).pipe(
+                    : holdsServerFiles(worktreePath, {
+                        force: false,
+                        worktrees: [worktreePath],
+                      }).pipe(
+                        Effect.filterOrFail(
+                          (held) => held === null,
+                          (held) => new Error(`The new folder ${held}.`),
+                        ),
+                        Effect.andThen(
+                          fileSystem.remove(worktreePath, { recursive: true, force: true }),
+                        ),
                         Effect.andThen(fileSystem.rename(asidePath, worktreePath)),
                         Effect.catchCause((cause) =>
                           Effect.logWarning("Could not put a leftover worktree folder back", {

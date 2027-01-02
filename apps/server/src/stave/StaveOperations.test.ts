@@ -1,4 +1,4 @@
-import type * as Scope from "effect/Scope";
+import * as Scope from "effect/Scope";
 import * as Context from "effect/Context";
 import * as Schema from "effect/Schema";
 import * as ServerSettings from "../serverSettings.ts";
@@ -29,6 +29,7 @@ import {
   type StaveRunOperationInput,
 } from "@lecturn/contracts";
 import * as Deferred from "effect/Deferred";
+import * as HostProcess from "@lecturn/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -43,6 +44,8 @@ import { ChildProcessSpawner } from "effect/process";
 import * as ServerConfig from "../config.ts";
 import { StaveOrchestration, type StaveOrchestrationCommand } from "./StaveOrchestration.ts";
 import { ProcessRunner, type ProcessRunInput, type ProcessRunOutput } from "../processRunner.ts";
+import { holdServerOwnershipLock } from "../serverOwnership.ts";
+import { readFolderState } from "../testUtils/readFolderState.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as StaveAdmission from "./StaveAdmission.ts";
 import { StaveCli, type StaveCliShape, type StaveSpaceCreateInput } from "./StaveCli.ts";
@@ -2525,6 +2528,217 @@ it.effect("previews leaving the saga before a confirmed member archive without m
   ),
 );
 
+/** Files of a server in `folder`; its lock is unreadable, so the server counts as running. */
+const addServerFiles = (roots: Roots, folder: string) =>
+  Effect.gen(function* () {
+    const stateDir = roots.path.join(folder, ".lecturn", "dev");
+    yield* roots.fs.makeDirectory(stateDir, { recursive: true });
+    yield* roots.fs.writeFileString(roots.path.join(stateDir, "server-owner.sqlite"), "unreadable");
+  }).pipe(Effect.orDie);
+
+/** A server that runs until the test ends, with its data folder at `names`. */
+const runServer = (roots: Roots, ...names: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const stateDir = roots.path.join(...names);
+    yield* roots.fs.makeDirectory(stateDir, { recursive: true });
+    yield* holdServerOwnershipLock(roots.path.join(stateDir, "server-runtime.json"));
+  }).pipe(Effect.orDie);
+
+/** Where a checkout of a space can hold the data folder of a server. */
+const IN_CHECKOUT = [".lecturn/dev", ".lecturn", "sub/userdata"];
+const IN_SPACE = [
+  ".lecturn/dev",
+  ...["api", "references/docs"].flatMap((checkout) =>
+    IN_CHECKOUT.map((below) => `${checkout}/${below}`),
+  ),
+];
+
+it.effect.each(
+  (["archiveSpace", "destroySpace"] as const).flatMap((kind) =>
+    IN_SPACE.map((state) => ({ kind, state })),
+  ),
+)("$kind leaves a space as it is while a server runs in it: $state", ({ kind, state }) =>
+  scenario(
+    (roots) =>
+      Effect.gen(function* () {
+        const options = yield* archivedMemberScenario(roots);
+        yield* runServer(roots, options.root, state);
+        return { ...options, quiesced: [] as Array<string> };
+      }),
+    (harness, options) =>
+      Effect.gen(function* () {
+        const ops = yield* StaveOperations;
+        const before = readFolderState(harness.agentWorkDir);
+        const error = failedError(
+          yield* runToEnd(ops, kind, {
+            kind,
+            workspaceRoot: options.root,
+            expectedManifestCreatedAt: CREATED_AT,
+            sagaRemoveConfirmed: true,
+            force: true,
+            memory: "keep",
+          }),
+        );
+        expect(error.message).toContain("holds Lecturn's own files");
+        // The space keeps its saga edge, its sessions and its lifecycle record.
+        expect(options.calls).toEqual([]);
+        expect(options.quiesced).toEqual([]);
+        expect(options.fixture.row()).toEqual(lifecycleFixture(options.root).row());
+        expect(yield* Ref.get(harness.dispatched)).toEqual([]);
+        expect(methodsCalled(yield* Ref.get(harness.cliCalls))).not.toContain("spaceDestroy");
+        expect(readFolderState(harness.agentWorkDir)).toEqual(before);
+      }),
+  ),
+);
+
+it.effect("archives no space whose references cannot be listed", () =>
+  scenario(
+    (roots) =>
+      Effect.gen(function* () {
+        const options = yield* archivedMemberScenario(roots);
+        const references = roots.path.join(options.root, "references");
+        yield* roots.fs.makeDirectory(references).pipe(Effect.orDie);
+        return { ...options, references };
+      }),
+    (harness, options) =>
+      Effect.gen(function* () {
+        // Root and Windows ignore these rights.
+        if ((yield* HostProcess.isWindows) || (yield* HostProcess.UserId) === 0) return;
+        const ops = yield* StaveOperations;
+        const { fs } = harness;
+        const events = yield* Effect.acquireUseRelease(
+          fs.chmod(options.references, 0o000),
+          () =>
+            runToEnd(ops, "unreadable", {
+              kind: "archiveSpace",
+              workspaceRoot: options.root,
+              expectedManifestCreatedAt: CREATED_AT,
+              sagaRemoveConfirmed: true,
+              force: true,
+              memory: "keep",
+            }),
+          () => fs.chmod(options.references, 0o755).pipe(Effect.orDie),
+        );
+        expect(failedError(events).message).toContain("cannot be read, so nothing was changed");
+        expect(options.calls).toEqual([]);
+      }),
+  ),
+);
+
+it.effect.each(IN_CHECKOUT)(
+  "archives a space whose checkout holds a stopped server, by force unless it is its dev home: %s",
+  (below) =>
+    scenario(
+      (roots) =>
+        Effect.gen(function* () {
+          const options = yield* archivedMemberScenario(roots);
+          yield* Effect.scoped(runServer(roots, options.root, "api", below));
+          return options;
+        }),
+      (_, options) =>
+        Effect.gen(function* () {
+          const ops = yield* StaveOperations;
+          const archive = (force: boolean) =>
+            runToEnd(ops, `stopped-${force}`, {
+              kind: "archiveSpace",
+              workspaceRoot: options.root,
+              expectedManifestCreatedAt: CREATED_AT,
+              sagaRemoveConfirmed: true,
+              force,
+              memory: "keep",
+            });
+          if (below === "sub/userdata") {
+            expect(failedError(yield* archive(false)).message).toContain(
+              "holds Lecturn's own files",
+            );
+            expect(options.calls).toEqual([]);
+            yield* archive(true);
+          } else {
+            yield* archive(false);
+          }
+          expect(options.calls).toContain("spaceArchive");
+        }),
+    ),
+);
+
+it.effect("looks for the server's own files again after a space's sessions stopped", () =>
+  scenario(
+    (roots) =>
+      Effect.gen(function* () {
+        const options = yield* archivedMemberScenario(roots);
+        return { ...options, onQuiesce: addServerFiles(roots, options.root) };
+      }),
+    (_, options) =>
+      Effect.gen(function* () {
+        const ops = yield* StaveOperations;
+        const error = failedError(
+          yield* runToEnd(ops, "late", {
+            kind: "archiveSpace",
+            workspaceRoot: options.root,
+            expectedManifestCreatedAt: CREATED_AT,
+            sagaRemoveConfirmed: true,
+            force: true,
+            memory: "keep",
+          }),
+        );
+        expect(error.message).toContain("holds Lecturn's own files");
+        expect(options.calls).toEqual([]);
+      }),
+  ),
+);
+
+it.effect.each(
+  (
+    [
+      ["api", "api"],
+      ["docs", "references/docs"],
+    ] as const
+  ).flatMap(([repo, checkout]) => IN_CHECKOUT.map((below) => ({ repo, checkout, below }))),
+)("removes no repository and no partial space with a server in $checkout/$below", (place) =>
+  scenario(
+    (roots) =>
+      Effect.gen(function* () {
+        const root = roots.path.join(roots.agentWorkDir, SPACE_ID);
+        yield* runServer(roots, root, place.checkout, place.below);
+        return {
+          root,
+          quiesced: [] as Array<string>,
+          readerLoad: () => Effect.succeedSome(infoFor()),
+        };
+      }),
+    (harness, options) =>
+      Effect.gen(function* () {
+        const ops = yield* StaveOperations;
+        const before = readFolderState(options.root);
+        const removeRepo = failedError(
+          yield* runToEnd(ops, "repo", {
+            kind: "removeRepo",
+            workspaceRoot: options.root,
+            expectedManifestCreatedAt: CREATED_AT,
+            repo: place.repo,
+            mode: "edit",
+            force: true,
+          }),
+        );
+        expect(removeRepo.message).toContain("holds Lecturn's own files");
+        const partial = failedError(
+          yield* runToEnd(ops, "partial", {
+            kind: "removePartialSpace",
+            spaceId: SPACE_ID,
+            expectedManifestCreatedAt: CREATED_AT,
+            force: true,
+          }),
+        );
+        expect(partial.message).toContain("holds Lecturn's own files");
+        expect(options.quiesced).toEqual([]);
+        const called = methodsCalled(yield* Ref.get(harness.cliCalls));
+        expect(called).not.toContain("spaceDestroy");
+        expect(called).not.toContain("spaceRemove");
+        expect(readFolderState(options.root)).toEqual(before);
+      }),
+  ),
+);
+
 it.effect("refuses a confirmed member archive up front when the binary lacks saga remove", () =>
   scenario(
     (roots) =>
@@ -3740,6 +3954,58 @@ it.effect(
               (command) => command.type === "project.refresh" && command.projectId === "story",
             ),
           ).toBe(true);
+        }),
+    ),
+);
+
+it.effect.each(
+  (["sagaArchive", "sagaDestroy"] as const).flatMap((kind) =>
+    (["before", "while sessions stop"] as const).flatMap((when) =>
+      IN_SPACE.map((state) => ({ kind, when, state })),
+    ),
+  ),
+)(
+  "$kind leaves a saga whose member holds the server's own files as it is ($when, $state)",
+  ({ kind, when, state }) =>
+    scenario(
+      (roots) =>
+        Effect.gen(function* () {
+          const fixture = yield* sagaFixture(roots);
+          const scope = yield* Effect.scope;
+          // Sessions stop once per member; the server starts once.
+          const add = yield* Effect.cached(
+            runServer(roots, fixture.rootsById.get("b")!, state).pipe(
+              Effect.provideService(Scope.Scope, scope),
+            ),
+          );
+          if (when === "before") yield* add;
+          return {
+            ...fixture,
+            ...(when === "before" ? {} : { onQuiesce: add }),
+            cliExtra: {
+              ...fixture.cliExtra,
+              sagaDestroy: (input) =>
+                input.dryRun
+                  ? Effect.succeed(PLAN)
+                  : Effect.sync(() => fixture.history.push("cli")).pipe(
+                      Effect.andThen(Effect.die("The saga was destroyed.")),
+                    ),
+            } satisfies Partial<StaveCliShape>,
+          };
+        }),
+      (_, fixture) =>
+        Effect.gen(function* () {
+          const ops = yield* StaveOperations;
+          const events = yield* runToEnd(ops, "saga-server-files", {
+            kind,
+            sagaRoot: fixture.rootsById.get("story")!,
+            expectedManifestCreatedAt: CREATED_AT,
+            force: true,
+            memory: "keep",
+          });
+          expect(failedError(events).message).toContain("holds Lecturn's own files");
+          expect(fixture.history).not.toContain("cli");
+          if (when === "before") expect(fixture.history).toEqual([]);
         }),
     ),
 );

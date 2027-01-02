@@ -1,5 +1,6 @@
 import {
   GitCommandError,
+  type GitCommandFailureReason,
   managedPolicyDeniedMessage,
   managedRuntimeModeDenial,
   type ProjectId,
@@ -34,6 +35,13 @@ import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 
+import {
+  HOLDS_SERVER_FILES,
+  SERVER_FILES_KEPT,
+  isServerFilesReason,
+  makeFindServerFolder,
+  makeHoldsServerFiles,
+} from "../auth/serverInternalPaths.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -42,6 +50,7 @@ import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
+import { isLinkedWorktree } from "../vcs/worktreeRemoval.ts";
 import { STAVE_WORKTREE_FORBIDDEN_MESSAGE } from "../stave/StaveAdmission.ts";
 import { isInsideStaveSpace } from "../stave/staveSpaceAbove.ts";
 import {
@@ -76,7 +85,12 @@ export interface TaskFolderPlan {
 
 interface TaskFolderRemoval {
   readonly removed: ReadonlyArray<string>;
-  readonly kept: ReadonlyArray<{ readonly path: string; readonly reason: string }>;
+  readonly kept: ReadonlyArray<{
+    readonly path: string;
+    readonly reason: string;
+    /** Set when clients translate the reason. */
+    readonly failure?: GitCommandFailureReason;
+  }>;
 }
 
 /** One checkout of a task folder, as removal sees it. */
@@ -168,6 +182,8 @@ export class TaskFolders extends Context.Service<
     readonly remove: (input: {
       readonly root: string;
       readonly force: boolean;
+      /** As for `GitRemoveWorktreeInput`. */
+      readonly automatic?: boolean;
       readonly forget: boolean;
       /** Anything but permitted leaves the project's teardown command out. */
       readonly projectCommands: ProjectCommandsNow;
@@ -248,6 +264,22 @@ const failureDetail = (cause: unknown) =>
       ? cause.message
       : String(cause);
 
+const BEHIND_A_LINK =
+  "is reached through a link, so Lecturn does not delete it; delete the link yourself if you no longer want it there";
+const NOT_A_WORKTREE =
+  "is not a worktree that Git can remove; delete the folder yourself if you no longer want it";
+
+/** Where the removal of a task folder can meet a server: in its checkouts, directly below or beside. */
+export const taskFolderPlaces = (path: Path.Path, taskFolder: TaskFolder) => {
+  const { root, projectPath } = taskFolder;
+  const checkouts = taskFolder.repositories.map((repository) => repository.worktreePath);
+  return {
+    folders: [root, projectPath, ...checkouts] as const,
+    childrenOf: [root, projectPath, ...checkouts.map((checkout) => path.dirname(checkout))],
+    worktrees: checkouts,
+  };
+};
+
 /** The deepest folder that holds every one of `folders`, or null when they share none. */
 export const commonAncestor = (path: Path.Path, folders: ReadonlyArray<string>) => {
   let ancestor = folders[0]!;
@@ -298,6 +330,8 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const digest = yield* Digest.Digest;
   const config = yield* ServerConfig.ServerConfig;
+  const holdsServerFiles = yield* makeHoldsServerFiles;
+  const findServerFolder = yield* makeFindServerFolder;
   const settings = yield* ServerSettings.ServerSettingsService;
   const projects = yield* ProjectStore.ProjectStoreV2;
   const git = yield* GitWorkflowService.GitWorkflowService;
@@ -849,11 +883,13 @@ const make = Effect.gen(function* () {
     checkout: TaskFolderCheckout,
     force: boolean,
     deleteBranch: string | undefined,
+    automatic = true,
   ) {
     yield* git.removeWorktree({
       cwd: checkout.repositoryPath,
       path: checkout.worktreePath,
       force,
+      automatic,
     });
     if (deleteBranch !== undefined) {
       yield* git
@@ -861,6 +897,13 @@ const make = Effect.gen(function* () {
         .pipe(Effect.ignoreCause({ log: true }));
     }
   });
+
+  const isLinked = (worktreePath: string) =>
+    isLinkedWorktree(worktreePath).pipe(
+      Effect.catch((error) => Effect.succeed(error.reason._tag !== "NotFound")),
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
 
   /** Git itself refuses to delete a branch some worktree has checked out. */
   const removeUnusedBranch = Effect.fnUntraced(function* (
@@ -890,10 +933,48 @@ const make = Effect.gen(function* () {
     laidOut = !neverLaidOut.has(taskFolder.root),
   ) {
     const removed: string[] = [];
-    const kept: Array<{ path: string; reason: string }> = [];
+    const kept: Array<TaskFolderRemoval["kept"][number]> = [];
+    const forced = input.force && input.inspect === undefined;
+    const automatic = input.automatic === true || input.inspect !== undefined;
+    const { folders, ...below } = taskFolderPlaces(path, taskFolder);
+    const serverFolder = findServerFolder(folders, { ...below, force: input.force && !automatic });
+    /** Whether a server's own files keep the folder; `kept` then says where they are. */
+    const mustStay = Effect.gen(function* () {
+      const held = yield* serverFolder;
+      if (held === null) return false;
+      const own = held.reason === HOLDS_SERVER_FILES;
+      if (own && input.automatic === true)
+        yield* Effect.logWarning(SERVER_FILES_KEPT, { path: held.path });
+      kept.push({ ...held, ...(own ? { failure: "holds_server_files" } : {}) });
+      return true;
+    });
+    // Before anything goes, the project's teardown included: the folder stays whole.
+    if (yield* mustStay) return { removed, kept } satisfies TaskFolderRemoval;
+    /** A folder the thread got lies in the task folder itself, not where a link below it leads. */
+    const isInPlace = (folder: string) =>
+      Effect.all([fileSystem.realPath(taskFolder.root), fileSystem.realPath(folder)]).pipe(
+        Effect.map(
+          ([root, real]) => real === path.join(root, path.relative(taskFolder.root, folder)),
+        ),
+        Effect.orElseSucceed(() => false),
+      );
+    /** The same for a folder that is unlinked when it is a link itself. */
+    const isAboveInPlace = (folder: string) =>
+      isInPlace(folder === taskFolder.root ? folder : path.dirname(folder));
+    /** Null when `kept` already says why the folder stays. */
+    const removeForced = Effect.fnUntraced(function* (folder: string) {
+      if (yield* mustStay) return null;
+      if (!(yield* isAboveInPlace(folder))) return false;
+      return yield* fileSystem.remove(folder, { recursive: true, force: true }).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+    });
+    let layoutRan = false;
     let remaining = taskFolder.repositories;
     const verdicts = new Map<string, { readonly keep: string | null; readonly force: boolean }>();
     const verdict = Effect.fnUntraced(function* (checkout: TaskFolderCheckout) {
+      if (!(yield* isInPlace(checkout.worktreePath))) return { keep: BEHIND_A_LINK, force: false };
       const known = verdicts.get(checkout.worktreePath);
       if (known !== undefined) return known;
       const decided =
@@ -925,7 +1006,7 @@ const make = Effect.gen(function* () {
           if (!(yield* exists(checkout.worktreePath))) continue;
           if ((yield* verdict(checkout)).keep !== null) return false;
         }
-        return true;
+        return (yield* serverFolder) === null;
       });
       if (yield* allGo) {
         yield* runLayoutCommand(
@@ -939,7 +1020,7 @@ const make = Effect.gen(function* () {
           // again, and the command stays unrun when one is now kept.
           Effect.suspend(() => {
             verdicts.clear();
-            return Effect.map(allGo, (go) => (go ? () => {} : null));
+            return Effect.map(allGo, (go) => (go ? () => void (layoutRan = true) : null));
           }),
         ).pipe(Effect.ignoreCause({ log: true }));
         // The command took its time: what it left is looked at again before it is removed.
@@ -948,11 +1029,11 @@ const make = Effect.gen(function* () {
     }
     const removeOne = Effect.fnUntraced(function* (checkout: TaskFolderCheckout) {
       if (!(yield* exists(checkout.worktreePath))) {
-        // Before layout, a missing checkout is one Git never made. A prune then could delete a
-        // concurrent `git worktree add`'s folder before Git locks it.
+        // Before layout, a missing checkout is one Git never made. Dropping its entry then could
+        // take that of a concurrent `git worktree add` before Git locks it.
         if (laidOut) {
           yield* git
-            .pruneWorktrees({ cwd: checkout.repositoryPath })
+            .pruneWorktrees({ cwd: checkout.repositoryPath, path: checkout.worktreePath })
             .pipe(Effect.ignoreCause({ log: true }));
         }
         return true;
@@ -962,16 +1043,27 @@ const make = Effect.gen(function* () {
         kept.push({ path: checkout.worktreePath, reason: keep });
         return false;
       }
+      // Git removes only its own worktrees, and nobody here deletes what Git would not.
+      if (!(yield* isLinked(checkout.worktreePath))) {
+        kept.push({ path: checkout.worktreePath, reason: NOT_A_WORKTREE });
+        return false;
+      }
       return yield* removeCheckout(
         checkout,
         force,
         input.keepBranchIn?.has(checkout.repositoryPath) ? undefined : input.deleteBranch,
+        automatic,
       ).pipe(
         Effect.as(true),
         Effect.tap(() => Effect.sync(() => removed.push(checkout.worktreePath))),
         Effect.catch((cause) =>
           Effect.sync(() => {
-            kept.push({ path: checkout.worktreePath, reason: failureDetail(cause) });
+            const failure = "reason" in cause ? cause.reason : undefined;
+            kept.push({
+              path: checkout.worktreePath,
+              reason: failureDetail(cause),
+              ...(isServerFilesReason(failure) ? { failure } : {}),
+            });
             return false;
           }),
         ),
@@ -995,7 +1087,7 @@ const make = Effect.gen(function* () {
     }
     const projectPath = taskFolder.projectPath;
     const projectHoldsKept = kept.some((entry) => isWithinRoot(path, entry.path, projectPath));
-    let projectGone = false;
+    let projectGone: boolean | null = false;
     if (taskFolder.projectIsWorktree) {
       if (projectHoldsKept) {
         if (yield* exists(projectPath))
@@ -1006,6 +1098,12 @@ const make = Effect.gen(function* () {
           repositoryPath: taskFolder.projectRoot,
         });
       }
+    } else if (
+      !projectHoldsKept &&
+      (yield* fileSystem.lstat(projectPath).pipe(Effect.isSuccess)) &&
+      !(yield* isAboveInPlace(projectPath))
+    ) {
+      kept.push({ path: projectPath, reason: BEHIND_A_LINK });
     } else if (!projectHoldsKept) {
       // A folder that stays keeps its links: restoring relinks only a folder that is gone.
       projectGone = yield* holdsOnlyLinks(projectPath).pipe(
@@ -1014,32 +1112,33 @@ const make = Effect.gen(function* () {
         ),
         Effect.orElseSucceed(() => false),
       );
-      if (!projectGone && input.force && input.inspect === undefined) {
-        // Forced: what is left are files the thread wrote beside the links.
-        projectGone = yield* fileSystem.remove(projectPath, { recursive: true, force: true }).pipe(
-          Effect.as(true),
-          Effect.orElseSucceed(() => false),
-        );
-      }
+      // Forced: what is left are files the thread wrote beside the links.
+      if (!projectGone && forced) projectGone = yield* removeForced(projectPath);
       if (projectGone) removed.push(projectPath);
-      else kept.push({ path: projectPath, reason: "has files that exist only in this folder" });
+      else if (projectGone === false)
+        kept.push({ path: projectPath, reason: "has files that exist only in this folder" });
     }
     if (kept.length === 0) {
-      let rootGone = yield* removeLinks(taskFolder.root).pipe(Effect.orElseSucceed(() => false));
-      if (!rootGone && input.force && input.inspect === undefined) {
-        rootGone = yield* fileSystem.remove(taskFolder.root, { recursive: true, force: true }).pipe(
-          Effect.as(true),
-          Effect.orElseSucceed(() => false),
-        );
-      }
-      if (!rootGone) {
+      let rootGone: boolean | null = yield* removeLinks(taskFolder.root).pipe(
+        Effect.orElseSucceed(() => false),
+      );
+      if (!rootGone && forced) rootGone = yield* removeForced(taskFolder.root);
+      if (rootGone === false) {
         kept.push({ path: taskFolder.root, reason: "has files that exist only in this folder" });
-      } else if (input.forget) {
+      } else if (rootGone && input.forget) {
         yield* store.remove(taskFolder.root);
         neverLaidOut.delete(taskFolder.root);
       }
     }
-    return { removed, kept } satisfies TaskFolderRemoval;
+    const partly = removed.length > 0 || layoutRan;
+    return {
+      removed,
+      kept: kept.map((entry) =>
+        partly && entry.failure === "holds_server_files"
+          ? { ...entry, failure: "holds_server_files_partly_removed" as const }
+          : entry,
+      ),
+    } satisfies TaskFolderRemoval;
   });
 
   const requireTaskFolder = Effect.fnUntraced(function* (
@@ -1223,8 +1322,19 @@ const make = Effect.gen(function* () {
             const checkout = { repositoryPath, worktreePath: mapped(empty, repositoryPath) };
             if (!(yield* isRepository(checkout.worktreePath))) continue;
             const reason = yield* unadoptable(checkout, branch);
-            if (reason === null) created.push({ ...checkout, name: path.basename(repositoryPath) });
-            else refused.push(reason);
+            // One that has to stay is recorded too: the rollback deletes the others as files.
+            const stays =
+              reason !== null &&
+              Option.isNone(
+                yield* fileSystem.readLink(checkout.worktreePath).pipe(Effect.option),
+              ) &&
+              (yield* holdsServerFiles(checkout.worktreePath, {
+                force: false,
+                worktrees: [checkout.worktreePath],
+              }));
+            if (reason === null || stays)
+              created.push({ ...checkout, name: path.basename(repositoryPath) });
+            if (reason !== null) refused.push(reason);
           }
           if (Exit.isFailure(ran)) return yield* Effect.failCause(ran.cause);
           if (!(yield* exists(empty.projectPath))) {
@@ -1304,6 +1414,22 @@ const make = Effect.gen(function* () {
                     input.startFromOrigin,
                     input.baseBranch,
                     recordBranch(repository.path),
+                  ).pipe(
+                    // A failed checkout that had to stay belongs to the record of what is left.
+                    Effect.onError(() => {
+                      const checkout = {
+                        repositoryPath: repository.path,
+                        worktreePath: mapped(empty, repository.path),
+                      };
+                      return Effect.map(
+                        holdsServerFiles(checkout.worktreePath, {
+                          force: false,
+                          worktrees: [checkout.worktreePath],
+                        }),
+                        (stays) =>
+                          void (stays && created.push({ ...checkout, name: repository.name })),
+                      );
+                    }),
                   )
               ).pipe(
                 Effect.tap((worktree) =>
@@ -1348,6 +1474,7 @@ const make = Effect.gen(function* () {
                 current(),
                 {
                   force: true,
+                  automatic: true,
                   forget: true,
                   deleteBranch: branch,
                   keepBranchIn: hadBranch,
@@ -1507,6 +1634,21 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError(fail("add-repository", "Could not list branches")))).includes(
           branch,
         );
+        const updated: TaskFolder = {
+          ...taskFolder,
+          repositories: [
+            ...taskFolder.repositories,
+            { repositoryPath, worktreePath, name: folder.name },
+          ],
+        };
+        // A checkout that stays for a server's own files is recorded: a later removal looks at it.
+        const recordOrRelink = holdsServerFiles(worktreePath, {
+          force: false,
+          worktrees: [worktreePath],
+        }).pipe(
+          Effect.flatMap((stays) => (stays ? store.put(updated) : relink)),
+          Effect.ignoreCause({ log: true }),
+        );
         // Where this call started the branch, once Git has made it.
         let startedAt: string | undefined;
         yield* Effect.gen(function* () {
@@ -1553,18 +1695,11 @@ const make = Effect.gen(function* () {
                     : removeUnusedBranch(repositoryPath, branch, startedAt),
               ),
               Effect.ignoreCause({ log: true }),
-              Effect.andThen(relink),
+              Effect.andThen(recordOrRelink),
             ),
           ),
           Effect.mapError(fail("add-repository", `Could not create the ${folder.name} worktree`)),
         );
-        const updated: TaskFolder = {
-          ...taskFolder,
-          repositories: [
-            ...taskFolder.repositories,
-            { repositoryPath, worktreePath, name: folder.name },
-          ],
-        };
         yield* store
           .put(updated)
           .pipe(
@@ -1573,7 +1708,7 @@ const make = Effect.gen(function* () {
                 { repositoryPath, worktreePath },
                 true,
                 existing ? undefined : branch,
-              ).pipe(Effect.ignoreCause({ log: true }), Effect.andThen(relink)),
+              ).pipe(Effect.ignoreCause({ log: true }), Effect.andThen(recordOrRelink)),
             ),
           );
         return updated;
@@ -1603,6 +1738,7 @@ const make = Effect.gen(function* () {
       return yield* new TaskFolderError({
         operation: "remove",
         detail: `Kept ${kept.map((entry) => `${entry.path} (${entry.reason})`).join(", ")}.`,
+        reason: kept.find((entry) => entry.failure !== undefined)?.failure,
       });
     }
     return true;

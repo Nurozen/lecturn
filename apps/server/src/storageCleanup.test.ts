@@ -10,10 +10,12 @@ import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Path from "effect/Path";
-import type * as Scope from "effect/Scope";
+import * as Exit from "effect/Exit";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { SCAN_CACHE_FILE_NAME } from "./usage/usageScanCache.ts";
 import { TestClock } from "effect/testing";
@@ -35,7 +37,7 @@ import * as StorageCleanup from "./storageCleanup.ts";
 import * as CheckpointCaptureIndex from "./vcs/checkpointCaptureIndex.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
-import { layerTaskFoldersWithGit } from "./workspace/TaskFolders.testkit.ts";
+import { approveLayoutCommands, layerTaskFoldersWithGit } from "./workspace/TaskFolders.testkit.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as Settings from "./serverSettings.ts";
@@ -47,6 +49,8 @@ import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts
 import * as TerminalManager from "./terminal/Manager.ts";
 import { CodexProviderCapabilitiesV2 } from "./orchestration-v2/Adapters/CodexAdapterV2.ts";
 import { ServerActivation } from "./serverActivation.ts";
+import { holdServerOwnershipLock } from "./serverOwnership.ts";
+import { readFolderState } from "./testUtils/readFolderState.ts";
 import { withWorkspaceLease } from "./workspace/workspaceLease.ts";
 import { describe, expect, it } from "@effect/vitest";
 import {
@@ -1182,6 +1186,429 @@ it.live("keeps an ignored repository inside a registered submodule", () =>
     }),
   ),
 );
+
+describe("a worktree with the server's own files", () => {
+  /** Runs with the server's state in an ignored folder of `holder`, and collects kept-folder logs. */
+  const runWithStateIn = <A, E>(
+    holder: string,
+    body: (input: {
+      readonly holder: string;
+      readonly keptLogs: ReadonlyArray<unknown>;
+    }) => Effect.Effect<
+      A,
+      E,
+      | FileSystem.FileSystem
+      | Digest.Digest
+      | ServerConfig.ServerConfig
+      | GitVcsDriver.GitVcsDriver
+      | Path.Path
+      | Scope.Scope
+    >,
+  ) =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const folder = `${config.worktreesDir}/${holder}`;
+        const keptLogs: unknown[] = [];
+        const logger = Logger.make<unknown, void>(({ message }) => {
+          const [text, details] = Array.isArray(message) ? message : [message];
+          if (text === "storage cleanup kept a folder with the server's own files")
+            keptLogs.push(details);
+        });
+        return yield* body({ holder: folder, keptLogs }).pipe(
+          Effect.provideService(ServerConfig.ServerConfig, {
+            ...config,
+            stateDir: `${folder}/dist/home/userdata`,
+          }),
+          Effect.provide(Logger.layer([logger])),
+        );
+      }),
+    );
+
+  it.live("stays whole while the worktrees around it go, and is logged once", () =>
+    runWithStateIn("second", ({ holder, keptLogs }) =>
+      Effect.gen(function* () {
+        const { service, fs, worktree, repo, command, config, setThreads, setPolicy } =
+          yield* cleanupFixture();
+        // Under this rule ignored files go before the worktree does.
+        setPolicy("tracked-changes");
+        const third = `${config.worktreesDir}/third`;
+        yield* command(repo, ["worktree", "add", "-b", "second", holder]);
+        yield* command(repo, ["worktree", "add", "-b", "third", third]);
+        yield* fs.makeDirectory(`${holder}/dist/home/userdata`, { recursive: true });
+        yield* fs.writeFileString(`${holder}/dist/home/userdata/settings.json`, "{}");
+        setThreads(
+          [worktree, holder, third].map((worktreePath, index) =>
+            shell({
+              id: ThreadId.make(`thread-${index + 1}`),
+              branch: ["feature", "second", "third"][index]!,
+              worktreePath,
+            }),
+          ),
+        );
+        const gitEntry = (yield* command(holder, [
+          "rev-parse",
+          "--absolute-git-dir",
+        ])).stdout.trim();
+        const read = () => [readFolderState(holder), readFolderState(gitEntry)];
+        const before = read();
+
+        const report = yield* service.runNow;
+
+        expect(report.entries.map(({ path, outcome, reason }) => [path, outcome, reason])).toEqual(
+          expect.arrayContaining([
+            [worktree, "removed", expect.any(String)],
+            [holder, "kept", "Holds Lecturn's own files"],
+            [third, "removed", expect.any(String)],
+          ]),
+        );
+        expect(read()).toEqual(before);
+        expect(yield* fs.exists(worktree)).toBe(false);
+        expect(yield* fs.exists(third)).toBe(false);
+        yield* service.runNow;
+        expect(read()).toEqual(before);
+        expect(keptLogs).toEqual([{ path: holder, reason: "holds Lecturn's own files" }]);
+      }),
+    ),
+  );
+
+  it.live.each([{ linkTurns: false }, { linkTurns: true }])(
+    "keeps the rest when a server starts during the delete, and says so (link turns: $linkTurns)",
+    ({ linkTurns }) =>
+      runWithStateIn("unused", ({ keptLogs }) =>
+        Effect.gen(function* () {
+          if (linkTurns && !symlinksSupported) return;
+          const fs = yield* FileSystem.FileSystem;
+          const config = yield* ServerConfig.ServerConfig;
+          yield* fs.makeDirectory(config.worktreesDir, { recursive: true });
+          yield* fs.makeDirectory(config.stateDir, { recursive: true });
+          const real = `${yield* fs.realPath(config.worktreesDir)}/feature`;
+          const alias = `${config.baseDir}/alias`;
+          const stateDir = `${real}/.lecturn/dev`;
+          const scope = yield* Scope.make();
+          let starts = true;
+          const startServer = Effect.gen(function* () {
+            starts = false;
+            yield* fs.makeDirectory(stateDir, { recursive: true });
+            yield* holdServerOwnershipLock(`${stateDir}/server-runtime.json`);
+            if (!linkTurns) return;
+            yield* fs.remove(alias);
+            yield* fs.symlink(`${config.baseDir}/elsewhere`, alias);
+          }).pipe(Effect.provideService(Scope.Scope, scope), Effect.orDie);
+          const { service, command, setThreads, setPolicy } = yield* cleanupFixture().pipe(
+            Effect.provideService(FileSystem.FileSystem, {
+              ...fs,
+              // The tracked file goes first.
+              readDirectory: (target, options) =>
+                fs
+                  .readDirectory(target, options)
+                  .pipe(
+                    Effect.map((names) =>
+                      names.toSorted(
+                        (left, right) =>
+                          Number(right === "tracked.txt") - Number(left === "tracked.txt"),
+                      ),
+                    ),
+                  ),
+              remove: (target, options) =>
+                (starts && target === `${real}/tracked.txt` ? startServer : Effect.void).pipe(
+                  Effect.andThen(fs.remove(target, options)),
+                ),
+            }),
+          );
+          const path = linkTurns ? `${alias}/feature` : `${config.worktreesDir}/feature`;
+          if (linkTurns) yield* fs.symlink(config.worktreesDir, alias);
+          setPolicy("tracked-changes");
+          setThreads([shell({ branch: "feature", worktreePath: path })]);
+          const sweep = service.runNow.pipe(
+            Effect.map((report) =>
+              report.entries
+                .filter((entry) => entry.path === path)
+                .map(({ outcome, reason }) => [outcome, reason]),
+            ),
+          );
+          const partly = [
+            ["kept", "Holds Lecturn's own files, and part of it was already removed"],
+          ];
+
+          expect(yield* sweep).toEqual(partly);
+          expect((yield* fs.readDirectory(real)).toSorted()).toEqual([
+            ".git",
+            ".gitignore",
+            ".lecturn",
+          ]);
+          expect(yield* fs.exists(`${stateDir}/server-owner.sqlite`)).toBe(true);
+          if (linkTurns) {
+            yield* fs.remove(alias);
+            yield* fs.symlink(config.worktreesDir, alias);
+          }
+          // Later sweeps keep the rest and list it, also once the server has stopped.
+          expect(yield* sweep).toEqual([["kept", "Holds Lecturn's own files"]]);
+          yield* Scope.close(scope, Exit.void);
+          expect(yield* sweep).toEqual([["kept", "Has uncommitted changes (1 file)"]]);
+          expect(keptLogs).toEqual([
+            { path, reason: "holds Lecturn's own files, and part of it was already removed" },
+            { path, reason: "holds Lecturn's own files" },
+          ]);
+
+          // With its files back, the worktree goes like any other.
+          yield* command(real, ["checkout", "--", "."]);
+          expect(yield* sweep).toEqual([["removed", expect.any(String)]]);
+          expect(yield* fs.exists(real)).toBe(false);
+        }),
+      ),
+  );
+
+  it.live.each(["a server starts in it", "the folder goes"] as const)(
+    "reports what is left when, after the ignored files went, %s",
+    (what) =>
+      runWithStateIn("unused", () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const config = yield* ServerConfig.ServerConfig;
+          yield* fs.makeDirectory(config.worktreesDir, { recursive: true });
+          yield* fs.makeDirectory(config.stateDir, { recursive: true });
+          const path = `${yield* fs.realPath(config.worktreesDir)}/feature`;
+          const stateDir = `${path}/.lecturn/dev`;
+          const scope = yield* Effect.scope;
+          let starts = false;
+          let spaceAsked = false;
+          const { service, command, repo, setThreads, setPolicy } = yield* cleanupFixture().pipe(
+            Effect.provideService(FileSystem.FileSystem, {
+              ...fs,
+              // The last question about a Stave space comes right before the removal looks.
+              lstat: (target) =>
+                fs.exists(`${path}/dist`).pipe(
+                  Effect.tap((built) =>
+                    Effect.sync(() => {
+                      if (!built && target === `${path}/.stave.yaml`) spaceAsked = true;
+                    }),
+                  ),
+                  Effect.andThen(fs.lstat(target)),
+                ),
+              realPath: (target) =>
+                Effect.gen(function* () {
+                  if (starts && spaceAsked && target === path) {
+                    starts = false;
+                    if (what === "the folder goes") {
+                      yield* fs.rename(path, `${path}-gone`);
+                      return yield* fs.realPath(target);
+                    }
+                    yield* fs.makeDirectory(stateDir, { recursive: true });
+                    yield* holdServerOwnershipLock(`${stateDir}/server-runtime.json`).pipe(
+                      Effect.provideService(Scope.Scope, scope),
+                      Effect.orDie,
+                    );
+                  }
+                  return yield* fs.realPath(target);
+                }),
+            }),
+          );
+          yield* fs.makeDirectory(`${path}/dist`);
+          yield* fs.writeFileString(`${path}/dist/out.js`, "built");
+          starts = true;
+          setPolicy("tracked-changes");
+          setThreads([shell({ branch: "feature", worktreePath: path })]);
+
+          const report = yield* service.runNow;
+
+          const result = report.entries.find((entry) => entry.path === path);
+          if (what === "the folder goes") {
+            expect(result?.outcome).toBe("removed");
+            expect(yield* fs.exists(`${path}-gone`)).toBe(true);
+            const { stdout } = yield* command(repo, ["worktree", "list", "--porcelain"]);
+            expect(stdout).not.toContain("/feature");
+            return;
+          }
+          expect(result).toMatchObject({
+            outcome: "kept",
+            reason: "Holds Lecturn's own files, and part of it was already removed",
+          });
+          expect(yield* fs.exists(`${path}/tracked.txt`)).toBe(true);
+        }),
+      ),
+  );
+
+  it.live.each(["uncommitted", "tracked-changes", "a checkout of a task folder"] as const)(
+    "stays whole while a server runs from a folder directly below it: %s",
+    (what) =>
+      runWithStateIn("unused", () =>
+        Effect.gen(function* () {
+          const config = yield* ServerConfig.ServerConfig;
+          const { service, fs, repo, worktree, setTaskFolders, setThreads, setPolicy } =
+            yield* cleanupFixture();
+          yield* fs.makeDirectory(config.stateDir, { recursive: true });
+          if (what !== "uncommitted") setPolicy("tracked-changes");
+          // An ignored folder, which goes with the worktree or with git clean.
+          const stateDir = `${worktree}/dist/userdata`;
+          yield* fs.makeDirectory(stateDir, { recursive: true });
+          yield* holdServerOwnershipLock(`${stateDir}/server-runtime.json`);
+          const before = readFolderState(worktree);
+          const root = `${config.worktreesDir}/task`;
+          if (what === "a checkout of a task folder") {
+            yield* fs.makeDirectory(root);
+            setTaskFolders({
+              find: () =>
+                Effect.succeed({
+                  root,
+                  projectId: ProjectId.make("project-1"),
+                  anchor: repo,
+                  projectRoot: repo,
+                  projectPath: root,
+                  projectIsWorktree: false,
+                  repositories: [],
+                }),
+              remove: ({ inspect }) =>
+                inspect!({ worktreePath: worktree, repositoryPath: repo }).pipe(
+                  Effect.map(({ keep }) => ({
+                    removed: [],
+                    kept: [{ path: worktree, reason: keep ?? "" }],
+                  })),
+                ),
+            });
+            setThreads([shell({ branch: "feature", worktreePath: root })]);
+          }
+
+          const report = yield* service.runNow;
+
+          expect(report.entries.find((entry) => entry.path === worktree)).toMatchObject({
+            outcome: "kept",
+            reason: "Holds Lecturn's own files",
+          });
+          expect(readFolderState(worktree)).toEqual(before);
+        }),
+      ),
+  );
+
+  it.live.each(
+    (["uncommitted-changes", "tracked-changes"] as const).flatMap((rule) =>
+      ["sub/userdata", ".lecturn"].map((below) => ({ rule, below })),
+    ),
+  )(
+    "looks below each checkout of a task folder before its remove command: $below, rule $rule",
+    ({ rule, below }) =>
+      runWithStateIn("unused", () =>
+        Effect.gen(function* () {
+          const config = yield* ServerConfig.ServerConfig;
+          const { service, fs, command, setTaskFolders, setThreads, setPolicy } =
+            yield* cleanupFixture();
+          yield* fs.makeDirectory(config.stateDir, { recursive: true });
+          setPolicy(rule);
+          const shop = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+          const ran = `${shop}/ran`;
+          const each = (git: string) =>
+            `for name in api web; do git -C "$LECTURN_PROJECT_ROOT/$name" worktree ${git}; done`;
+          const repositories = yield* Effect.forEach(
+            ["api", "web"],
+            Effect.fnUntraced(function* (name) {
+              const folder = `${shop}/${name}`;
+              yield* fs.makeDirectory(folder);
+              yield* command(folder, ["init", "-b", "main"]);
+              yield* command(folder, ["config", "user.email", "cleanup@example.test"]);
+              yield* command(folder, ["config", "user.name", "Cleanup test"]);
+              yield* fs.writeFileString(`${folder}/.gitignore`, "sub/\n.lecturn/\n");
+              yield* command(folder, ["add", "."]);
+              yield* command(folder, ["commit", "-m", "initial"]);
+              return { name, path: folder };
+            }),
+          );
+          yield* fs.writeFileString(
+            `${shop}/lecturn.json`,
+            JSON.stringify({
+              worktreeLayout: {
+                create: `mkdir -p "$LECTURN_WORKTREE_PROJECT_PATH" && ${each(`add -q -b "$LECTURN_WORKTREE_BRANCH" "$LECTURN_WORKTREE_PROJECT_PATH/$name"`)}`,
+                remove: `echo remove >> "${ran}"; ${each(`remove --force "$LECTURN_WORKTREE_PROJECT_PATH/$name"`)}`,
+              },
+            }),
+          );
+          const context = yield* Layer.build(
+            layerTaskFoldersWithGit({
+              workspaceRoot: shop,
+              trackedFolders: repositories,
+              thread: null,
+            }).pipe(Layer.provide(NodeCrypto.layer)),
+          );
+          yield* approveLayoutCommands.pipe(Effect.provide(context));
+          const taskFolders = Context.get(context, TaskFolders.TaskFolders);
+          const plan = yield* taskFolders.plan({ projectId: ProjectId.make("project-1") });
+          const { taskFolder } = yield* taskFolders.create({
+            plan: plan!,
+            branch: "task",
+            projectStart: { refName: "main", baseRefName: "main" },
+            startFromOrigin: false,
+            projectCommands: "permitted",
+          });
+          const { root } = taskFolder;
+          const web = taskFolder.repositories.find((entry) => entry.name === "web")!;
+          const stateDir = `${web.worktreePath}/${below}`;
+          yield* fs.makeDirectory(stateDir, { recursive: true });
+          setTaskFolders(taskFolders);
+          setThreads([shell({ branch: "task", worktreePath: root })]);
+          const sweep = service.runNow.pipe(
+            Effect.map((report) =>
+              report.entries
+                .filter((entry) => entry.path?.startsWith(root))
+                .map(({ path, outcome, reason }) => [path, outcome, reason]),
+            ),
+          );
+          const read = () => [root, `${shop}/api/.git`, `${shop}/web/.git`].map(readFolderState);
+
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              yield* holdServerOwnershipLock(`${stateDir}/server-runtime.json`);
+              const before = read();
+              expect(yield* sweep).toEqual([[root, "kept", "Holds Lecturn's own files"]]);
+              expect(read()).toEqual(before);
+              expect(yield* fs.exists(ran)).toBe(false);
+              expect(yield* taskFolders.find(root)).toEqual(taskFolder);
+            }),
+          );
+
+          // The server has stopped: only a checkout's own dev home goes with it.
+          const goes = below === ".lecturn";
+          yield* sweep;
+          expect(yield* fs.exists(stateDir)).toBe(!goes);
+          expect(yield* fs.exists(ran)).toBe(goes);
+        }),
+      ),
+  );
+
+  it.live("keeps a task folder whole", () =>
+    runWithStateIn("task", ({ holder }) =>
+      Effect.gen(function* () {
+        const { service, fs, repo, setTaskFolders, setThreads } = yield* cleanupFixture();
+        yield* fs.makeDirectory(`${holder}/dist/home/userdata`, { recursive: true });
+        let removals = 0;
+        setTaskFolders({
+          find: () =>
+            Effect.succeed({
+              root: holder,
+              projectId: ProjectId.make("project-1"),
+              anchor: repo,
+              projectRoot: repo,
+              projectPath: holder,
+              projectIsWorktree: false,
+              repositories: [],
+            }),
+          remove: () =>
+            Effect.sync(() => {
+              removals += 1;
+              return { removed: [], kept: [] };
+            }),
+        });
+        setThreads([shell({ branch: "task", worktreePath: holder })]);
+
+        const report = yield* service.runNow;
+
+        expect(report.entries.find((entry) => entry.path === holder)).toMatchObject({
+          outcome: "kept",
+          reason: "Holds Lecturn's own files",
+        });
+        expect(removals).toBe(0);
+      }),
+    ),
+  );
+});
 
 it.live("removes a task folder's clean worktrees and keeps the one with uncommitted work", () =>
   runCleanupTest(
