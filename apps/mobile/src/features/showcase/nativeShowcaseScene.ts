@@ -11,7 +11,13 @@ const SHOWCASE_SCENES = [
   "pr-watch",
   "agent-activity",
 ] as const;
-export type ShowcaseScene = (typeof SHOWCASE_SCENES)[number];
+// Capture-only (not for merge): "d2-..." is a thread of scripts/capture-d2-fixture.ts with that id.
+export type D2Scene = `d2-${string}`;
+export type ShowcaseScene = (typeof SHOWCASE_SCENES)[number] | D2Scene;
+
+export function isD2Scene(scene: string | null | undefined): scene is D2Scene {
+  return scene?.startsWith("d2-") === true;
+}
 
 export type ShowcaseOrientation = "portrait" | "landscape";
 
@@ -59,6 +65,7 @@ export function getNativeShowcasePairingUrls(): ReadonlyArray<string> {
 export function getNativeShowcaseScene(): ShowcaseScene | null {
   try {
     const scene = nativeShowcaseControls()?.getShowcaseScene?.()?.trim();
+    if (isD2Scene(scene)) return scene;
     return SHOWCASE_SCENES.find((candidate) => candidate === scene) ?? null;
   } catch {
     return null;

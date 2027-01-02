@@ -38,19 +38,22 @@ import {
 
 const REPO_ROOT = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
 const MOBILE_ROOT = NodePath.join(REPO_ROOT, "apps/mobile");
-const ANDROID_PACKAGE = "com.cloudgatherer.lecturn";
+export const ANDROID_PACKAGE = "com.cloudgatherer.lecturn";
 const APP_SCHEME = "lecturn";
 // expo-dev-launcher strips these off the launch URL and applies them to the dev
 // menu before the app loads, keeping captures free of dev chrome. An iOS
 // --initialUrl launch honors only the reserved __expo_ names.
 const DEV_CLIENT_LAUNCH_FLAGS =
   "__expo_disable_onboarding=1&__expo_disable_fab=1&__expo_disable_auto_launch=1";
-const IOS_READY_FILENAME = "LecturnShowcaseReadyScene";
-const SERVER_HOST = "0.0.0.0";
+export const IOS_READY_FILENAME = "LecturnShowcaseReadyScene";
+// Capture-only: the simulator reaches the made-up servers on the Mac itself.
+const SERVER_HOST = NodeProcess.env.LECTURN_CAPTURE_D2 === "1" ? "127.0.0.1" : "0.0.0.0";
 const IOS_SIMULATOR_ARCH = NodeProcess.arch === "arm64" ? "arm64" : "x86_64";
-const IOS_APP_PATH = NodePath.join(
+// Capture-only: a release app holds its JavaScript and needs no Metro.
+const IOS_RELEASE = NodeProcess.env.LECTURN_SHOWCASE_RELEASE === "1";
+export const IOS_APP_PATH = NodePath.join(
   MOBILE_ROOT,
-  ".showcase/ios-derived-data/Build/Products/Debug-iphonesimulator/Lecturn.app",
+  `.showcase/ios-derived-data/Build/Products/${IOS_RELEASE ? "Release" : "Debug"}-iphonesimulator/Lecturn.app`,
 );
 const ANDROID_APK_PATH = NodePath.join(
   MOBILE_ROOT,
@@ -84,7 +87,8 @@ const MOBILE_BUILD_ENV = {
     (NodeProcess.platform === "darwin"
       ? "/Applications/Android Studio.app/Contents/jbr/Contents/Home"
       : undefined),
-  NODE_ENV: "development",
+  NODE_ENV: IOS_RELEASE ? "production" : "development",
+  ...(IOS_RELEASE ? { EXPO_PUBLIC_SHOWCASE: "1", LECTURN_MOBILE_UPDATES_ENABLED: "0" } : {}),
 };
 
 interface CliOptions {
@@ -473,7 +477,7 @@ function spawnProcess(
   });
 }
 
-async function runCommand(
+export async function runCommand(
   command: string,
   args: ReadonlyArray<string>,
   options: NodeChildProcess.SpawnOptions = {},
@@ -495,7 +499,7 @@ async function runCommand(
   });
 }
 
-async function commandOutput(
+export async function commandOutput(
   command: string,
   args: ReadonlyArray<string>,
   options: NodeChildProcess.ExecFileOptions = {},
@@ -513,7 +517,7 @@ async function commandOutput(
   });
 }
 
-function delay(milliseconds: number): Promise<void> {
+export function delay(milliseconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
@@ -694,14 +698,14 @@ export async function startShowcaseEnvironments(
       labelProbeDirectory,
     );
     track(server);
-    await waitForPort(port, `${environment.label} server`);
+    await waitForPort(port, `${environment.label} server`, 240_000);
     await seedShowcaseEnvironment({ baseDir, projectIds: environment.projectIds });
     // Legacy fixture threads are imported into V2 during server startup.
     await stopProcess(server);
     const start = () =>
       startShowcaseServer(baseDir, workspaceRoot, port, shellPath, labelProbeDirectory);
     track(start());
-    await waitForPort(port, `${environment.label} seeded server`);
+    await waitForPort(port, `${environment.label} seeded server`, 240_000);
     // The server begins listening before the ServerEnvironment layer
     // persists the environment id, so poll rather than read once.
     const environmentId = await waitForFileContent(
@@ -834,12 +838,21 @@ async function waitForResponsiveMetro(host: string, config: ShowcaseConfig): Pro
   }
 }
 
-async function buildIos(): Promise<string> {
+export async function buildIos(): Promise<string> {
   const derivedData = NodePath.join(MOBILE_ROOT, ".showcase/ios-derived-data");
-  await runCommand("pnpm", ["exec", "expo", "prebuild", "--clean", "--platform", "ios"], {
-    cwd: MOBILE_ROOT,
-    env: MOBILE_BUILD_ENV,
-  });
+  const started = Date.now();
+  // Capture-only: a runner can lose its network for a moment; prebuild then ends without the workspace.
+  for (let round = 1; round <= 4; round += 1) {
+    await runCommand("pnpm", ["exec", "expo", "prebuild", "--clean", "--platform", "ios"], {
+      cwd: MOBILE_ROOT,
+      env: MOBILE_BUILD_ENV,
+    }).catch((error: unknown) => NodeProcess.stdout.write(`prebuild ${round}: ${String(error)}\n`));
+    if (await existingArtifact(NodePath.join(MOBILE_ROOT, "ios/Lecturn.xcworkspace"))) break;
+    NodeProcess.stdout.write(`prebuild ${round} left no workspace, again in 60 s\n`);
+    await delay(60_000);
+  }
+  const compiling = Date.now();
+  NodeProcess.stdout.write(`prebuild and pods ${Math.round((compiling - started) / 1_000)} s\n`);
   await runCommand(
     "xcodebuild",
     [
@@ -848,7 +861,7 @@ async function buildIos(): Promise<string> {
       "-scheme",
       "Lecturn",
       "-configuration",
-      "Debug",
+      IOS_RELEASE ? "Release" : "Debug",
       "-sdk",
       "iphonesimulator",
       "-derivedDataPath",
@@ -860,6 +873,7 @@ async function buildIos(): Promise<string> {
     ],
     { cwd: MOBILE_ROOT, env: MOBILE_BUILD_ENV },
   );
+  NodeProcess.stdout.write(`xcodebuild ${Math.round((Date.now() - compiling) / 1_000)} s\n`);
   return IOS_APP_PATH;
 }
 
@@ -949,7 +963,7 @@ async function iosSimulatorDataPath(udid: string): Promise<string> {
 }
 
 // Apple Intelligence posts persistent first-boot banners; mark readiness and clear queued CoreFollowUp notices.
-async function suppressIosSystemFollowUps(udid: string): Promise<void> {
+export async function suppressIosSystemFollowUps(udid: string): Promise<void> {
   const dataPath = await iosSimulatorDataPath(udid);
   const preferences = NodePath.join(dataPath, "Library/Preferences");
   await NodeFSP.mkdir(preferences, { recursive: true });
@@ -971,7 +985,10 @@ async function suppressIosSystemFollowUps(udid: string): Promise<void> {
   });
 }
 
-async function normalizeIosSimulator(appearance: ShowcaseAppearance, udid: string): Promise<void> {
+export async function normalizeIosSimulator(
+  appearance: ShowcaseAppearance,
+  udid: string,
+): Promise<void> {
   await runCommand("xcrun", ["simctl", "ui", udid, "appearance", appearance]);
   // Disable always-on dimming so lock-screen wake can distinguish off from fully lit.
   await runCommand("xcrun", [
@@ -1051,7 +1068,7 @@ async function ensureIosFullScreenAppsMode(udid: string): Promise<void> {
   }
 }
 
-async function iosAppContainer(udid: string): Promise<string> {
+export async function iosAppContainer(udid: string): Promise<string> {
   return (
     await commandOutput("xcrun", ["simctl", "get_app_container", udid, ANDROID_PACKAGE, "data"])
   ).trim();
@@ -1090,7 +1107,7 @@ async function iosDevLauncherVisible(udid: string): Promise<boolean> {
  * the job ends: what the screen showed, its accessibility tree, the app log,
  * and what the host was busy with.
  */
-async function collectIosDiagnostics(udid: string, label: string): Promise<void> {
+export async function collectIosDiagnostics(udid: string, label: string): Promise<void> {
   const directory = NodeProcess.env.LECTURN_SHOWCASE_DIAGNOSTICS_DIR;
   if (!directory) return;
   await NodeFSP.mkdir(directory, { recursive: true });

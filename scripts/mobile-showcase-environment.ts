@@ -6,6 +6,7 @@ import * as NodeSqlite from "node:sqlite";
 import * as NodeUtil from "node:util";
 
 import { BUILD_MIGRATION_HEAD } from "../apps/server/src/persistence/databaseMigrationHead.ts";
+import { D2_THREADS } from "./capture-d2-fixture.ts";
 
 const execFile = NodeUtil.promisify(NodeChildProcess.execFile);
 
@@ -622,7 +623,12 @@ export async function seedShowcaseEnvironment(input: {
   );
   const projects = SHOWCASE_PROJECTS.filter((project) => selectedProjectIds.has(project.id));
   if (projects.length === 0) throw new Error("At least one showcase project must be selected.");
-  const threads = SHOWCASE_THREADS.filter((thread) => selectedProjectIds.has(thread.projectId));
+  // Capture-only: the threads of capture-d2.ts.
+  const captured = process.env.LECTURN_CAPTURE_D2 === "1" ? D2_THREADS : [];
+  const threads = [
+    ...SHOWCASE_THREADS,
+    ...(captured as unknown as ReadonlyArray<(typeof SHOWCASE_THREADS)[number]>),
+  ].filter((thread) => selectedProjectIds.has(thread.projectId));
   const workspaceBase = NodePath.join(input.baseDir, "workspace");
   const workspaceRoots = new Map(
     projects.map(

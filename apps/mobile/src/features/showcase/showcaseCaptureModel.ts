@@ -12,7 +12,10 @@ function sceneFromPathname(pathname: string): ShowcaseScene | null {
   if (routePath.startsWith("/pr-watches/")) return "pr-watch";
   if (routePath.endsWith("/terminal")) return "terminal";
   if (routePath.endsWith("/review")) return "review";
-  if (routePath.startsWith("/threads/")) return "thread";
+  if (routePath.startsWith("/threads/")) {
+    const threadId = routePath.split("/").at(-1) ?? "";
+    return threadId.startsWith("d2-") ? (threadId as ShowcaseScene) : "thread";
+  }
   if (routePath === "/") return "threads";
   return null;
 }

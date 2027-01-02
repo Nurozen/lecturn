@@ -34,9 +34,16 @@ on:
           - ember
           - iris
           - all
+      ios_app_run:
+        description: "Capture-only: run id whose built app is used again when it fits"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
+  # Capture-only: reads the app artifact of an earlier run.
+  actions: read
 
 env:
   NODE_OPTIONS: --max-old-space-size=8192
@@ -49,11 +56,10 @@ jobs:
     runs-on: macos-26
     # Capturing every palette multiplies the device matrix by six, and only the
     # one native build is shared between them.
-    timeout-minutes: ${{ inputs.theme == 'all' && 360 || 150 }}
+    timeout-minutes: 350
     env:
-      # The hosted image's Xcode has no iPhone Duo simulator; capture Duo locally.
-      SHOWCASE_IOS_DEVICES: --device iphone-6.9 --device iphone-6.5 --device ipad-13
-      LECTURN_SHOWCASE_DIAGNOSTICS_DIR: ${{ github.workspace }}/artifacts/ios-diagnostics
+      LECTURN_CAPTURE_D2: "1"
+      LECTURN_SHOWCASE_RELEASE: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -81,40 +87,146 @@ jobs:
           echo "$vp_pnpm_bin" >> "$GITHUB_PATH"
           "$vp_pnpm_bin/pnpm" --version
 
-      - name: Install AXe
-        # Locks the simulator and answers the notification prompt for the
-        # agent-activity scene.
-        # Homebrew refuses third-party tap formulae until they are trusted;
-        # older releases have no trust command and install them as is.
+      - name: Vendor enriched-markdown grammars (capture-only)
         run: |
-          brew tap cameroncooke/axe
-          if brew commands | grep -qx trust; then brew trust --formula cameroncooke/axe/axe; fi
-          brew install cameroncooke/axe/axe
-          axe --version
+          d=$(node -p "require('path').dirname(require.resolve('react-native-enriched-markdown/package.json',{paths:['apps/mobile']}))")
+          ok=0
+          for i in $(seq 1 12); do
+            out=$(cd "$d" && npm run postinstall 2>&1) || true
+            if ! echo "$out" | grep -q "WARNING: vendor-grammars"; then ok=1; echo "grammars ok (attempt $i)"; break; fi
+            echo "attempt $i: vendor-grammars failed"; sleep 30
+          done
+          [ $ok = 1 ]
 
-      - name: Capture iOS showcase
-        run: pnpm screenshots:mobile $SHOWCASE_IOS_DEVICES --appearance "${{ inputs.appearance }}" --theme "${{ inputs.theme }}"
+      - name: Retry enriched-markdown native assets (capture-only)
+        run: |
+          d=$(node -p "require('path').dirname(require.resolve('react-native-enriched-markdown/package.json',{paths:['apps/mobile']}))")
+          for i in $(seq 1 10); do
+            if [ -d "$d/ios/vendor/RaTeX.xcframework" ] && ls -a "$d/ios/vendor" | grep -q stamp; then echo "assets ok"; break; fi
+            (cd "$d" && npm run postinstall) || true
+            sleep 20
+          done
 
-      - name: Validate App Store Connect assets
-        run: pnpm screenshots:mobile $SHOWCASE_IOS_DEVICES --appearance "${{ inputs.appearance }}" --theme "${{ inputs.theme }}" --validate-only
+      - name: Install AXe
+        # Capture-only: pinned, because 2.3.0 refuses most scripted taps.
+        run: |
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/axe.tgz" https://github.com/cameroncooke/AXe/releases/download/v2.2.0/AXe-macOS-v2.2.0-universal.tar.gz
+          echo "456772eeec29cc3a4bcdf7f8fa46dfea39aa5e21350feea027e7e7c2f1c76922  $RUNNER_TEMP/axe.tgz" | shasum -a 256 -c
+          mkdir -p "$RUNNER_TEMP/axe" && tar -xzf "$RUNNER_TEMP/axe.tgz" -C "$RUNNER_TEMP/axe"
+          echo "$RUNNER_TEMP/axe" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/axe/axe" --version
 
-      - name: Upload iOS diagnostics
-        if: failure()
+      - name: Look at the Mac (capture-only)
+        run: bash scripts/capture-d2.sh check
+
+      - name: Made-up threads on a server, before the long build (capture-only)
+        timeout-minutes: 15
+        run: node scripts/capture-d2.ts seeds
+
+      - name: App of an earlier run (capture-only)
+        id: app
+        if: inputs.ios_app_run != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IOS_APP_RUN: ${{ inputs.ios_app_run }}
+        run: bash scripts/capture-d2.sh app-get "$IOS_APP_RUN"
+
+      - name: Build the app once (capture-only)
+        id: build
+        if: steps.app.outcome != 'success'
+        timeout-minutes: 150
+        run: |
+          node scripts/capture-d2.ts build
+          bash scripts/capture-d2.sh app-pack
+
+      - name: Keep the app (capture-only)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ios-diagnostics
-          path: artifacts/ios-diagnostics/
+          name: capture-d2-app
+          path: ${{ runner.temp }}/capture-app-out/
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Upload iOS screenshots
+      - name: Capture small phone, picture 1
+        if: ${{ !cancelled() && (steps.app.outcome == 'success' || steps.build.outcome == 'success') }}
+        timeout-minutes: 30
+        run: node scripts/capture-d2.ts part small 1
+
+      - name: Upload pictures and results, part 1
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: app-store-connect-screenshots
-          path: artifacts/app-store/screenshots/apple/
-          if-no-files-found: warn
+          name: capture-d2-pictures
+          path: artifacts/capture-d2/
+          if-no-files-found: ignore
           retention-days: 14
+          overwrite: true
+
+      - name: Capture normal phone, pictures 2 3 6 8 5
+        if: ${{ !cancelled() && (steps.app.outcome == 'success' || steps.build.outcome == 'success') }}
+        timeout-minutes: 60
+        run: node scripts/capture-d2.ts part normal 2 3 6 8 5
+
+      - name: Upload pictures and results, part 2
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: capture-d2-pictures
+          path: artifacts/capture-d2/
+          if-no-files-found: ignore
+          retention-days: 14
+          overwrite: true
+
+      - name: Capture small phone, pictures 9 4 7
+        if: ${{ !cancelled() && (steps.app.outcome == 'success' || steps.build.outcome == 'success') }}
+        timeout-minutes: 45
+        run: node scripts/capture-d2.ts part small 9 4 7
+
+      - name: Upload pictures and results, part 3
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: capture-d2-pictures
+          path: artifacts/capture-d2/
+          if-no-files-found: ignore
+          retention-days: 14
+          overwrite: true
+
+      - name: Capture normal phone, pictures 11 12
+        if: ${{ !cancelled() && (steps.app.outcome == 'success' || steps.build.outcome == 'success') }}
+        timeout-minutes: 40
+        run: node scripts/capture-d2.ts part normal 11 12
+
+      - name: Upload pictures and results, part 4
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: capture-d2-pictures
+          path: artifacts/capture-d2/
+          if-no-files-found: ignore
+          retention-days: 14
+          overwrite: true
+
+      - name: Capture second look at what was not shown
+        if: ${{ !cancelled() && (steps.app.outcome == 'success' || steps.build.outcome == 'success') }}
+        timeout-minutes: 50
+        run: node scripts/capture-d2.ts retry
+
+      - name: Upload pictures and results, part 5
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: capture-d2-pictures
+          path: artifacts/capture-d2/
+          if-no-files-found: ignore
+          retention-days: 14
+          overwrite: true
+
+      - name: Shown and not shown
+        if: always()
+        run: node scripts/capture-d2.ts summary
 
   android:
     name: Android phone, 7-inch tablet, and 10-inch tablet

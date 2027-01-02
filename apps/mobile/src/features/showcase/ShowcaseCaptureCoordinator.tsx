@@ -17,11 +17,13 @@ import {
   type MobileThemeId,
 } from "../../lib/mobileTheme";
 import { rootNavigationRef } from "../../lib/rootNavigation";
+import { scopedThreadKey } from "../../lib/scopedEntities";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { environmentProjects } from "../../state/projects";
 import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
 import { environmentThreadShells } from "../../state/threads";
+import { setComposerDraftText } from "../../state/use-composer-drafts";
 import { holdEditingQueuedMessage } from "../../state/use-thread-outbox";
 import { workspaceConnections } from "../../state/workspace";
 import { resolveThemeAppearance } from "../settings/appearance/AppearancePreferencesProvider";
@@ -31,6 +33,7 @@ import {
   getNativeShowcasePairingUrls,
   getNativeShowcaseScene,
   getNativeShowcaseTheme,
+  isD2Scene,
   markNativeShowcaseReady,
   type ShowcaseScene,
 } from "./nativeShowcaseScene";
@@ -61,6 +64,12 @@ const SHOWCASE_ENABLED = process.env.EXPO_PUBLIC_SHOWCASE === "1";
 // Native launch requests (pairing links, scene switches) have no change event.
 const NATIVE_POLL_MS = 250;
 const READY_SETTLE_MS = 500;
+// Capture-only: a half sentence in the message box. Typed by the harness, it would hide the keyboard.
+const D2_DRAFTS: Readonly<Record<string, string>> = {
+  "d2-typing": "Please also look at the",
+  "d2-german": "Bitte sieh dir auch",
+  "d2-fold": "When you are done, please",
+};
 
 const readySceneListeners = new Set<() => void>();
 let readyScene: ShowcaseScene | null = null;
@@ -99,6 +108,9 @@ function showcaseNavigationAction(
   environmentId: string,
   rootState: NavigationState,
 ): NavigationAction {
+  if (isD2Scene(scene)) {
+    return selectWorkspaceDetail({ name: "Thread", params: { environmentId, threadId: scene } });
+  }
   const params = { environmentId, threadId: SHOWCASE_THREAD_ID };
   switch (scene) {
     case "threads":
@@ -141,6 +153,8 @@ export function installShowcaseCapture(
   let agentActivity: Run | null = null;
   let lastNavigation: ShowcaseNavigationTarget | null = null;
   let readiness: { key: string; cancel: () => void } | null = null;
+  let preparedD2Scene: string | null = null;
+  let wide = false;
   const isCancelled = (run?: Run) => () => disposed || run?.cancelled === true;
 
   const devMenu = requireOptionalNativeModule<{
@@ -258,6 +272,21 @@ export function installShowcaseCapture(
     });
   };
 
+  const prepareD2Scene = (scene: string, draftKey: string) => {
+    void runAtomCommand(appAtomRegistry, saveMobilePreferences, {
+      language: scene === "d2-german" ? "de" : "en",
+    });
+    const draft = D2_DRAFTS[scene];
+    if (draft !== undefined) setComposerDraftText(draftKey, draft);
+    if (wide !== (scene === "d2-wide")) {
+      wide = !wide;
+      const orientation = wide ? "landscape" : "portrait";
+      void retryShowcaseOperation(async () => applyNativeShowcaseOrientation(orientation), {
+        isCancelled: () => disposed || preparedD2Scene !== scene,
+      });
+    }
+  };
+
   const updateReadiness = (
     key: string | null,
     scene: ShowcaseScene | null,
@@ -316,7 +345,8 @@ export function installShowcaseCapture(
 
     const projects = appAtomRegistry.get(environmentProjects.projectsAtom);
     const threads = appAtomRegistry.get(environmentThreadShells.threadShellsAtom);
-    const showcaseThread = threads.find((thread) => String(thread.id) === SHOWCASE_THREAD_ID);
+    const threadId = isD2Scene(requestedScene) ? requestedScene : SHOWCASE_THREAD_ID;
+    const showcaseThread = threads.find((thread) => String(thread.id) === threadId);
     const hasServerFixture =
       appAtomRegistry.get(workspaceConnections.stateAtom).hasReadyEnvironment &&
       appAtomRegistry.get(workspaceConnections.environmentsAtom).length >= 3 &&
@@ -324,6 +354,16 @@ export function installShowcaseCapture(
       showcaseThread !== undefined;
     if (hasServerFixture && pendingTasks === null) seedPendingTasks();
     const hasFixture = hasServerFixture && pendingTasks?.done === true;
+
+    if (hasFixture && storedPreferences && showcaseThread && isD2Scene(requestedScene)) {
+      if (preparedD2Scene !== requestedScene) {
+        preparedD2Scene = requestedScene;
+        prepareD2Scene(
+          requestedScene,
+          scopedThreadKey(showcaseThread.environmentId, showcaseThread.id),
+        );
+      }
+    }
 
     const navigationReady = rootNavigationRef.isReady();
     const rootState = navigationReady ? rootNavigationRef.getRootState() : undefined;
