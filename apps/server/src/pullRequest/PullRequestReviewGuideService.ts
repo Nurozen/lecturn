@@ -303,7 +303,11 @@ const make = Effect.gen(function* () {
     const directory = yield* Effect.acquireRelease(
       fileSystem.makeTempDirectory({ directory: config.worktreesDir, prefix: "review-guide-" }),
       (made) =>
-        findServerFolder([made], { force: false, childrenOf: [made] }).pipe(
+        findServerFolder([made], {
+          force: false,
+          childrenOf: [made],
+          worktrees: [`${made}/checkout`],
+        }).pipe(
           Effect.flatMap((held) =>
             held === null ? fileSystem.remove(made, { recursive: true }) : Effect.void,
           ),

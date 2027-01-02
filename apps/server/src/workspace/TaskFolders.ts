@@ -1328,7 +1328,10 @@ const make = Effect.gen(function* () {
               Option.isNone(
                 yield* fileSystem.readLink(checkout.worktreePath).pipe(Effect.option),
               ) &&
-              (yield* holdsServerFiles(checkout.worktreePath, { force: false }));
+              (yield* holdsServerFiles(checkout.worktreePath, {
+                force: false,
+                worktrees: [checkout.worktreePath],
+              }));
             if (reason === null || stays)
               created.push({ ...checkout, name: path.basename(repositoryPath) });
             if (reason !== null) refused.push(reason);
@@ -1419,7 +1422,10 @@ const make = Effect.gen(function* () {
                         worktreePath: mapped(empty, repository.path),
                       };
                       return Effect.map(
-                        holdsServerFiles(checkout.worktreePath, { force: false }),
+                        holdsServerFiles(checkout.worktreePath, {
+                          force: false,
+                          worktrees: [checkout.worktreePath],
+                        }),
                         (stays) =>
                           void (stays && created.push({ ...checkout, name: repository.name })),
                       );
@@ -1636,7 +1642,10 @@ const make = Effect.gen(function* () {
           ],
         };
         // A checkout that stays for a server's own files is recorded: a later removal looks at it.
-        const recordOrRelink = holdsServerFiles(worktreePath, { force: false }).pipe(
+        const recordOrRelink = holdsServerFiles(worktreePath, {
+          force: false,
+          worktrees: [worktreePath],
+        }).pipe(
           Effect.flatMap((stays) => (stays ? store.put(updated) : relink)),
           Effect.ignoreCause({ log: true }),
         );

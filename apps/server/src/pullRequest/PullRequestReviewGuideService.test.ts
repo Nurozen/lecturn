@@ -566,6 +566,7 @@ it.layer(layerBase, { excludeTestServices: true })("PullRequestReviewGuideServic
       ? ([{ what: "the worktrees folder was moved and linked", stays: false }] as const)
       : []),
     { what: "a stopped server's files are in it", stays: true },
+    { what: "a server runs one folder below it", stays: true },
     { what: "the server's own folder is not at its place", stays: true },
   ] as const)("its checkout stays: $stays, when $what", ({ what, stays }) =>
     Effect.gen(function* () {
@@ -589,6 +590,10 @@ it.layer(layerBase, { excludeTestServices: true })("PullRequestReviewGuideServic
           case "a stopped server's files are in it":
             yield* fs.makeDirectory(`${cwd}/userdata`);
             yield* Effect.scoped(holdServerOwnershipLock(`${cwd}/userdata/server-runtime.json`));
+            return;
+          case "a server runs one folder below it":
+            yield* fs.makeDirectory(`${cwd}/sub/userdata`, { recursive: true });
+            yield* holdServerOwnershipLock(`${cwd}/sub/userdata/server-runtime.json`);
             return;
           case "the server's own folder is not at its place":
             for (const folder of stateDirs)

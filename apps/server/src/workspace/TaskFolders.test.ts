@@ -1746,6 +1746,75 @@ it.live("keeps a server's own files in a checkout that failed, and reports the f
   ),
 );
 
+it.live.each([
+  { made: "a checkout whose hook failed" },
+  { made: "a clone that the layout command made" },
+  { made: "a repository whose adding failed" },
+])("keeps a server that runs one folder below $made", ({ made }) =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, repository } = yield* fixture;
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const shop = path.join(tmp, "shop");
+      const api = yield* repository("shop/api");
+      const web = yield* repository("shop/web");
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(api, web);
+      // Moved into the checkout while its lock is held, so the server runs there from then on.
+      const running = path.join(tmp, "running");
+      const madeAt = path.join(tmp, "made");
+      const move = `mkdir sub && mv "${running}" sub/userdata && pwd -P > "${madeAt}"`;
+      const failingHook = Effect.gen(function* () {
+        const hook = path.join(web, ".git", "hooks", "post-checkout");
+        yield* fileSystem.writeFileString(hook, `#!/bin/sh\n${move}\nexit 1\n`);
+        yield* fileSystem.chmod(hook, 0o755);
+      });
+      yield* fileSystem.makeDirectory(running);
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* holdServerOwnershipLock(path.join(running, "server-runtime.json"));
+          if (made === "a checkout whose hook failed") {
+            yield* failingHook;
+            yield* Effect.flip(create("feature"));
+          } else if (made === "a clone that the layout command made") {
+            yield* fileSystem.writeFileString(
+              path.join(shop, "lecturn.json"),
+              JSON.stringify({
+                worktreeLayout: {
+                  create: `checkout="$LECTURN_WORKTREE_PROJECT_PATH/web" && mkdir -p "$LECTURN_WORKTREE_PROJECT_PATH" && git clone -q "$LECTURN_PROJECT_ROOT/web" "$checkout" && cd "$checkout" && ${move}`,
+                },
+              }),
+            );
+            yield* approveLayoutCommands;
+            yield* Effect.flip(create("feature"));
+          } else {
+            const { taskFolder } = yield* create("feature", [{ path: api }]);
+            state.thread = { worktreePath: taskFolder.root, branch: "feature" };
+            yield* failingHook;
+            yield* Effect.flip(taskFolders.addRepository({ threadId, repositoryPath: web }));
+          }
+
+          const checkout = (yield* fileSystem.readFileString(madeAt)).trim();
+          assert.isTrue(
+            yield* fileSystem.exists(path.join(checkout, "sub", "userdata", "server-owner.sqlite")),
+          );
+          const recorded = yield* taskFolders.find(checkout);
+          assert.include(recorded?.repositories.map((entry) => entry.repositoryPath) ?? [], web);
+          const removed = yield* Effect.flip(
+            taskFolders.removeIfTaskFolder({
+              path: recorded!.root,
+              force: true,
+              projectCommands: "permitted",
+            }),
+          );
+          assert.equal(removed.reason, "holds_server_files");
+        }),
+      );
+    }),
+  ),
+);
+
 it.live("keeps a repository git will not remove and removes the rest", () =>
   withState((state) =>
     Effect.gen(function* () {
