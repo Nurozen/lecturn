@@ -213,7 +213,14 @@ it.effect.each([
     restoreFiles: true,
     leavesFolder: true,
     createFails: true,
-    serverStarts: true,
+    serverStarts: "userdata",
+  },
+  {
+    order: "cleanup-first",
+    restoreFiles: true,
+    leavesFolder: true,
+    createFails: true,
+    serverStarts: "sub/userdata",
   },
   // Lecturn: a Stave space gets no worktree back, with or without its files.
   { order: "cleanup-first", restoreFiles: true, refused: true },
@@ -236,8 +243,8 @@ it.effect.each([
   readonly renameFails?: boolean;
   readonly serverFiles?: boolean;
   readonly createFails?: boolean;
-  /** The checkout that fails leaves the state folder of another server. */
-  readonly serverStarts?: boolean;
+  /** Where the checkout that fails leaves the state folder of another server. */
+  readonly serverStarts?: string;
   readonly refused?: boolean;
   readonly runtimeMode?: RuntimeMode;
   readonly link?: AuthMcpClientAccess | undefined;
@@ -356,8 +363,8 @@ it.effect.each([
                   calls.push("create");
                   // A person asked for the rollback, but a fenced link still runs no hooks.
                   assert.equal(yield* RepositoryHooks, link === "auto" ? "off" : "run");
-                  if (serverStarts) {
-                    const stateDir = path.join(worktreePath, "userdata");
+                  if (serverStarts !== undefined) {
+                    const stateDir = path.join(worktreePath, serverStarts);
                     yield* fileSystem
                       .makeDirectory(stateDir, { recursive: true })
                       .pipe(Effect.orDie);
@@ -502,9 +509,10 @@ it.effect.each([
         if (createFails) {
           yield* Fiber.join(rollback).pipe(Effect.exit);
           assert.deepEqual(calls, ["cleanup", "prune", "create"]);
-          if (serverStarts) {
+          if (serverStarts !== undefined) {
             // The new folder stays, and the thread names the one that was moved aside.
-            assert.deepEqual(readFolderState(worktreePath).length, 3);
+            // The folder itself, the lock file and the folders down to it.
+            assert.lengthOf(readFolderState(worktreePath), serverStarts.split("/").length + 2);
             const aside = (yield* fileSystem.readDirectory(path.dirname(worktreePath))).filter(
               (name) => name !== "feature",
             );

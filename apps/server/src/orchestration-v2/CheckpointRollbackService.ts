@@ -437,7 +437,10 @@ export const layer: Layer.Layer<
                 (_, exit) =>
                   Exit.isSuccess(exit)
                     ? reportMoved
-                    : holdsServerFiles(worktreePath, { force: false }).pipe(
+                    : holdsServerFiles(worktreePath, {
+                        force: false,
+                        worktrees: [worktreePath],
+                      }).pipe(
                         Effect.filterOrFail(
                           (held) => held === null,
                           (held) => new Error(`The new folder ${held}.`),

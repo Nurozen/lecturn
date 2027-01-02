@@ -522,7 +522,7 @@ export const make = Effect.gen(function* () {
       });
     }
     const keepServerFiles = Effect.gen(function* () {
-      const held = yield* holdsServerFiles(normalized, { force: false });
+      const held = yield* holdsServerFiles(normalized, { force: false, worktrees: [normalized] });
       if (held === null) return;
       return yield* new SourceControlRepositoryError({
         operation: "discardClone",

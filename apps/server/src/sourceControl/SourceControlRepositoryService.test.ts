@@ -22,6 +22,7 @@ import {
 
 import * as ServerConfig from "../config.ts";
 import type { GitCloneProgressLine } from "../project/gitCloneProgress.ts";
+import { holdServerOwnershipLock } from "../serverOwnership.ts";
 import { readFolderState } from "../testUtils/readFolderState.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import type * as SourceControlProvider from "@lecturn/source-control-core/server/SourceControlProvider";
@@ -752,6 +753,28 @@ it.effect("keeps a clone destination with the server's own files", () =>
 
     assert.deepStrictEqual(readFolderState(parent), before);
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.live("keeps a clone destination while a server runs one folder below it", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const parent = yield* fs.makeTempDirectoryScoped({ prefix: "lecturn-source-control-discard-" });
+    const partial = path.join(parent, "partial");
+    const stateDir = path.join(partial, "sub", "userdata");
+    yield* fs.makeDirectory(path.join(partial, ".git"), { recursive: true });
+    yield* fs.makeDirectory(stateDir, { recursive: true });
+    yield* holdServerOwnershipLock(path.join(stateDir, "server-runtime.json"));
+    const before = readFolderState(parent);
+
+    yield* Effect.gen(function* () {
+      const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
+      const error = yield* Effect.flip(service.discardClone(partial));
+      assert.include(error.detail, "holds Lecturn's own files");
+    }).pipe(Effect.provide(layer({})));
+
+    assert.deepStrictEqual(readFolderState(parent), before);
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
 it.live("looks for the server's own files again before each attempt to discard a clone", () =>
