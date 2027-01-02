@@ -4742,3 +4742,518 @@ it.effect("keeps saved usage data when removing a settled checkout", () =>
     }),
   ),
 );
+
+describe("checkouts of a Stave space", () => {
+  const inactive = { worktreeAfterDays: 8 };
+  const heldReason = "Belongs to a Stave space";
+  /** A space with one checkout, beside the fixture's own worktree in the same managed folder. */
+  const spaceFixture = Effect.fn("test.spaceFixture")(function* (
+    rules: Partial<StorageCleanupSettings>,
+  ) {
+    const fixture = yield* cleanupFixture({ ...DEFAULT_SERVER_SETTINGS.storageCleanup, ...rules });
+    const { command, config, repo, service, worktree } = fixture;
+    const { resolve } = yield* Path.Path;
+    const space = `${config.worktreesDir}/space`;
+    const checkout = `${space}/repo`;
+    yield* command(repo, ["worktree", "add", "-b", "in-space", checkout]);
+    const threads = (overrides: Partial<OrchestrationV2ThreadShell> = {}, path = checkout) => [
+      shell({ branch: "feature", worktreePath: worktree, ...overrides }),
+      shell({
+        id: ThreadId.make("in-space"),
+        branch: "in-space",
+        worktreePath: path,
+        lineage: {
+          rootThreadId: ThreadId.make("in-space"),
+          parentThreadId: null,
+          relationshipToParent: null,
+        },
+        ...overrides,
+      }),
+    ];
+    fixture.setThreads(threads());
+    const outcomes = Effect.fn("test.outcomes")(function* (path = checkout) {
+      const { entries } = yield* service.runNow;
+      const of = (target: string) => {
+        const entry = entries.find((candidate) => candidate.path === resolve(target));
+        return entry && { outcome: entry.outcome, reason: entry.reason };
+      };
+      return { checkout: of(path), worktree: of(worktree)?.outcome, entries };
+    });
+    return {
+      ...fixture,
+      space,
+      checkout,
+      manifest: `${space}/.stave.yaml`,
+      threads,
+      outcomes,
+    };
+  });
+  const held = { outcome: "kept", reason: heldReason };
+
+  it.effect.each([
+    { rule: "inactive", rules: inactive },
+    { rule: "settled", rules: { worktreeSettledAfterDays: 1 } },
+    { rule: "unchanged", rules: { worktreeUnchanged: true } },
+    { rule: "archived", rules: { worktreeUnchanged: true } },
+    { rule: "merged", rules: { worktreeOnMerge: true } },
+    { rule: "deleted", rules: { worktreeOnDelete: true } },
+    {
+      rule: "tracked changes",
+      rules: { ...inactive, worktreeKeepWhen: "tracked-changes" as const },
+    },
+  ])("keeps the space's checkout and removes the worktree beside it: $rule", ({ rule, rules }) =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* spaceFixture(rules);
+        const { checkout, command, fs, manifest, repo, threads, worktree } = fixture;
+        yield* fs.writeFileString(manifest, "name: space\n");
+        if (rule === "settled" || rule === "unchanged")
+          fixture.setThreads(threads({ settledAt: at(-5 * DAY_MS), settledOverride: "settled" }));
+        if (rule === "archived") fixture.setThreads(threads({ archivedAt: at(-DAY_MS) }));
+        if (rule === "deleted") {
+          fixture.setDeletedThreads(threads({ deletedAt: at(-DAY_MS) }));
+          fixture.setThreads([]);
+        }
+        if (rule === "merged") {
+          const remote = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-remote-" });
+          yield* command(remote, ["init", "--bare", "-b", "main"]);
+          yield* command(repo, ["remote", "add", "origin", remote]);
+          yield* command(repo, ["push", "origin", "main"]);
+          const merged = yield* Effect.forEach(
+            [
+              [worktree, "feature"],
+              [checkout, "in-space"],
+            ] as const,
+            Effect.fnUntraced(function* ([cwd, branch]) {
+              yield* command(cwd, ["commit", "--allow-empty", "-m", branch]);
+              yield* command(cwd, ["push", "-u", "origin", branch]);
+              const headSha = (yield* command(cwd, ["rev-parse", "HEAD"])).stdout.trim();
+              return [
+                branch,
+                {
+                  number: 7,
+                  title: branch,
+                  url: "https://github.com/example/repo/pull/7",
+                  baseRef: "main",
+                  headRef: branch,
+                  headSha,
+                  state: "merged",
+                  repositoryKey: null,
+                  updatedAt: "2026-06-08T12:00:00.000Z",
+                } as GitManager.GitBranchPullRequest,
+              ] as const;
+            }),
+          );
+          fixture.setBranchPullRequests(Object.fromEntries(merged));
+        }
+        if (rule === "tracked changes") yield* fs.writeFileString(`${checkout}/.env`, "local\n");
+
+        expect(yield* fixture.outcomes()).toMatchObject({ checkout: held, worktree: "removed" });
+        expect(yield* fs.exists(worktree)).toBe(false);
+        expect(yield* fs.readFileString(`${checkout}/tracked.txt`)).toBe("original\n");
+        expect(yield* fs.exists(`${checkout}/.env`)).toBe(rule === "tracked changes");
+        expect((yield* command(checkout, ["branch", "--show-current"])).stdout.trim()).toBe(
+          "in-space",
+        );
+      }),
+    ),
+  );
+
+  it.effect.each(["empty", "broken", "a folder", "a dangling link"] as const)(
+    "counts a manifest that cannot be used as a space: %s",
+    (kind) =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_MS);
+          const fixture = yield* spaceFixture(inactive);
+          const { fs, manifest } = fixture;
+          if (kind === "a dangling link" && !symlinksSupported) return;
+          if (kind === "a folder") yield* fs.makeDirectory(manifest);
+          else if (kind === "a dangling link") yield* fs.symlink(`${manifest}.gone`, manifest);
+          else yield* fs.writeFileString(manifest, kind === "empty" ? "" : "{ not: [yaml");
+          expect(yield* fixture.outcomes()).toMatchObject({ checkout: held, worktree: "removed" });
+          expect(yield* fs.exists(`${fixture.checkout}/tracked.txt`)).toBe(true);
+        }),
+      ),
+  );
+
+  it.effect.each([
+    { refused: "the manifest cannot be read", mode: 0o000, reason: heldReason },
+    { refused: "the space's folder cannot be listed", mode: 0o111, reason: heldReason },
+    {
+      refused: "the space's folder cannot be entered",
+      mode: 0o000,
+      reason: "Could not check for a Stave space",
+    },
+  ])("keeps a checkout when $refused", ({ refused, mode, reason }) =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        // Root and Windows ignore these rights.
+        if ((yield* HostProcess.isWindows) || (yield* HostProcess.UserId) === 0) return;
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* spaceFixture(inactive);
+        const { fs, manifest, space } = fixture;
+        yield* fs.writeFileString(manifest, "name: space\n");
+        const locked = refused.startsWith("the manifest") ? manifest : space;
+        const { mode: before } = yield* fs.stat(locked);
+        const outcomes = yield* Effect.acquireUseRelease(
+          fs.chmod(locked, mode),
+          () => fixture.outcomes(),
+          () => fs.chmod(locked, before & 0o777).pipe(Effect.orDie),
+        );
+        expect(outcomes).toMatchObject({
+          checkout: { outcome: "kept", reason },
+          worktree: "removed",
+        });
+        expect(yield* fs.exists(`${fixture.checkout}/tracked.txt`)).toBe(true);
+      }),
+    ),
+  );
+
+  it.effect.each([
+    { place: "the managed folder", keeps: true },
+    { place: "an outer managed folder", keeps: true },
+    { place: "the folder above the managed folder", keeps: false },
+  ])("looks up to the managed folder: manifest in $place", ({ place, keeps }) =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* spaceFixture(inactive);
+        const { config, fs, space } = fixture;
+        if (place === "an outer managed folder") fixture.setSettings({ worktreesDirectory: space });
+        yield* fs.writeFileString(
+          place.startsWith("the folder above")
+            ? `${config.worktreesDir}/../.stave.yaml`
+            : `${config.worktreesDir}/.stave.yaml`,
+          "name: space\n",
+        );
+        const { checkout, worktree } = yield* fixture.outcomes();
+        expect([checkout?.outcome, worktree]).toEqual(
+          keeps ? ["kept", "kept"] : ["removed", "removed"],
+        );
+        expect(checkout?.reason === heldReason).toBe(keeps);
+        expect(yield* fs.exists(fixture.checkout)).toBe(keeps);
+      }),
+    ),
+  );
+
+  it.effect.each(["the space", "the managed folder"] as const)(
+    "finds the space behind a link to %s",
+    (linked) =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          if (!symlinksSupported) return;
+          yield* TestClock.setTime(NOW_MS);
+          const fixture = yield* spaceFixture(inactive);
+          const { config, fs, manifest, space, threads } = fixture;
+          yield* fs.writeFileString(manifest, "name: space\n");
+          const link =
+            linked === "the space"
+              ? `${config.worktreesDir}/link`
+              : `${yield* fs.makeTempDirectoryScoped()}/link`;
+          yield* fs.symlink(linked === "the space" ? space : config.worktreesDir, link);
+          if (linked === "the managed folder") fixture.setSettings({ worktreesDirectory: link });
+          const path = linked === "the space" ? `${link}/repo` : `${link}/space/repo`;
+          fixture.setThreads(threads({}, path));
+          expect(yield* fixture.outcomes(path)).toMatchObject({
+            checkout: held,
+            worktree: "removed",
+          });
+          expect(yield* fs.exists(`${fixture.checkout}/tracked.txt`)).toBe(true);
+        }),
+      ),
+  );
+
+  it.effect.each(["letter case", "data volume"] as const)(
+    "finds the space under the folder's other name: %s",
+    (kind) =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          if ((yield* HostProcess.Platform) !== "darwin") return;
+          yield* TestClock.setTime(NOW_MS);
+          const fixture = yield* spaceFixture(inactive);
+          const { config, fs, manifest, threads } = fixture;
+          yield* fs.writeFileString(manifest, "name: space\n");
+          const managed =
+            kind === "letter case"
+              ? config.worktreesDir
+              : `/System/Volumes/Data${yield* fs.realPath(config.worktreesDir)}`;
+          const path = `${managed}/${kind === "letter case" ? "SPACE" : "space"}/repo`;
+          // A volume that tells letter case apart has no second name to test.
+          if (!(yield* fs.exists(path))) return;
+          fixture.setSettings({ worktreesDirectory: managed });
+          fixture.setThreads(threads({}, path));
+          expect(yield* fixture.outcomes(path)).toMatchObject({
+            checkout: held,
+            worktree: "removed",
+          });
+          expect(yield* fs.exists(`${fixture.checkout}/tracked.txt`)).toBe(true);
+        }),
+      ),
+  );
+
+  it.effect("keeps a checkout whose manifest appears while it is measured", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* pausedMeasurementFixture({
+          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+          ...inactive,
+        });
+        const run = yield* fixture.service.runNow.pipe(Effect.forkChild);
+        yield* Deferred.await(fixture.measuring);
+        yield* fixture.fs.writeFileString(`${fixture.config.worktreesDir}/.stave.yaml`, "");
+        yield* Deferred.succeed(fixture.resume, undefined);
+        expect((yield* Fiber.join(run)).entries[0]).toMatchObject(held);
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+      }),
+    ),
+  );
+
+  it.effect.each([
+    { moment: "before new and ignored files are cleared", cleared: false },
+    { moment: "after new and ignored files are cleared", cleared: true },
+  ])("keeps a checkout whose manifest appears $moment", ({ cleared }) =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const git = yield* GitVcsDriver.GitVcsDriver;
+        const fs = yield* FileSystem.FileSystem;
+        const { worktreesDir } = yield* ServerConfig.ServerConfig;
+        const appear = fs.writeFileString(`${worktreesDir}/.stave.yaml`, "").pipe(Effect.orDie);
+        const fixture = yield* cleanupFixture({
+          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+          ...inactive,
+          worktreeKeepWhen: "tracked-changes",
+        }).pipe(
+          Effect.provideService(GitVcsDriver.GitVcsDriver, {
+            ...git,
+            execute: (input) =>
+              git
+                .execute(input)
+                .pipe(
+                  Effect.tap(() => (cleared && input.args[0] === "clean" ? appear : Effect.void)),
+                ),
+          }),
+        );
+        yield* fixture.fs.writeFileString(`${fixture.worktree}/.env`, "local\n");
+        if (!cleared) {
+          // The session is asked for before the measurement and, under the lease, after the path.
+          let asked = 0;
+          fixture.setOpenSessionCwd(fixture.worktree);
+          fixture.setSessionLive(false);
+          fixture.setOnLiveCheck(Effect.suspend(() => (++asked === 2 ? appear : Effect.void)));
+        }
+        expect((yield* fixture.service.runNow).entries[0]).toMatchObject(held);
+        expect(yield* fs.exists(`${fixture.worktree}/tracked.txt`)).toBe(true);
+        expect(yield* fs.exists(`${fixture.worktree}/.env`)).toBe(!cleared);
+      }),
+    ),
+  );
+
+  it.effect("keeps a bare repository's checkout", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const git = yield* GitVcsDriver.GitVcsDriver;
+        const fixture = yield* spaceFixture(inactive).pipe(
+          Effect.provideService(GitVcsDriver.GitVcsDriver, {
+            ...git,
+            // Lets Git run inside a bare repository.
+            execute: (input) =>
+              git.execute({ ...input, args: ["-c", "safe.bareRepository=all", ...input.args] }),
+          }),
+        );
+        const { command, fs, manifest, repo, space, threads } = fixture;
+        const { resolve } = yield* Path.Path;
+        const bare = `${yield* fs.makeTempDirectoryScoped()}/repo.git`;
+        yield* command(repo, ["clone", "--bare", repo, bare]);
+        const checkout = `${space}/bare-checkout`;
+        const beside = `${fixture.config.worktreesDir}/beside`;
+        yield* command(bare, ["worktree", "add", "-b", "bare-space", checkout, "main"]);
+        yield* command(bare, ["worktree", "add", "-b", "bare-beside", beside, "main"]);
+        yield* fs.writeFileString(manifest, "name: space\n");
+        const [first, second] = threads();
+        fixture.setThreads([
+          { ...first!, branch: "bare-beside", worktreePath: beside },
+          { ...second!, branch: "bare-space", worktreePath: checkout },
+        ]);
+        const { checkout: outcome, entries } = yield* fixture.outcomes(checkout);
+        expect(outcome).toEqual(held);
+        expect(entries.find((entry) => entry.path === resolve(beside))?.outcome).toBe("removed");
+        expect(yield* fs.exists(`${checkout}/tracked.txt`)).toBe(true);
+      }),
+    ),
+  );
+
+  it.effect("names the space before the checkout's own state", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* spaceFixture(inactive);
+        yield* fixture.fs.writeFileString(fixture.manifest, "name: space\n");
+        yield* fixture.fs.writeFileString(`${fixture.checkout}/tracked.txt`, "edited\n");
+        expect((yield* fixture.outcomes()).checkout).toEqual(held);
+      }),
+    ),
+  );
+
+  it.effect("does not list a space's folders as unused", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* spaceFixture(inactive);
+        const { checkout, fs, manifest, space, worktree } = fixture;
+        const { resolve } = yield* Path.Path;
+        const plain = `${space}/notes`;
+        yield* fs.makeDirectory(plain);
+        yield* fs.writeFileString(manifest, "name: space\n");
+        fixture.setThreads([]);
+        fixture.setStoredWorktreePaths([]);
+        for (const folder of [checkout, plain, worktree]) yield* fs.utimes(folder, 1, 1);
+        expect((yield* fixture.outcomes()).entries.map((entry) => entry.path)).toEqual([
+          resolve(worktree),
+        ]);
+      }),
+    ),
+  );
+
+  it.effect("does not list a folder that holds spaces as unused", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture();
+        const { config, fs, service } = fixture;
+        const { resolve } = yield* Path.Path;
+        fixture.setThreads([]);
+        fixture.setStoredWorktreePaths([]);
+        const spaces = `${config.worktreesDir}/group/spaces`;
+        const plain = `${config.worktreesDir}/group/plain`;
+        for (const folder of [spaces, plain]) {
+          yield* fs.makeDirectory(`${folder}/below`, { recursive: true });
+          yield* fs.writeFileString(`${folder}/file`, "");
+          if (symlinksSupported) yield* fs.symlink(`${folder}/gone`, `${folder}/dangling-link`);
+        }
+        yield* fs.writeFileString(`${spaces}/below/.stave.yaml`, "name: space\n");
+        for (const folder of [spaces, plain]) yield* fs.utimes(folder, 1, 1);
+        const listed = (yield* service.runNow).entries.map((entry) => entry.path);
+        expect(listed).toContain(resolve(plain));
+        expect(listed).not.toContain(resolve(spaces));
+      }),
+    ),
+  );
+
+  /** A task folder holding its project and one tracked repository, both due for cleanup. */
+  const taskFolderFixture = Effect.fn("test.taskFolderFixture")(function* (
+    worktreeKeepWhen: WorktreeKeepWhen,
+  ) {
+    const fixture = yield* cleanupFixture({
+      ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+      ...inactive,
+      worktreeKeepWhen,
+    });
+    const { command, fs, repo, service } = fixture;
+    const { resolve } = yield* Path.Path;
+    // Stored folders are resolved, and the project's own scan finds this one too.
+    const tracked = resolve(repo, "dist", "api");
+    yield* fs.makeDirectory(tracked, { recursive: true });
+    yield* command(tracked, ["init", "-b", "main"]);
+    yield* command(tracked, ["config", "user.email", "cleanup@example.test"]);
+    yield* command(tracked, ["config", "user.name", "Cleanup test"]);
+    yield* fs.writeFileString(`${tracked}/.gitignore`, ".env\n");
+    yield* command(tracked, ["add", "."]);
+    yield* command(tracked, ["commit", "-m", "initial"]);
+    const context = yield* Layer.build(
+      layerTaskFoldersWithGit({
+        workspaceRoot: repo,
+        trackedFolders: [{ name: "api", path: tracked }],
+        thread: null,
+      }).pipe(Layer.provide(NodeCrypto.layer)),
+    );
+    const taskFolders = Context.get(context, TaskFolders.TaskFolders);
+    const plan = yield* taskFolders.plan({ projectId: ProjectId.make("project-1") });
+    const { root } = (yield* taskFolders.create({
+      plan: plan!,
+      branch: "task",
+      projectStart: { refName: "main", baseRefName: "main" },
+      startFromOrigin: false,
+      projectCommands: "permitted",
+    })).taskFolder;
+    fixture.setTaskFolders(taskFolders);
+    fixture.setThreads([shell({ branch: "task", worktreePath: root })]);
+    const api = resolve(root, "dist", "api");
+    yield* fs.writeFileString(`${api}/.env`, "local\n");
+    const heldPaths = service.runNow.pipe(
+      Effect.map(({ entries }) =>
+        entries.flatMap((entry) =>
+          entry.reason === heldReason && entry.outcome === "kept" ? [entry.path] : [],
+        ),
+      ),
+    );
+    return { ...fixture, root, api, heldPaths };
+  });
+
+  it.live.each([
+    { place: "beside the task folder", holds: "root", keepWhen: "uncommitted-changes" },
+    { place: "in the managed folder", holds: "root", keepWhen: "uncommitted-changes" },
+    { place: "in the managed folder", holds: "root", keepWhen: "tracked-changes" },
+    { place: "above its checkout", holds: "api", keepWhen: "uncommitted-changes" },
+    { place: "above the managed folder", holds: null, keepWhen: "uncommitted-changes" },
+  ] as const)(
+    "applies to a task folder with a manifest $place ($keepWhen)",
+    ({ place, holds, keepWhen }) =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const fixture = yield* taskFolderFixture(keepWhen);
+          const { api, config, fs, root } = fixture;
+          const folder = {
+            "beside the task folder": `${root}/..`,
+            "in the managed folder": config.worktreesDir,
+            "above its checkout": `${root}/dist`,
+            "above the managed folder": `${config.worktreesDir}/..`,
+          }[place];
+          yield* fs.writeFileString(`${folder}/.stave.yaml`, "name: space\n");
+          expect(yield* fixture.heldPaths).toEqual(holds === null ? [] : [fixture[holds]]);
+          expect(yield* fs.exists(`${api}/.env`)).toBe(holds !== null);
+          expect(yield* fs.exists(`${root}/tracked.txt`)).toBe(holds !== null);
+        }),
+      ),
+  );
+
+  it.live.each([
+    { moment: "before its checkouts are looked at", holds: "root", cleared: false },
+    { moment: "before new and ignored files are cleared", holds: "api", cleared: false },
+    { moment: "after new and ignored files are cleared", holds: "api", cleared: true },
+  ] as const)("keeps a task folder's checkout whose manifest appears $moment", (row) =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const git = yield* GitVcsDriver.GitVcsDriver;
+        let after = "";
+        let appear: Effect.Effect<void> = Effect.void;
+        const fixture = yield* taskFolderFixture("tracked-changes").pipe(
+          Effect.provideService(GitVcsDriver.GitVcsDriver, {
+            ...git,
+            execute: (input) =>
+              git
+                .execute(input)
+                .pipe(Effect.tap(() => (input.args[0] === after ? appear : Effect.void))),
+          }),
+        );
+        const { api, fs, root } = fixture;
+        const place = row.holds === "root" ? `${root}/..` : `${root}/dist`;
+        appear = fs.writeFileString(`${place}/.stave.yaml`, "").pipe(Effect.orDie);
+        if (row.holds === "root") {
+          // The session is asked for once before the lease and once under it.
+          let asked = 0;
+          fixture.setOpenSessionCwd(root);
+          fixture.setSessionLive(false);
+          fixture.setOnLiveCheck(Effect.suspend(() => (++asked === 2 ? appear : Effect.void)));
+        } else after = row.cleared ? "clean" : "status";
+        expect(yield* fixture.heldPaths).toEqual([fixture[row.holds]]);
+        expect(yield* fs.exists(`${api}/.gitignore`)).toBe(true);
+        expect(yield* fs.exists(`${api}/.env`)).toBe(!row.cleared);
+      }),
+    ),
+  );
+});
