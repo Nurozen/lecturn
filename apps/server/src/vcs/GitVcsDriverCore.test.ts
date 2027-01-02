@@ -7932,7 +7932,9 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         });
         while (
           (yield* racyEntries).length > 0 ||
-          (yield* fs.exists(`${indexPath}.lecturn-refresh`))
+          (yield* fs.readDirectory(path.dirname(indexPath))).some((name) =>
+            name.includes(".lecturn-refresh"),
+          )
         ) {
           yield* Queue.take(indexChanges);
         }
@@ -7985,6 +7987,325 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         assert.isFalse(NodeFS.existsSync(`${indexPath}.lock`));
       }),
     );
+    describe("background refresh of a new worktree's index", () => {
+      const checkoutSecond = Date.UTC(2035, 0, 1) / 1000;
+      // The hook sets the second the checkout ended in, so the refresh always waits it out.
+      const writeCheckoutSecondHook = (cwd: string) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          yield* writeTextFile(
+            cwd,
+            ".git/hooks/post-checkout",
+            '#!/bin/sh\nTZ=UTC touch -t 203501010000.00 $(git ls-files -- README.md) "$(git rev-parse --git-path index)"\n',
+          );
+          yield* fs.chmod(path.join(cwd, ".git/hooks/post-checkout"), 0o755);
+        });
+      const isCopy = (file: string) => file.includes(".lecturn-refresh") && !file.endsWith(".lock");
+      const makeDriver = (stub: (fs: FileSystem.FileSystem) => Partial<FileSystem.FileSystem>) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          return yield* makeGitVcsDriverCore().pipe(
+            Effect.provideService(FileSystem.FileSystem, { ...fs, ...stub(fs) }),
+            Effect.provide(layerServerConfig),
+          );
+        });
+      const indexPathOf = (worktreePath: string) =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          return path.resolve(
+            worktreePath,
+            yield* git(worktreePath, ["rev-parse", "--git-path", "index"]),
+          );
+        });
+      const leftovers = (worktreePath: string) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const names = yield* fs.readDirectory(path.dirname(yield* indexPathOf(worktreePath)));
+          return names.filter((name) => name.includes("lecturn") || name.endsWith(".lock"));
+        });
+
+      it.effect.each(["another path", "the same path"] as const)(
+        "keeps every file when a worktree of the same name was just removed (%s)",
+        (where) =>
+          Effect.gen(function* () {
+            const cwd = yield* makeTmpDir();
+            const { initialBranch } = yield* initRepoWithCommit(cwd);
+            const path = yield* Path.Path;
+            yield* writeCheckoutSecondHook(cwd);
+            const firstAtCopy = yield* Deferred.make<void>();
+            const secondCopied = yield* Deferred.make<void>();
+            const firstEnded = yield* Deferred.make<void>();
+            const secondEnded = yield* Deferred.make<void>();
+            let copies = 0;
+            let stamps = 0;
+            let removals = 0;
+            const driver = yield* makeDriver((fs) => ({
+              copyFile: (from, to) =>
+                isCopy(to) && ++copies === 1
+                  ? Deferred.succeed(firstAtCopy, undefined).pipe(
+                      Effect.andThen(Deferred.await(secondCopied)),
+                      Effect.andThen(fs.copyFile(from, to)),
+                    )
+                  : fs.copyFile(from, to),
+              utimes: (file, atime, mtime) =>
+                fs
+                  .utimes(file, atime, mtime)
+                  .pipe(
+                    Effect.andThen(
+                      isCopy(file) && ++stamps === 1
+                        ? Deferred.succeed(secondCopied, undefined).pipe(
+                            Effect.andThen(Deferred.await(firstEnded)),
+                          )
+                        : Effect.void,
+                    ),
+                  ),
+              remove: (file, options) =>
+                fs
+                  .remove(file, options)
+                  .pipe(
+                    Effect.ensuring(
+                      Effect.suspend(() =>
+                        isCopy(file)
+                          ? Deferred.succeed(++removals === 1 ? firstEnded : secondEnded, undefined)
+                          : Effect.void,
+                      ),
+                    ),
+                  ),
+            }));
+            const firstPath = path.join(yield* makeTmpDir("git-worktrees-"), "ctx");
+            const secondPath =
+              where === "the same path"
+                ? firstPath
+                : path.join(yield* makeTmpDir("git-worktrees-"), "ctx");
+
+            yield* TestClock.setTime(checkoutSecond * 1000 + 500);
+            yield* driver.createWorktree({
+              cwd,
+              path: firstPath,
+              refName: initialBranch,
+              newRefName: "feature/first",
+            });
+            yield* TestClock.adjust("1 second");
+            yield* Deferred.await(firstAtCopy);
+            yield* driver.removeWorktree({ cwd, path: firstPath });
+            yield* TestClock.setTime(checkoutSecond * 1000 + 500);
+            yield* driver.createWorktree({
+              cwd,
+              path: secondPath,
+              refName: initialBranch,
+              newRefName: "feature/second",
+            });
+            const indexPath = yield* indexPathOf(secondPath);
+            const before = NodeFS.statSync(indexPath).ino;
+            yield* TestClock.adjust("1 second");
+            yield* Deferred.await(secondEnded);
+
+            assert.equal(yield* git(secondPath, ["status", "--porcelain"]), "");
+            assert.equal(yield* git(secondPath, ["ls-files"]), "README.md");
+            assert.notEqual(NodeFS.statSync(indexPath).ino, before);
+            assert.deepEqual(yield* leftovers(secondPath), []);
+          }),
+      );
+
+      it.effect.each(["the same path", "another path"] as const)(
+        "refreshes only its own worktree's index when the name was taken over (%s)",
+        (where) =>
+          Effect.gen(function* () {
+            const cwd = yield* makeTmpDir();
+            const { initialBranch } = yield* initRepoWithCommit(cwd);
+            const path = yield* Path.Path;
+            yield* writeCheckoutSecondHook(cwd);
+            const ended = yield* Deferred.make<void>();
+            const driver = yield* makeDriver((fs) => ({
+              remove: (file, options) =>
+                fs
+                  .remove(file, options)
+                  .pipe(
+                    Effect.ensuring(
+                      isCopy(file) ? Deferred.succeed(ended, undefined) : Effect.void,
+                    ),
+                  ),
+            }));
+            const firstPath = path.join(yield* makeTmpDir("git-worktrees-"), "ctx");
+            const takenOverBy =
+              where === "the same path"
+                ? firstPath
+                : path.join(yield* makeTmpDir("git-worktrees-"), "ctx");
+            yield* TestClock.setTime(checkoutSecond * 1000 + 500);
+            yield* driver.createWorktree({
+              cwd,
+              path: firstPath,
+              refName: initialBranch,
+              newRefName: "feature/first",
+            });
+            const indexPath = yield* indexPathOf(firstPath);
+            // Plain Git makes the next ones, so the only refresh is that of the removed worktree.
+            yield* driver.removeWorktree({ cwd, path: firstPath });
+            yield* git(cwd, ["worktree", "add", "--detach", takenOverBy]);
+            if (takenOverBy !== firstPath) {
+              yield* git(cwd, ["worktree", "add", "--detach", firstPath]);
+            }
+            assert.equal(yield* indexPathOf(takenOverBy), indexPath);
+            const before = NodeFS.statSync(indexPath).ino;
+            yield* TestClock.adjust("1 second");
+            yield* Deferred.await(ended);
+
+            assert.equal(NodeFS.statSync(indexPath).ino !== before, takenOverBy === firstPath);
+            assert.equal(yield* git(takenOverBy, ["status", "--porcelain"]), "");
+            assert.deepEqual(yield* leftovers(takenOverBy), []);
+          }),
+      );
+
+      it.effect.each(["before", "during"] as const)(
+        "never swaps in an empty index when its copy disappears %s the refresh",
+        (when) =>
+          Effect.gen(function* () {
+            const cwd = yield* makeTmpDir();
+            const { initialBranch } = yield* initRepoWithCommit(cwd);
+            const path = yield* Path.Path;
+            yield* writeCheckoutSecondHook(cwd);
+            const removedByGit = path.join(yield* makeTmpDir("git-filter-ran-"), "ran");
+            if (when === "during") {
+              // Git runs the filter for a racy file, after it has read the copy.
+              yield* writeTextFile(cwd, ".git/info/attributes", "README.md filter=drop\n");
+              yield* git(cwd, [
+                "config",
+                "filter.drop.clean",
+                `if [ -n "$GIT_INDEX_FILE" ]; then rm "$GIT_INDEX_FILE" && touch '${removedByGit}'; fi; cat`,
+              ]);
+            }
+            const ended = yield* Deferred.make<void>();
+            const driver = yield* makeDriver((fs) => ({
+              utimes: (file, atime, mtime) =>
+                fs
+                  .utimes(file, atime, mtime)
+                  .pipe(
+                    Effect.andThen(
+                      isCopy(file) && when === "before" ? fs.remove(file) : Effect.void,
+                    ),
+                  ),
+              remove: (file, options) =>
+                fs
+                  .remove(file, options)
+                  .pipe(
+                    Effect.ensuring(
+                      isCopy(file) ? Deferred.succeed(ended, undefined) : Effect.void,
+                    ),
+                  ),
+            }));
+            const worktreePath = path.join(yield* makeTmpDir("git-worktrees-"), "vanished");
+            yield* TestClock.setTime(checkoutSecond * 1000 + 500);
+            yield* driver.createWorktree({
+              cwd,
+              path: worktreePath,
+              refName: initialBranch,
+              newRefName: "feature/vanished",
+            });
+            yield* TestClock.adjust("1 second");
+            yield* Deferred.await(ended);
+
+            assert.equal(NodeFS.existsSync(removedByGit), when === "during");
+            assert.equal(yield* git(worktreePath, ["status", "--porcelain"]), "");
+            assert.equal(yield* git(worktreePath, ["ls-files"]), "README.md");
+            assert.deepEqual(yield* leftovers(worktreePath), []);
+          }),
+      );
+
+      it.effect.each(["sparse", "split", "empty"] as const)("keeps a %s index as it is", (kind) =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          const path = yield* Path.Path;
+          if (kind === "empty") {
+            yield* commitInitialRepo(cwd);
+            yield* git(cwd, ["rm", "-q", "README.md"]);
+            yield* git(cwd, ["commit", "-m", "no files"]);
+          } else {
+            yield* initRepoWithCommit(cwd);
+            yield* writeTextFile(cwd, "in/kept.txt", "kept\n");
+            yield* writeTextFile(cwd, "out/deep/left.txt", "left out\n");
+            yield* git(cwd, ["add", "."]);
+            yield* git(cwd, ["commit", "-m", "folders"]);
+            yield* kind === "sparse"
+              ? git(cwd, ["sparse-checkout", "set", "--cone", "--sparse-index", "in"])
+              : git(cwd, ["config", "core.splitIndex", "true"]);
+          }
+          yield* writeCheckoutSecondHook(cwd);
+          const ended = yield* Deferred.make<void>();
+          const driver = yield* makeDriver((real) => ({
+            remove: (file, options) =>
+              real
+                .remove(file, options)
+                .pipe(
+                  Effect.ensuring(isCopy(file) ? Deferred.succeed(ended, undefined) : Effect.void),
+                ),
+          }));
+          const worktreePath = path.join(yield* makeTmpDir("git-worktrees-"), kind);
+          yield* TestClock.setTime(checkoutSecond * 1000 + 500);
+          yield* driver.createWorktree({
+            cwd,
+            path: worktreePath,
+            refName: "HEAD",
+            newRefName: "feature/kind",
+          });
+          const indexPath = yield* indexPathOf(worktreePath);
+          const entries = git(worktreePath, ["ls-files", "--sparse", "--stage", "-t"]);
+          const sharedIndex = git(worktreePath, ["rev-parse", "--shared-index-path"]);
+          const before = { entries: yield* entries, inode: NodeFS.statSync(indexPath).ino };
+          assert.equal(/\tout\/$/mu.test(before.entries), kind === "sparse");
+          assert.equal((yield* sharedIndex) !== "", kind === "split");
+          yield* TestClock.adjust("1 second");
+          yield* Deferred.await(ended);
+
+          assert.equal(yield* entries, before.entries);
+          assert.equal((yield* sharedIndex) !== "", kind === "split");
+          assert.equal(yield* git(worktreePath, ["status", "--porcelain"]), "");
+          // Without entries there is nothing to refresh, so that index stays the same file.
+          const swapped = NodeFS.statSync(indexPath).ino !== before.inode;
+          assert.equal(swapped, kind !== "empty");
+          assert.deepEqual(yield* leftovers(worktreePath), []);
+        }),
+      );
+
+      it.effect("leaves no copy and no lock behind when the server stops during the refresh", () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          const { initialBranch } = yield* initRepoWithCommit(cwd);
+          const path = yield* Path.Path;
+          yield* writeCheckoutSecondHook(cwd);
+          const refreshing = yield* Deferred.make<void>();
+          const serverScope = yield* Scope.make();
+          const driver = yield* makeDriver((fs) => ({
+            // Stands for a Git that is killed while it holds the copy's lock.
+            utimes: (file, atime, mtime) =>
+              isCopy(file)
+                ? fs
+                    .writeFileString(`${file}.lock`, "")
+                    .pipe(
+                      Effect.andThen(Deferred.succeed(refreshing, undefined)),
+                      Effect.andThen(Effect.never),
+                    )
+                : fs.utimes(file, atime, mtime),
+          })).pipe(Scope.provide(serverScope));
+          const worktreePath = path.join(yield* makeTmpDir("git-worktrees-"), "stopped");
+          yield* TestClock.setTime(checkoutSecond * 1000 + 500);
+          yield* driver.createWorktree({
+            cwd,
+            path: worktreePath,
+            refName: initialBranch,
+            newRefName: "feature/stopped",
+          });
+          yield* TestClock.adjust("1 second");
+          yield* Deferred.await(refreshing);
+          assert.equal((yield* leftovers(worktreePath)).length, 2);
+          yield* Scope.close(serverScope, Exit.void);
+
+          assert.deepEqual(yield* leftovers(worktreePath), []);
+          assert.equal(yield* git(worktreePath, ["status", "--porcelain"]), "");
+        }),
+      );
+    });
     it.effect("returns the worktree when its index refresh fails", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();

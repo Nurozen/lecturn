@@ -2647,7 +2647,18 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           expect(copies).toHaveLength(1);
           const { mtimeMs } = yield* Effect.promise(() => NodeFSP.stat(copies[0]!));
           yield* TestClock.setTime(mtimeMs + 31 * 24 * 60 * 60 * 1000);
-          yield* file.read(yield* startServer);
+          const native = yield* Effect.promise(() =>
+            vi.importActual<typeof NodeFSP>("node:fs/promises"),
+          );
+          // No read waits for this removal, since nothing is left to put back.
+          const removed = yield* Deferred.make<void>();
+          const rm = vi.mocked(NodeFSP.rm).mockImplementation(async (path, options) => {
+            await native.rm(path, options);
+            if (path === copies[0]) Deferred.doneUnsafe(removed, Effect.void);
+          });
+          yield* Effect.addFinalizer(() => Effect.sync(() => rm.mockImplementation(native.rm)));
+          yield* startServer;
+          yield* Deferred.await(removed);
           expect(yield* file.copies).toEqual([]);
         }).pipe(Effect.provide(TestClock.layer())),
       );

@@ -6103,8 +6103,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     // Waiting here would hold up the thread's agent, and refreshing in place later would hold the
     // index lock while its setup script and agent run Git. So refresh a copy in the background and
     // take the lock only to swap it in, unless Git holds it or the index changed since the copy.
-    const copyPath = `${indexPath}.lecturn-refresh`;
     const lockPath = `${indexPath}.lock`;
+    // Git reuses a removed worktree's folder for the next one of that name, so a job of the removed
+    // one can still be at work here. Each job needs a copy no other job writes or removes.
+    const copyPath = `${indexPath}.lecturn-refresh-${yield* random.uuidV4()}`;
     const stamp = () => {
       const info = NodeFS.statSync(indexPath);
       return `${info.size}:${info.ino}:${info.mtimeMs}`;
@@ -6117,6 +6119,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         detail: "Failed to swap the refreshed worktree index.",
         cause,
       });
+    // Git writes the worktree's path here, so this tells when another one has taken the folder over.
+    const readOwner = () =>
+      NodeFS.readFileSync(path.join(path.dirname(indexPath), "gitdir"), "utf8");
+    const owner = yield* Effect.try({ try: readOwner, catch: swapFailed });
     yield* Effect.gen(function* () {
       yield* Effect.sleep(Duration.millis(delay));
       const copied = yield* Effect.try({ try: stamp, catch: swapFailed });
@@ -6124,13 +6130,26 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       // Keep the checkout's timestamp so this refresh still re-reads the files stamped in it.
       yield* fileSystem.utimes(copyPath, checkoutTime, checkoutTime);
       yield* refresh({ GIT_INDEX_FILE: copyPath });
+      // Git takes a missing index for an empty one and writes that, which would stage the deletion
+      // of every file. An index that is rightly empty has nothing to refresh.
+      const entries = yield* executeGit(
+        "GitVcsDriver.createWorktree.readRefreshedIndex",
+        worktreePath,
+        ["ls-files"],
+        {
+          env: { GIT_INDEX_FILE: copyPath },
+          maxOutputBytes: 1,
+          appendTruncationMarker: true,
+        },
+      );
+      if (entries.stdout === "") return;
       // Synchronous, so a busy event loop cannot stretch the time a Git command finds the lock.
       // link fails when the lock exists; once it is ours, release it on any failure.
       yield* Effect.try({
         try: () => {
           NodeFS.linkSync(copyPath, lockPath);
           try {
-            if (stamp() === copied) NodeFS.renameSync(lockPath, indexPath);
+            if (stamp() === copied && readOwner() === owner) NodeFS.renameSync(lockPath, indexPath);
             else NodeFS.rmSync(lockPath);
           } catch (cause) {
             NodeFS.rmSync(lockPath, { force: true });
@@ -6140,7 +6159,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         catch: swapFailed,
       });
     }).pipe(
-      Effect.ensuring(fileSystem.remove(copyPath).pipe(Effect.ignore)),
+      Effect.ensuring(
+        Effect.forEach([`${copyPath}.lock`, copyPath], (file) =>
+          fileSystem.remove(file, { force: true }).pipe(Effect.ignore),
+        ),
+      ),
       Effect.ignore({ log: "Debug" }),
       Effect.forkIn(serviceScope),
     );
