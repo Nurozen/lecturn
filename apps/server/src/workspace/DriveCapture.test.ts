@@ -116,6 +116,9 @@ it.layer(layerTest, { excludeTestServices: true })("a made-up project on a drive
           const asOther = (value: string) => ({
             ...process.env,
             GIT_TEST_ASSUME_DIFFERENT_OWNER: "1",
+            // The machine itself may allow every folder.
+            GIT_CONFIG_NOSYSTEM: "1",
+            GIT_CONFIG_GLOBAL: NodePath.join(base, "no-such-config"),
             GIT_CONFIG_COUNT: "1",
             GIT_CONFIG_KEY_0: "safe.directory",
             GIT_CONFIG_VALUE_0: value,
