@@ -39,7 +39,7 @@
     "@cursor/sdk": "1.5.0",
     "@effect/platform-node": "catalog:",
     "@effect/platform-node-shared": "catalog:",
-    "@ff-labs/fff-node": "0.11.0",
+    "@ff-labs/fff-node": "0.12.1",
     "@lecturn/issue-tracker-linear": "workspace:*",
     "@lecturn/provider-acp": "workspace:*",
     "@lecturn/provider-acp-registry": "workspace:*",

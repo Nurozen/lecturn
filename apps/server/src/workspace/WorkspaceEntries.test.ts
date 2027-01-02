@@ -1665,6 +1665,15 @@ describe("the server's own files", () => {
     });
     return log;
   };
+  /** Runs `before` when the index first asks whether the scan is over. */
+  const beforeFirstWait = (finder: FileFinder, before: () => Promise<void>) => {
+    const getScanProgress = finder.getScanProgressAsync.bind(finder);
+    finder.getScanProgressAsync = async () => {
+      finder.getScanProgressAsync = getScanProgress;
+      await before();
+      return getScanProgress();
+    };
+  };
   /** Calls `after` once the finder has listed its folders, which comes before the answer. */
   const afterFolders = (finder: FileFinder, after: () => void) => {
     const run = finder.directorySearchAsync.bind(finder);
@@ -1694,15 +1703,12 @@ describe("the server's own files", () => {
           ...(late ? {} : { beforeCreate: turnAway }),
           change: (finder) => {
             finder.waitForScanBlocking(5_000);
-            const wait = finder.waitForIndexReady.bind(finder);
-            finder.waitForIndexReady = async (timeout) => {
-              if (late) {
-                turnAway();
-                await finder.scanFilesAsync();
-                finder.waitForScanBlocking(5_000);
-              }
-              return wait(timeout);
-            };
+            beforeFirstWait(finder, async () => {
+              if (!late) return;
+              turnAway();
+              await finder.scanFilesAsync();
+              finder.waitForScanBlocking(5_000);
+            });
             // The folder is back before the names are compared with its path.
             afterFolders(finder, turnBack);
           },
@@ -1727,19 +1733,22 @@ describe("the server's own files", () => {
           const log = watchFinders({
             afterDestroy: turnBack,
             change: (finder) => {
-              finder.waitForIndexReady = async () => {
-                finder.waitForScanBlocking(5_000);
-                return { ok: true, value: false };
+              finder.waitForScanBlocking(5_000);
+              const now = performance.now.bind(performance);
+              let skipped = 0;
+              vi.spyOn(performance, "now").mockImplementation(() => now() + skipped);
+              finder.getScanProgressAsync = async () => {
+                skipped = 15_000;
+                return {
+                  ok: true,
+                  value: {
+                    scannedFilesCount: 0,
+                    isScanning,
+                    isWatcherReady: true,
+                    isWarmupComplete: true,
+                  },
+                };
               };
-              finder.getScanProgressAsync = async () => ({
-                ok: true,
-                value: {
-                  scannedFilesCount: 0,
-                  isScanning,
-                  isWatcherReady: true,
-                  isWarmupComplete: true,
-                },
-              });
               const search = finder.fileSearchAsync.bind(finder);
               finder.fileSearchAsync = async (...args) => {
                 searches += 1;
@@ -1779,12 +1788,10 @@ describe("the server's own files", () => {
         const log = watchFinders({
           change: (finder) => {
             finder.waitForScanBlocking(5_000);
-            const wait = finder.waitForIndexReady.bind(finder);
-            finder.waitForIndexReady = async (timeout) => {
+            beforeFirstWait(finder, () => {
               scanning.resolve();
-              await scanned.promise;
-              return wait(timeout);
-            };
+              return scanned.promise;
+            });
           },
         });
         const notes = ["example-note.png", "example-note.txt"];
