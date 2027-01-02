@@ -1,9 +1,13 @@
+// @effect-diagnostics nodeBuiltinImport:off - a stubbed library call removes the folder.
+import * as NodeFS from "node:fs";
 import {
   FileFinder,
   type FileItem,
   type GrepCursor,
   type GrepOptions,
   type GrepResult,
+  type Result,
+  type ScanProgress,
   type WatchEvent,
 } from "@ff-labs/fff-node";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -146,6 +150,232 @@ it.live("image searches match the image subset of a file search without fetching
   }).pipe(Effect.scoped, Effect.provide(testLayer)),
 );
 
+// Our patch of the library reads its C structs itself, so a wrong layout shows only in real results.
+it.live("reads each field of the search library's results", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cwd = yield* makeRealTempFolder("lecturn-search-fields-");
+    const lines = ["before", "function needle() {} // größe needle", "after"];
+    yield* fileSystem.makeDirectory(path.join(cwd, "src"));
+    yield* fileSystem.writeFileString(path.join(cwd, "src", "größe.ts"), lines.join("\n"));
+    yield* fileSystem.utimes(path.join(cwd, "src", "größe.ts"), 1_700_000_000, 1_700_000_000);
+    const size = Buffer.byteLength(lines.join("\n"));
+
+    const created = FileFinder.create({ basePath: cwd, aiMode: false });
+    if (!created.ok) return yield* Effect.die(created.error);
+    const finder = yield* Effect.acquireRelease(Effect.succeed(created.value), (finder) =>
+      Effect.sync(() => finder.destroy()),
+    );
+    const ask = Effect.fn(function* <A>(answer: () => Promise<Result<A>>) {
+      const result = yield* Effect.promise(answer);
+      return result.ok ? result.value : yield* Effect.die(result.error);
+    });
+    expect(yield* ask(() => finder.waitForIndexReady(15_000))).toBe(true);
+    const file = {
+      relativePath: "src/größe.ts",
+      fileName: "größe.ts",
+      size,
+      modified: 1_700_000_000,
+    };
+
+    const names = yield* ask(() => finder.fileSearchAsync("größe.ts"));
+    expect(names).toMatchObject({ items: [file], totalMatched: 1, totalFiles: 1 });
+    expect(names.scores).toEqual([
+      expect.objectContaining({ exactMatch: true, matchType: expect.stringMatching(/^exact/) }),
+    ]);
+    const mixed = yield* ask(() => finder.mixedSearchAsync(""));
+    expect(mixed.items.toSorted((a, b) => a.type.localeCompare(b.type))).toMatchObject([
+      { type: "directory", item: { relativePath: "src/", dirName: "src/" } },
+      { type: "file", item: file },
+    ]);
+    const folders = yield* ask(() => finder.directorySearchAsync("src"));
+    expect(folders).toMatchObject({ items: [{ relativePath: "src/", dirName: "src/" }] });
+
+    const contents = yield* ask(() =>
+      finder.grepAsync("needle", { beforeContext: 1, afterContext: 1, classifyDefinitions: true }),
+    );
+    expect(contents).toMatchObject({
+      items: [
+        {
+          ...file,
+          lineNumber: 2,
+          lineContent: lines[1],
+          // Counted in bytes, as the two letters before the second match take two each.
+          matchRanges: [
+            [9, 15],
+            [32, 38],
+          ],
+          contextBefore: ["before"],
+          contextAfter: ["after"],
+          isBinary: false,
+          isDefinition: true,
+        },
+      ],
+      totalMatched: 1,
+      totalFilesSearched: 1,
+    });
+    const fuzzy = yield* ask(() => finder.grepAsync("nedle", { mode: "fuzzy" }));
+    expect(fuzzy.items).toMatchObject([{ lineNumber: 2, isBinary: false }]);
+    expect(fuzzy.items[0]?.fuzzyScore).toBeGreaterThan(0);
+  }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
+
+/** Changes the scan progress that the first finder reports. */
+const changeScanProgress = (
+  change: (progress: Result<ScanProgress>, finder: FileFinder) => Promise<Result<ScanProgress>>,
+) => {
+  const finders = { destroyed: 0, reads: 0 };
+  let readsAfterScan = 0;
+  const createFinder = FileFinder.create.bind(FileFinder);
+  vi.spyOn(FileFinder, "create").mockImplementationOnce((options) => {
+    const created = createFinder(options);
+    if (!created.ok) return created;
+    const finder = created.value;
+    // fff's isScanning waits on the picker lock on the JS thread.
+    finder.isScanning = () => {
+      throw new Error("isScanning must not run on the JS thread");
+    };
+    const getScanProgress = finder.getScanProgressAsync.bind(finder);
+    finder.getScanProgressAsync = async () => {
+      finders.reads += 1;
+      const progress = await change(await getScanProgress(), finder);
+      if (progress.ok && !progress.value.isScanning) readsAfterScan += 1;
+      if (readsAfterScan > 10) throw new Error("the scan is over, but the wait goes on");
+      return progress;
+    };
+    const destroy = finder.destroy.bind(finder);
+    finder.destroy = () => {
+      finders.destroyed += 1;
+      destroy();
+    };
+    return created;
+  });
+  return finders;
+};
+
+const withProgress = (progress: Result<ScanProgress>, change: Partial<ScanProgress>) =>
+  progress.ok ? { ok: true as const, value: { ...progress.value, ...change } } : progress;
+
+const makeNeedleFolder = Effect.fn(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const cwd = yield* makeRealTempFolder("lecturn-search-scan-");
+  yield* fileSystem.writeFileString(path.join(cwd, "needle.ts"), "");
+  return cwd;
+});
+
+const findNeedle = Effect.fn(function* (
+  searchIndex: WorkspaceSearchIndex.WorkspaceSearchIndex["Service"],
+) {
+  const names = yield* searchIndex.search("needle", 10);
+  return { paths: names.entries.map((entry) => entry.path), truncated: names.truncated };
+});
+
+it.live("finds file names once the scan is over, before the library's later work is", () =>
+  Effect.gen(function* () {
+    const cwd = yield* makeNeedleFolder();
+    changeScanProgress(async (progress) => withProgress(progress, { isWarmupComplete: false }));
+    const searchIndex = yield* WorkspaceSearchIndex.make(cwd);
+    yield* searchIndex.refresh();
+    expect(yield* findNeedle(searchIndex)).toEqual({ paths: ["needle.ts"], truncated: false });
+  }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
+
+it.live("lists better matches first in the first answer of a new index", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cwd = yield* makeRealTempFolder("lecturn-search-first-");
+    const files = [
+      "needle.ts",
+      "needleNotes.md",
+      "src/needle.test.ts",
+      "src/knitNeedles.ts",
+      "docs/new-edge-log.md",
+    ];
+    for (const file of ["other.ts", ...files.toReversed()]) {
+      yield* fileSystem.makeDirectory(path.dirname(path.join(cwd, file)), { recursive: true });
+      yield* fileSystem.writeFileString(path.join(cwd, file), "");
+    }
+    const searchIndex = yield* WorkspaceSearchIndex.make(cwd);
+    expect(yield* findNeedle(searchIndex)).toEqual({ paths: files, truncated: false });
+  }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
+
+it.live("answers as incomplete when the first scan outlasts the wait", () =>
+  Effect.gen(function* () {
+    const cwd = yield* makeNeedleFolder();
+    const now = performance.now.bind(performance);
+    let skipped = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now() + skipped);
+    let isScanning = true;
+    changeScanProgress(async (progress, finder) => {
+      finder.waitForScanBlocking(5_000);
+      skipped = 15_000;
+      return withProgress(progress, { isScanning });
+    });
+    const searchIndex = yield* WorkspaceSearchIndex.make(cwd);
+    expect(yield* findNeedle(searchIndex)).toEqual({ paths: ["needle.ts"], truncated: true });
+    isScanning = false;
+    expect(yield* findNeedle(searchIndex)).toEqual({ paths: ["needle.ts"], truncated: false });
+  }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
+
+it.live("stops asking about the scan when the index is closed", () =>
+  Effect.gen(function* () {
+    const cwd = yield* makeNeedleFolder();
+    const asked = yield* Deferred.make<void>();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+    const finders = changeScanProgress(async (progress) => {
+      Deferred.doneUnsafe(asked, Effect.void);
+      return withProgress(progress, { isScanning: true });
+    });
+    const opening = yield* Effect.forkChild(Effect.scoped(WorkspaceSearchIndex.make(cwd)));
+    yield* Deferred.await(asked);
+    yield* Fiber.interrupt(opening);
+    const reads = finders.reads;
+    yield* Effect.promise(() => vi.advanceTimersByTimeAsync(1_000));
+    expect({ ...finders, reads: finders.reads - reads }).toEqual({ destroyed: 1, reads: 0 });
+  }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
+
+it.live.each([
+  { when: "fails", fail: async () => ({ ok: false as const, error: "scan failed" }) },
+  { when: "rejects", fail: () => Promise.reject(new Error("scan failed")) },
+])("gives up the index when asking about the scan $when", ({ fail }) =>
+  Effect.gen(function* () {
+    const cwd = yield* makeNeedleFolder();
+    let first = true;
+    const finders = changeScanProgress(async (progress) => {
+      if (!first) return fail();
+      first = false;
+      return withProgress(progress, { isScanning: true });
+    });
+    const error = yield* Effect.flip(Effect.scoped(WorkspaceSearchIndex.make(cwd)));
+    expect(error._tag).toBe("WorkspaceSearchIndexCreateFailed");
+    expect(finders).toEqual({ destroyed: 1, reads: 2 });
+  }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
+
+it.live("ends the wait when the folder disappears during the scan", () =>
+  Effect.gen(function* () {
+    const cwd = yield* makeNeedleFolder();
+    let first = true;
+    changeScanProgress(async (progress, finder) => {
+      if (!first) return progress;
+      first = false;
+      finder.waitForScanBlocking(5_000);
+      NodeFS.rmSync(cwd, { recursive: true });
+      await finder.scanFilesAsync();
+      return withProgress(progress, { isScanning: true });
+    });
+    const searchIndex = yield* WorkspaceSearchIndex.make(cwd);
+    expect(yield* findNeedle(searchIndex)).toEqual({ paths: [], truncated: false });
+  }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
+
 it.effect("fetches past a first page of Git-ignored results", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -175,7 +405,6 @@ it.effect("fetches past a first page of Git-ignored results", () =>
       }));
       const finder = {
         destroy: vi.fn(),
-        waitForIndexReady: vi.fn(async () => ({ ok: true as const, value: true })),
         getScanProgressAsync: async () => ({
           ok: true as const,
           value: { isScanning: false },
@@ -202,7 +431,6 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         const items = [fileItem("dir\\one/report.txt")];
         const finder = {
           destroy: vi.fn(),
-          waitForIndexReady: vi.fn(async () => ({ ok: true as const, value: true })),
           getScanProgressAsync: async () => ({
             ok: true as const,
             value: { isScanning: false },
@@ -532,7 +760,6 @@ function fakeSymlinkFinder(
   }));
   const finder = {
     destroy: vi.fn(),
-    waitForIndexReady: vi.fn(async () => ({ ok: true as const, value: true })),
     // fff's isScanning waits on the picker lock on the JS thread.
     isScanning: () => {
       throw new Error("isScanning must not run on the JS thread");
