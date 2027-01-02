@@ -7028,8 +7028,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     // folder than this path. Resolving it once keeps Git, the folder deletion
     // in removeLinkedWorktree, and the leftover cleanup below on one directory.
     const target = path.resolve(input.cwd, input.path);
-    const mustStay = (folder: string) =>
-      holdsServerFiles(folder, { force: input.force === true && input.automatic !== true });
+    // A large worktree has too many folders to look into them again before each entry.
+    const mustStay = (folder: string, first: boolean) =>
+      holdsServerFiles(folder, {
+        force: input.force === true && input.automatic !== true,
+        ...(first ? { worktree: folder } : {}),
+      });
     const result = yield* removeLinkedWorktree({
       operation: "GitVcsDriver.removeWorktree",
       cwd: input.cwd,
@@ -7057,7 +7061,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       // Log leftover cleanup failures: Git already unregistered the worktree, so removal cannot be retried.
       if (
         (yield* fileSystem.exists(target).pipe(Effect.orElseSucceed(() => false))) &&
-        !(yield* mustStay(target))
+        !(yield* mustStay(target, false))
       ) {
         const removed = yield* removeLeftoverLinks(target).pipe(
           Effect.catch((error) =>

@@ -196,6 +196,65 @@ describe("holdsServerFiles for this server", () => {
   );
 });
 
+describe("holdsServerFiles for a worktree", () => {
+  it.effect("finds this server's home in it, mounted from there to another place", () =>
+    Effect.gen(function* () {
+      const { top, makeDirectory, path } = yield* makeHome;
+      const worktree = yield* makeDirectory("worktree");
+      const home = yield* makeDirectory("worktree", "home");
+      const state = yield* makeDirectory("worktree", "home", "userdata");
+      // The system gives the same numbers for both places.
+      const mounted = yield* makeDirectory("mounted");
+      const holds = yield* makeHoldsServerFiles.pipe(
+        Effect.provide(ServerConfig.layerTest(top, mounted)),
+      );
+      const { lstat } = yield* Effect.promise(() =>
+        vi.importActual<typeof NodeFSP>("node:fs/promises"),
+      );
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          vi
+            .mocked(NodeFSP.lstat)
+            .mockImplementation(((target: string, options: never) =>
+              lstat(target.replace(mounted, home), options)) as never),
+        ),
+        () => Effect.sync(() => vi.mocked(NodeFSP.lstat).mockImplementation(lstat)),
+      );
+      yield* holdServerOwnershipLock(path.join(state, "server-runtime.json"));
+      for (const force of FORCES) {
+        expect(yield* holds(home, { force })).toBe("holds Lecturn's own files");
+        expect(yield* holds(worktree, { force, worktree })).toBe("holds Lecturn's own files");
+      }
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect("lets only its own dev home go without force once that server has stopped", () =>
+    Effect.gen(function* () {
+      const { top, home, makeDirectory, fileSystem, path } = yield* makeHome;
+      const holds = yield* makeHoldsServerFiles.pipe(
+        Effect.provide(ServerConfig.layerTest(top, home)),
+      );
+      const worktree = yield* makeDirectory("worktree");
+      const look = (force: boolean) => holds(worktree, { force, worktree });
+      const held = "holds Lecturn's own files";
+      const ownDevHome = yield* makeDirectory("worktree", ".lecturn", "dev");
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* holdServerOwnershipLock(path.join(ownDevHome, "server-runtime.json"));
+          expect(yield* look(true)).toBe(held);
+        }),
+      );
+      expect(yield* look(false)).toBeNull();
+      const other = yield* makeDirectory("worktree", "other", "userdata");
+      yield* Effect.scoped(holdServerOwnershipLock(path.join(other, "server-runtime.json")));
+      expect(yield* look(false)).toBe(held);
+      expect(yield* look(true)).toBeNull();
+      yield* fileSystem.remove(path.dirname(other), { recursive: true });
+      expect(yield* look(false)).toBeNull();
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+});
+
 describe("holdsServerFiles for another server", () => {
   const PLACES = [[], ["userdata"], ["dev"], [".lecturn", "userdata"], [".lecturn", "dev"]];
   const inDevHome = (names: ReadonlyArray<string>) => names[0] === ".lecturn";

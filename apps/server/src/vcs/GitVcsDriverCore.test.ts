@@ -10054,6 +10054,39 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
       );
 
+      it.effect("looks for a server in the folders directly below before the first change", () =>
+        Effect.gen(function* () {
+          const { cwd, worktreePath, driver, gitEntry } = yield* makeChangingRemoval();
+          yield* leaveStoppedServer(NodePath.join(worktreePath, ".lecturn", "dev"));
+          const home = NodePath.join(worktreePath, "other");
+          const state = NodePath.join(home, "userdata");
+          yield* leaveStoppedServer(state);
+          const remove = (automatic: boolean) =>
+            driver.removeWorktree({ cwd, path: worktreePath, force: true, automatic });
+          const read = () => [readFolderState(worktreePath), gitEntry()];
+          const before = read();
+
+          const stopped = yield* Effect.flip(remove(true));
+          const running = yield* Effect.scoped(
+            Effect.andThen(
+              holdServerOwnershipLock(NodePath.join(state, "server-runtime.json")),
+              Effect.flip(remove(false)),
+            ),
+          );
+
+          assert.deepEqual(
+            [stopped.reason, running.reason],
+            ["holds_server_files", "holds_server_files"],
+          );
+          assert.deepEqual(read(), before);
+
+          // What is left is the worktree's own dev home, which goes with it.
+          NodeFS.rmSync(home, { recursive: true });
+          yield* remove(true);
+          assert.isFalse(NodeFS.existsSync(worktreePath));
+        }),
+      );
+
       it.effect("an automatic removal keeps a stopped server's files, even with force", () =>
         Effect.gen(function* () {
           const cwd = yield* makeTmpDir();

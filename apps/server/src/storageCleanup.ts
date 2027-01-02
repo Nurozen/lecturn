@@ -1266,9 +1266,9 @@ const make = Effect.gen(function* () {
   const loggedServerFolders = new Set<string>();
   const serverFilesReason = Effect.fn("StorageCleanup.serverFilesReason")(function* (
     folders: readonly [string, ...string[]],
-    childrenOf: ReadonlyArray<string> = [],
+    below: { readonly childrenOf?: ReadonlyArray<string>; readonly worktree?: string } = {},
   ) {
-    const held = yield* findServerFolder(folders, { force: false, childrenOf });
+    const held = yield* findServerFolder(folders, { force: false, ...below });
     return held?.reason === HOLDS_SERVER_FILES
       ? yield* keptServerFolder(held.path, HOLDS_SERVER_FILES)
       : (held?.reason ?? null);
@@ -1382,7 +1382,8 @@ const make = Effect.gen(function* () {
           return { keep: submodules.reason, force: submodules.force, bytes };
         if (rules.worktreeKeepWhen === "tracked-changes" && !submodules.force) {
           const held =
-            (yield* serverFilesReason([checkoutPath])) ?? (yield* staveSpaceReason(checkoutPath));
+            (yield* serverFilesReason([checkoutPath], { worktree: checkoutPath })) ??
+            (yield* staveSpaceReason(checkoutPath));
           if (held !== null) return { keep: held, force: false, bytes };
           yield* cleanupGit(checkoutPath, ["clean", "-ffdx"], "git clean");
         }
@@ -1748,7 +1749,9 @@ const make = Effect.gen(function* () {
           // a repository per folder, so only age, settling and deletion remove it.
           if (!eligible) return keep(notDueReason);
           const places = TaskFolders.taskFolderPlaces(path, taskFolder);
-          const serverFiles = yield* serverFilesReason(places.folders, places.childrenOf);
+          const serverFiles = yield* serverFilesReason(places.folders, {
+            childrenOf: places.childrenOf,
+          });
           if (serverFiles !== null) return keep(serverFiles);
           const blockedTaskFolder = yield* blockedSinceCheck();
           if (blockedTaskFolder !== null) return keep(blockedTaskFolder);
@@ -2012,12 +2015,15 @@ const make = Effect.gen(function* () {
               if (changes !== null) return keep(changes);
             }
             const repository = yield* worktreeRepository(worktreePath);
+            // Before the first change. The question about a Stave space is shorter and comes last.
+            const serverFiles = yield* serverFilesReason([worktreePath], {
+              worktree: worktreePath,
+            });
+            if (serverFiles !== null) return keep(serverFiles);
             let cleaned = false;
             // Forced removal already discards local files; do not widen its final-check window.
             if (settings.worktreeKeepWhen === "tracked-changes" && !submodules.force) {
-              const heldBeforeClean =
-                (yield* serverFilesReason([worktreePath])) ??
-                (yield* staveSpaceReason(worktreePath));
+              const heldBeforeClean = yield* staveSpaceReason(worktreePath);
               if (heldBeforeClean !== null) return keep(heldBeforeClean);
               cleaned = yield* cleanupGit(worktreePath, ["clean", "-ffdx"], "git clean");
             }

@@ -1429,6 +1429,57 @@ describe("a worktree with the server's own files", () => {
       ),
   );
 
+  it.live.each(["uncommitted", "tracked-changes", "a checkout of a task folder"] as const)(
+    "stays whole while a server runs from a folder directly below it: %s",
+    (what) =>
+      runWithStateIn("unused", () =>
+        Effect.gen(function* () {
+          const config = yield* ServerConfig.ServerConfig;
+          const { service, fs, repo, worktree, setTaskFolders, setThreads, setPolicy } =
+            yield* cleanupFixture();
+          yield* fs.makeDirectory(config.stateDir, { recursive: true });
+          if (what !== "uncommitted") setPolicy("tracked-changes");
+          // An ignored folder, which goes with the worktree or with git clean.
+          const stateDir = `${worktree}/dist/userdata`;
+          yield* fs.makeDirectory(stateDir, { recursive: true });
+          yield* holdServerOwnershipLock(`${stateDir}/server-runtime.json`);
+          const before = readFolderState(worktree);
+          const root = `${config.worktreesDir}/task`;
+          if (what === "a checkout of a task folder") {
+            yield* fs.makeDirectory(root);
+            setTaskFolders({
+              find: () =>
+                Effect.succeed({
+                  root,
+                  projectId: ProjectId.make("project-1"),
+                  anchor: repo,
+                  projectRoot: repo,
+                  projectPath: root,
+                  projectIsWorktree: false,
+                  repositories: [],
+                }),
+              remove: ({ inspect }) =>
+                inspect!({ worktreePath: worktree, repositoryPath: repo }).pipe(
+                  Effect.map(({ keep }) => ({
+                    removed: [],
+                    kept: [{ path: worktree, reason: keep ?? "" }],
+                  })),
+                ),
+            });
+            setThreads([shell({ branch: "feature", worktreePath: root })]);
+          }
+
+          const report = yield* service.runNow;
+
+          expect(report.entries.find((entry) => entry.path === worktree)).toMatchObject({
+            outcome: "kept",
+            reason: "Holds Lecturn's own files",
+          });
+          expect(readFolderState(worktree)).toEqual(before);
+        }),
+      ),
+  );
+
   it.live("keeps a task folder whole", () =>
     runWithStateIn("task", ({ holder }) =>
       Effect.gen(function* () {

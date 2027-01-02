@@ -221,7 +221,7 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
   input: WorktreeRemovalInput & {
     readonly force: boolean;
     /** Why the folder that is deleted must stay; asked before the first change and each entry. */
-    readonly holdsServerFiles: (folder: string) => Effect.Effect<string | null>;
+    readonly holdsServerFiles: (folder: string, first: boolean) => Effect.Effect<string | null>;
     readonly run: (args: ReadonlyArray<string>, cwd: string) => Effect.Effect<A, E, R>;
   },
 ) {
@@ -257,8 +257,8 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
   }
   const gitFile = path.join(worktreePath, ".git");
   let partlyRemoved = false;
-  const keepServerFiles = Effect.gen(function* () {
-    const held = yield* input.holdsServerFiles(worktreePath);
+  const keepServerFiles = Effect.fnUntraced(function* (first = false) {
+    const held = yield* input.holdsServerFiles(worktreePath, first);
     if (held === null) return;
     return yield* new GitCommandError({
       operation: input.operation,
@@ -271,7 +271,7 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
         : {}),
     });
   });
-  yield* keepServerFiles;
+  yield* keepServerFiles(true);
   const annexed = yield* annexedAdminDir(worktreePath);
   if (Option.isSome(annexed)) {
     const adminDir = annexed.value;
@@ -394,13 +394,13 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
       .readDirectory(worktreePath)
       .pipe(Effect.mapError(failedToDelete))) {
       if (name === ".git") continue;
-      yield* keepServerFiles;
+      yield* keepServerFiles();
       partlyRemoved = true;
       yield* fileSystem
         .remove(path.join(worktreePath, name), { recursive: true, force: true })
         .pipe(Effect.mapError(failedToDelete));
     }
-    yield* keepServerFiles;
+    yield* keepServerFiles();
     yield* fileSystem.remove(gitFile).pipe(Effect.mapError(failedToDelete));
     const restoreGitFile = fileSystem.writeFileString(gitFile, gitFileContents).pipe(Effect.ignore);
     // Only an empty folder goes, so what came into it since the listing is looked at first.

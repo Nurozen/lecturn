@@ -296,6 +296,13 @@ export const isOtherServerRunningIn = (folder: string) =>
 
 const reportedMissing = new Set<string>();
 
+interface FindOptions {
+  readonly force: boolean;
+  readonly childrenOf?: ReadonlyArray<string>;
+  /** Like `childrenOf`, but its own dev home needs no force there either. */
+  readonly worktree?: string;
+}
+
 /**
  * The first folder that a server's state files keep, and why: this server's own in any way, or
  * another server's in it or in a direct child of `childrenOf`. `force` lets a stopped server's
@@ -321,21 +328,19 @@ export const makeFindServerFolder = Effect.gen(function* () {
       : null;
   };
   return Effect.fn("ServerInternalPaths.findServerFolder")(
-    (
-      folders: readonly [string, ...string[]],
-      options: { readonly force: boolean; readonly childrenOf?: ReadonlyArray<string> },
-    ) =>
+    (folders: readonly [string, ...string[]], { force, childrenOf, worktree }: FindOptions) =>
       Effect.promise(async () => {
         const state = walkPath(stateDir);
         for (const path of new Set(folders)) {
-          const reason = await holds(state, path, options.force).catch(() => HOLDS_SERVER_FILES);
+          const reason = await holds(state, path, force).catch(() => HOLDS_SERVER_FILES);
           if (reason !== null) return { path, reason };
         }
-        for (const path of new Set(options.childrenOf)) {
+        const ownDevHome = worktree === undefined ? null : NodePath.join(worktree, ".lecturn");
+        for (const path of new Set([...(childrenOf ?? []), ...(worktree ? [worktree] : [])])) {
           const children = await childFolders(path).catch(() => null);
           if (children === null) return { path, reason: HOLDS_SERVER_FILES };
           for (const child of children)
-            if (await holdsOtherServer(child, options.force).catch(() => true))
+            if (await holdsOtherServer(child, force || child === ownDevHome).catch(() => true))
               return { path: child, reason: HOLDS_SERVER_FILES };
         }
         return null;
@@ -355,6 +360,6 @@ export const makeFindServerFolder = Effect.gen(function* () {
 /** Why one folder must stay, or null; see `makeFindServerFolder`. */
 export const makeHoldsServerFiles = Effect.map(
   makeFindServerFolder,
-  (find) => (folder: string, options: { readonly force: boolean }) =>
+  (find) => (folder: string, options: FindOptions) =>
     Effect.map(find([folder], options), (held) => held?.reason ?? null),
 );
