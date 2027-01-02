@@ -52,7 +52,7 @@ import {
   StaveLifecycleRepository,
   type StaveLifecycleRow,
 } from "../persistence/StaveLifecycleRepository.ts";
-import { makeFindServerFolder } from "../auth/serverInternalPaths.ts";
+import { listFolders, type LookBelow, makeFindServerFolder } from "../auth/serverInternalPaths.ts";
 import { TerminalManager } from "../terminal/Manager.ts";
 import { WorkspacePaths } from "../workspace/WorkspacePaths.ts";
 import { isPathUnder, StaveSpaceLock } from "./StaveSpaceLock.ts";
@@ -336,9 +336,9 @@ export const make = Effect.fn("StaveOperations.make")(function* (
   const keepServerFiles = (
     folders: readonly [string, ...string[]],
     force: boolean,
-    childrenOf: ReadonlyArray<string> = [],
+    below: LookBelow,
   ) =>
-    findServerFolder(folders, { force, childrenOf }).pipe(
+    findServerFolder(folders, { ...below, force }).pipe(
       Effect.flatMap((held) =>
         held === null
           ? Effect.void
@@ -354,9 +354,26 @@ export const make = Effect.fn("StaveOperations.make")(function* (
   const keepSpaces = (spaces: ReadonlyArray<string>, force: boolean) =>
     Effect.forEach(
       spaces,
-      (space) => keepServerFiles([space], force, [space, path.join(space, "references")]),
+      Effect.fnUntraced(function* (space) {
+        const references = path.join(space, "references");
+        const inSpace = yield* listFolders(space);
+        const inReferences = yield* listFolders(references);
+        if (inSpace === null || inReferences === null)
+          return yield* refuse(
+            "unreadable",
+            `The folder ${inSpace === null ? space : references} cannot be read, so nothing was changed.`,
+          );
+        yield* keepServerFiles([space], force, {
+          childrenOf: [space, references],
+          worktrees: [...inSpace.filter((folder) => folder !== references), ...inReferences],
+        });
+      }),
       { discard: true },
     );
+  const keepRepository = (space: string, name: string, force: boolean) => {
+    const folders = [path.join(space, name), path.join(space, "references", name)] as const;
+    return keepServerFiles(folders, force, { worktrees: folders });
+  };
   const lifecycle = yield* StaveLifecycleRepository;
   const providers = orchestration;
   const terminals = yield* TerminalManager;
@@ -1493,13 +1510,7 @@ export const make = Effect.fn("StaveOperations.make")(function* (
           operation.kind === "archiveSpace" || operation.kind === "destroySpace"
             ? keepSpaces([operation.workspaceRoot], operation.force)
             : operation.kind === "removeRepo"
-              ? keepServerFiles(
-                  [
-                    path.join(operation.workspaceRoot, operation.repo),
-                    path.join(operation.workspaceRoot, "references", operation.repo),
-                  ],
-                  operation.force,
-                )
+              ? keepRepository(operation.workspaceRoot, operation.repo, operation.force)
               : Effect.void;
         yield* keepServerFolders;
         const isLifecycle =

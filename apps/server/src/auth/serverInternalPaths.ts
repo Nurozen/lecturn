@@ -286,6 +286,10 @@ const childFolders = async (folder: string) => {
     .map((entry) => NodePath.join(folder, entry.name));
 };
 
+/** The real folders directly in a folder, or null when it cannot be read. */
+export const listFolders = (folder: string) =>
+  Effect.promise(() => childFolders(folder).catch(() => null));
+
 /** Whether another server runs from a folder in this server's state folder, or from its children. */
 export const isOtherServerRunningIn = (folder: string) =>
   Effect.promise(async () => {
