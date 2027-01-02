@@ -53,11 +53,14 @@ jobs:
     name: iPhone 6.9, iPhone 6.5, and iPad 13
     if: inputs.platform == 'all' || inputs.platform == 'ios'
     # Blacksmith's macOS runners sit queued without provisioning for this repo.
-    runs-on: macos-26
+    # Capture-only: another Mac image, for when no macos-26 machine is free.
+    runs-on: macos-15
     # Capturing every palette multiplies the device matrix by six, and only the
     # one native build is shared between them.
     timeout-minutes: 350
     env:
+      # The image's default is Xcode 16.4, without the iOS 26 SDK.
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       LECTURN_CAPTURE_D2: "1"
       LECTURN_SHOWCASE_RELEASE: "1"
     steps:
