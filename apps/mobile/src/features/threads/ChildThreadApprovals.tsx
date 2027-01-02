@@ -77,6 +77,7 @@ export function ChildThreadApprovals({
 }) {
   const heightStyle = useAnimatedStyle(() => ({ maxHeight: Math.min(320, maxHeight.value / 2) }));
   if (approvals.length === 0) return null;
+  const requestIds = approvals.map(({ approval }) => approval.requestId).join();
   return (
     <Animated.View style={heightStyle} className="overflow-hidden">
       <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled style={{ flexShrink: 1 }}>
@@ -88,7 +89,7 @@ export function ChildThreadApprovals({
               entry.approval.requestId,
             ])}
             entry={entry}
-            place={`${place}:${approvals.length}`}
+            place={`${place}:${requestIds}`}
           />
         ))}
       </ScrollView>

@@ -140,7 +140,7 @@ it("folds only as the keyboard or a child's request comes or by a tap, and not f
   function Fold(props: {
     readonly pinned: boolean;
     readonly keyboard: boolean;
-    readonly childRequests: number;
+    readonly childRequests: ReadonlyArray<string>;
   }) {
     const [folded, setFolded] = useApprovalFold(props.pinned, props.keyboard, props.childRequests);
     return (
@@ -151,7 +151,7 @@ it("folds only as the keyboard or a child's request comes or by a tap, and not f
       </>
     );
   }
-  const shown = (pinned: boolean, keyboard: boolean, childRequests = 0) => {
+  const shown = (pinned: boolean, keyboard: boolean, childRequests: string[] = []) => {
     screen.show(<Fold {...{ pinned, keyboard, childRequests }} />);
     return screen.container.textContent;
   };
@@ -177,11 +177,14 @@ it("folds only as the keyboard or a child's request comes or by a tap, and not f
 
   // A request that comes while the keyboard still goes down folds it as well.
   screen.press("unfold");
-  expect(shown(true, true, 1)).toBe("folded");
+  expect(shown(true, true, ["one"])).toBe("folded");
   screen.press("unfold");
-  expect(shown(true, false, 1)).toBe("open");
-  expect(shown(true, false, 2)).toBe("folded");
-  expect(shown(true, false, 0)).toBe("folded");
-  expect(shown(false, false, 1)).toBe("open");
-  expect(shown(true, false, 1)).toBe("folded");
+  expect(shown(true, false, ["one"])).toBe("open");
+  expect(shown(true, false, ["one", "two"])).toBe("folded");
+  screen.press("unfold");
+  expect(shown(true, false, ["two"])).toBe("open");
+  expect(shown(true, false, ["three"])).toBe("folded");
+  expect(shown(true, false)).toBe("folded");
+  expect(shown(false, false, ["one"])).toBe("open");
+  expect(shown(true, false, ["one"])).toBe("folded");
 });

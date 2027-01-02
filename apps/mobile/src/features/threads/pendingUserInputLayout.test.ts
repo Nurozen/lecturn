@@ -45,7 +45,7 @@ describe("questionLineRoom", () => {
     "iPhone 16": { windowHeight: 852, navigationHeaderHeight: 113, bottomInset: 34, keyboard: 336 },
   };
 
-  // A line of 46 is one at the normal text size, and one of 63 at the largest.
+  // A line of 46 is one at the normal text size, and one of 63 at the largest; 12 more below each.
   it.each([
     ["iPhone SE", 46, 0, 511],
     ["iPhone SE", 63, 0, 494],
@@ -58,7 +58,7 @@ describe("questionLineRoom", () => {
     "on an %s leaves a question below a line of %i, with the keyboard %f open, %i",
     (phone, lineHeight, keyboardProgress, expected) => {
       const { bottomInset, keyboard, ...screen } = phones[phone];
-      const line = questionLineRoom({ lineHeight, keyboardProgress });
+      const line = questionLineRoom({ lineHeight: lineHeight + 12, keyboardProgress });
       const question = derivePendingUserInputMaxHeight({
         ...screen,
         keyboardHeight: keyboard * keyboardProgress,

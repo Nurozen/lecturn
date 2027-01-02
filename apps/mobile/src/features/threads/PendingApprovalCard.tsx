@@ -48,16 +48,22 @@ export interface PendingApprovalCardProps {
 export function useApprovalFold(
   pinned: boolean,
   keyboardVisible: boolean,
-  childRequestCount: number,
+  childRequestIds: ReadonlyArray<string>,
 ) {
   const keyboard = pinned && keyboardVisible;
-  const children = pinned ? childRequestCount : 0;
-  const [folded, setFolded] = useState(keyboard || children > 0);
+  const children = pinned ? childRequestIds : [];
+  const [folded, setFolded] = useState(keyboard || children.length > 0);
   const [last, setLast] = useState({ pinned, keyboard, children });
-  if (last.pinned !== pinned || last.keyboard !== keyboard || last.children !== children) {
+  const childAsks = children.some((id) => !last.children.includes(id));
+  if (
+    last.pinned !== pinned ||
+    last.keyboard !== keyboard ||
+    childAsks ||
+    last.children.length !== children.length
+  ) {
     setLast({ pinned, keyboard, children });
     if (!pinned) setFolded(false);
-    else if ((keyboard && !last.keyboard) || children > last.children) setFolded(true);
+    else if ((keyboard && !last.keyboard) || childAsks) setFolded(true);
   }
   return [folded, setFolded] as const;
 }

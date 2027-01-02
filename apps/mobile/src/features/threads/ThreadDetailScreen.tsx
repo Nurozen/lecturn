@@ -1137,7 +1137,7 @@ function ThreadDetailBody(
   const [folded, setFolded] = useApprovalFold(
     pinnedCardApproval,
     isKeyboardVisible && activeUserInputRequestId === null,
-    childApprovals.length,
+    childApprovals.map(({ approval }) => approval.requestId),
   );
   if (
     userInputToggle?.behind !== undefined &&
@@ -1211,7 +1211,7 @@ function ThreadDetailBody(
     pinnedOnLine && !(questionOpen && isKeyboardVisible && keyboardStickyEnabled);
   // What stands at the message box, so that a card which moves there ignores presses at first.
   const requestPlace = [
-    pinnedOnLine ? "line" : (card.approval?.requestId ?? ""),
+    showApprovalLine ? "line" : (card.approval?.requestId ?? ""),
     activeUserInputRequestId ?? "",
     questionOpen ? "open" : "",
   ].join(":");
@@ -1257,7 +1257,8 @@ function ThreadDetailBody(
   const { height: keyboardTranslation, progress: keyboardProgress } =
     useReanimatedKeyboardAnimation();
   const approvalLineHeight = useSharedValue(0);
-  const lineAboveQuestion = pinnedOnLine && activeUserInputRequestId !== null;
+  // Kept while its card is open, so that the question does not grow before it folds.
+  const lineAboveQuestion = pinnedCardApproval && activeUserInputRequestId !== null;
   const questionLineSpace = useDerivedValue(() =>
     questionLineRoom({
       lineHeight: lineAboveQuestion ? approvalLineHeight.value : null,
@@ -2109,8 +2110,10 @@ function ThreadDetailBody(
                         exiting={FadeOut.duration(140)}
                       >
                         {card.approval && showApprovalLine ? (
+                          // Reaches over the gap below, where a child's button could show without its command.
                           <Animated.View
                             key={`line:${activeUserInputRequestId}`}
+                            className="-mb-3 pb-3"
                             style={approvalLineStyle}
                             onLayout={(event) =>
                               approvalLineHeight.set(event.nativeEvent.layout.height)

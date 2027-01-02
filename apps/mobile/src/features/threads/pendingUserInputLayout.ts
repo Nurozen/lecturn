@@ -22,18 +22,16 @@ export function questionBottomLayout(input: {
 }
 
 /**
- * What the line of a folded request takes above an open question, its gap included. The keyboard
- * takes the line's place, so the room goes as the keyboard comes, and is back before the line is.
+ * What the line of a folded request takes above an open question. The keyboard takes the line's
+ * place, so the room goes as the keyboard comes, and is back before the line is.
  */
 export function questionLineRoom(input: {
-  /** Null while no line belongs above the question. */
+  /** With the gap below it; null while no line belongs above the question. */
   readonly lineHeight: number | null;
   readonly keyboardProgress: number;
 }): number {
   "worklet";
-  return input.lineHeight === null
-    ? 0
-    : (input.lineHeight + PENDING_USER_INPUT_VERTICAL_GAP) * (1 - input.keyboardProgress);
+  return (input.lineHeight ?? 0) * (1 - input.keyboardProgress);
 }
 
 export function derivePendingUserInputMaxHeight(input: {

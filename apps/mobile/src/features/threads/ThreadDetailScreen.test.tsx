@@ -472,6 +472,7 @@ describe.each(["ios", "android"] as const)(
     let now = 0;
     let children: ReadonlyArray<ThreadRequests.ChildThreadApproval> = [];
     let questionHeight: { readonly value: number };
+    let lineRoom: { readonly value: number };
     let RealCardsScreen: Screen;
 
     // The cards are the real ones; only the native views and hooks under them are stubs.
@@ -494,13 +495,22 @@ describe.each(["ios", "android"] as const)(
       );
       const text = (props: Props) => <span>{props.children}</span>;
       const AnimatedBox = (props: Props) => {
-        const { onLayout } = props;
+        const { className = "", onLayout } = props;
+        // Every view is as high as the line, and its own bottom padding counts as its height.
+        const space = (kind: string) =>
+          4 * Number(className.match(`(?:^| )${kind}-(\\d+)`)?.[1] ?? 0);
+        const height = LINE_HEIGHT + space("pb");
         React.useLayoutEffect(() => {
-          onLayout?.({ nativeEvent: { layout: { y: 0, height: LINE_HEIGHT, width: 343 } } });
+          onLayout?.({ nativeEvent: { layout: { y: 0, height, width: 343 } } });
         });
         const lift = props.style?.transform?.[0]?.translateY;
         return (
-          <div aria-hidden={props.accessibilityElementsHidden} data-lift={lift}>
+          <div
+            aria-hidden={props.accessibilityElementsHidden}
+            data-lift={lift}
+            data-height={height}
+            data-room={height - space("-mb")}
+          >
             {props.children}
           </div>
         );
@@ -581,6 +591,7 @@ describe.each(["ios", "android"] as const)(
           "./PendingUserInputCard": {
             PendingUserInputCard: (props: Props) => {
               questionHeight = props.maxHeight;
+              lineRoom = props.lineRoom;
               return <PendingUserInputCard {...props} />;
             },
           },
@@ -827,6 +838,35 @@ describe.each(["ios", "android"] as const)(
       expect(questionHeight.value).toBe(room - 260);
     });
 
+    it("keeps the line's room while its card is open, so a long question does not grow first", () => {
+      using screen = open({ approvals: [a!], fields: withQuestion });
+      screen.show({});
+      const rooms = () => [questionHeight.value, lineRoom.value];
+      const besideLine = [667 - 74 - 12 - 12 - 58, 58];
+      expect(rooms()).toEqual(besideLine);
+      screen.press(LINE);
+      expect(screen.asks()).toEqual(["card", "folded question"]);
+      expect(rooms()).toEqual(besideLine);
+      screen.press("Hide request");
+      expect(rooms()).toEqual(besideLine);
+      screen.press("Collapse user input");
+      expect(screen.asks()).toEqual(["line a", "folded question"]);
+      expect(rooms()).toEqual(besideLine);
+
+      // A card of the turn's own stands beside the question without a line.
+      screen.show({ approvals: [request("own")] });
+      expect(rooms()).toEqual([560, 0]);
+    });
+
+    it("reaches down to the open question, so nothing between them takes a press", () => {
+      using screen = open({ approvals: [a!], fields: withQuestion });
+      screen.show({});
+      const line = screen.line()!.closest<HTMLElement>("[data-lift]")!;
+      expect(Number(line.dataset.height)).toBe(lineRoom.value);
+      // The cards stand where they stood.
+      expect(Number(line.dataset.room)).toBe(LINE_HEIGHT);
+    });
+
     it("closes the keyboard of the composer and of the question's field, and stays open", () => {
       const keyboardCloses = () => {
         expect(keyboard.dismiss).toHaveBeenCalledOnce();
@@ -897,11 +937,16 @@ describe.each(["ios", "android"] as const)(
       children = [childAsks("child-1"), childAsks("child-2")];
       screen.show({});
       expect(screen.asks()).toEqual(["card", "card", "line a"]);
+      // One is answered as another comes.
+      screen.press(LINE);
+      children = [childAsks("child-2"), childAsks("child-3")];
+      screen.show({});
+      expect(screen.asks()).toEqual(["card", "card", "line a"]);
       children = [];
       screen.show({});
       expect(screen.asks()).toEqual(["line a"]);
 
-      children = [childAsks("child-3")];
+      children = [childAsks("child-4")];
       screen.show({ approvals: [request("own")] });
       expect(screen.asks()).toEqual(["card", "card"]);
       screen.show({ approvals: [a!], fields: withQuestion });
@@ -933,6 +978,32 @@ describe.each(["ios", "android"] as const)(
       expect(allowChild()).toBe(0);
       now += 500;
       expect(allowChild()).toBe(1);
+    });
+
+    it("keeps a child's buttons from a press as the line comes back after the keyboard", () => {
+      children = [childAsks("child-1")];
+      using screen = open({ approvals: [a!], fields: withQuestion });
+      Object.assign(keyboard, { visible: true, progress: 1 });
+      screen.show({});
+      now += 500;
+      Object.assign(keyboard, { visible: false, progress: 0 });
+      screen.show({});
+      expect(screen.asks()).toEqual(["card", "line a", "question"]);
+      screen.pressAtOnce("Allow once");
+      expect(respondToChild).not.toHaveBeenCalled();
+      screen.press("Allow once");
+      expect(respondToChild).toHaveBeenCalledOnce();
+    });
+
+    it("keeps a child's buttons from a press as its card takes the place of an answered one", () => {
+      children = [childAsks("child-1"), childAsks("child-2")];
+      using screen = open({ approvals: [] });
+      children = [childAsks("child-2"), childAsks("child-3")];
+      screen.show({});
+      screen.pressAtOnce("Allow once");
+      expect(respondToChild).not.toHaveBeenCalled();
+      screen.press("Allow once");
+      expect(respondToChild).toHaveBeenCalledOnce();
     });
   },
 );
