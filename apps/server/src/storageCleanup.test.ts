@@ -4878,10 +4878,14 @@ describe("checkouts of a Stave space", () => {
   );
 
   it.effect.each([
-    { target: "the manifest", mode: 0o000 },
-    { target: "the space's folder, which Git can still pass,", mode: 0o111 },
-    { target: "the space's folder", mode: 0o000 },
-  ])("keeps a checkout when $target cannot be read", ({ target, mode }) =>
+    { refused: "the manifest cannot be read", mode: 0o000, reason: heldReason },
+    { refused: "the space's folder cannot be listed", mode: 0o111, reason: heldReason },
+    {
+      refused: "the space's folder cannot be entered",
+      mode: 0o000,
+      reason: "Could not check for a Stave space",
+    },
+  ])("keeps a checkout when $refused", ({ refused, mode, reason }) =>
     runCleanupTest(
       Effect.gen(function* () {
         // Root and Windows ignore these rights.
@@ -4890,14 +4894,17 @@ describe("checkouts of a Stave space", () => {
         const fixture = yield* spaceFixture(inactive);
         const { fs, manifest, space } = fixture;
         yield* fs.writeFileString(manifest, "name: space\n");
-        const locked = target === "the manifest" ? manifest : space;
+        const locked = refused.startsWith("the manifest") ? manifest : space;
         const { mode: before } = yield* fs.stat(locked);
         const outcomes = yield* Effect.acquireUseRelease(
           fs.chmod(locked, mode),
           () => fixture.outcomes(),
           () => fs.chmod(locked, before & 0o777).pipe(Effect.orDie),
         );
-        expect(outcomes).toMatchObject({ checkout: held, worktree: "removed" });
+        expect(outcomes).toMatchObject({
+          checkout: { outcome: "kept", reason },
+          worktree: "removed",
+        });
         expect(yield* fs.exists(`${fixture.checkout}/tracked.txt`)).toBe(true);
       }),
     ),
@@ -5044,7 +5051,7 @@ describe("checkouts of a Stave space", () => {
     ),
   );
 
-  it.effect("keeps a bare repository's checkout where Git reads such a repository by itself", () =>
+  it.effect("keeps a bare repository's checkout", () =>
     runCleanupTest(
       Effect.gen(function* () {
         yield* TestClock.setTime(NOW_MS);
@@ -5052,7 +5059,7 @@ describe("checkouts of a Stave space", () => {
         const fixture = yield* spaceFixture(inactive).pipe(
           Effect.provideService(GitVcsDriver.GitVcsDriver, {
             ...git,
-            // Git before 2.38 does not know the setting.
+            // Lets Git run inside a bare repository.
             execute: (input) =>
               git.execute({ ...input, args: ["-c", "safe.bareRepository=all", ...input.args] }),
           }),
@@ -5103,6 +5110,30 @@ describe("checkouts of a Stave space", () => {
         fixture.setStoredWorktreePaths([]);
         for (const folder of [checkout, plain, worktree]) yield* fs.utimes(folder, 1, 1);
         expect((yield* fixture.outcomes()).entries.map((entry) => entry.path)).toEqual([worktree]);
+      }),
+    ),
+  );
+
+  it.effect("does not list a folder that holds spaces as unused", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture();
+        const { config, fs, service } = fixture;
+        fixture.setThreads([]);
+        fixture.setStoredWorktreePaths([]);
+        const spaces = `${config.worktreesDir}/group/spaces`;
+        const plain = `${config.worktreesDir}/group/plain`;
+        for (const folder of [spaces, plain]) {
+          yield* fs.makeDirectory(`${folder}/below`, { recursive: true });
+          yield* fs.writeFileString(`${folder}/file`, "");
+          if (symlinksSupported) yield* fs.symlink(`${folder}/gone`, `${folder}/dangling-link`);
+        }
+        yield* fs.writeFileString(`${spaces}/below/.stave.yaml`, "name: space\n");
+        for (const folder of [spaces, plain]) yield* fs.utimes(folder, 1, 1);
+        const listed = (yield* service.runNow).entries.map((entry) => entry.path);
+        expect(listed).toContain(plain);
+        expect(listed).not.toContain(spaces);
       }),
     ),
   );

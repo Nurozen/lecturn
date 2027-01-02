@@ -57,7 +57,7 @@ import { MAX_OVERDUE_ARM_MS } from "./orchestration-v2/UsageLimitRecoveryWorker.
 import * as WorktreeBranchSync from "./orchestration-v2/WorktreeBranchSync.ts";
 import { forkParked } from "./serverActivation.ts";
 import * as Settings from "./serverSettings.ts";
-import { isHeldByStaveSpace } from "./stave/staveSpaceAbove.ts";
+import { STAVE_SPACE_UNCHECKED, staveSpaceKeepReason } from "./stave/staveSpaceAbove.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import { isFilesystemRoot, managedWorktreesDirectories } from "./worktreesDirectory.ts";
 import { RepositoryHooks } from "./vcs/RepositoryHooks.ts";
@@ -665,10 +665,20 @@ const make = Effect.gen(function* () {
           return;
         const modified = Option.getOrNull((yield* fs.stat(worktreePath)).mtime);
         if (modified !== null && modified.getTime() > now - ORPHAN_WORKTREE_GRACE_MS) return;
-        if (yield* isHeldByStaveSpace(worktreePath, scratch ? [path.dirname(worktreePath)] : roots))
-          return;
+        const limits = scratch ? [path.dirname(worktreePath)] : roots;
+        if ((yield* staveSpaceKeepReason(worktreePath, limits)) !== null) return;
         const gitPath = path.join(worktreePath, ".git");
         const linked = (yield* fs.exists(gitPath)) && (yield* isLinkedWorktree(worktreePath));
+        // A plain folder can hold Stave spaces; it is theirs as well.
+        if (!linked)
+          for (const name of yield* fs.readDirectory(worktreePath)) {
+            const target = path.join(worktreePath, name);
+            const directory = yield* fs.stat(target).pipe(
+              Effect.map((info) => info.type === "Directory"),
+              Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
+            );
+            if (directory && (yield* staveSpaceKeepReason(target, [target])) !== null) return;
+          }
         reported.set(key, {
           path: worktreePath,
           reason: linked
@@ -1298,10 +1308,7 @@ const make = Effect.gen(function* () {
       return null;
     });
     // Lecturn: a Stave space's checkouts are Stave's to remove.
-    const staveSpaceReason = (folder: string) =>
-      isHeldByStaveSpace(folder, roots).pipe(
-        Effect.map((held) => (held ? "belongs to a Stave space" : null)),
-      );
+    const staveSpaceReason = (folder: string) => staveSpaceKeepReason(folder, roots);
     const worktreePathReason = Effect.fn("StorageCleanup.worktreePathReason")(function* (
       worktreePath: string,
     ) {
@@ -1501,7 +1508,7 @@ const make = Effect.gen(function* () {
           Effect.filter(keys, (key) =>
             key === worktreeKey ? Effect.succeed(false) : occupies(guardedPaths, key),
           ).pipe(Effect.map((nested) => nested.length));
-        if (exists === null) return keep("belongs to a Stave space");
+        if (exists === null) return keep(STAVE_SPACE_UNCHECKED);
         if (!exists) return;
         if (deleted && !settings.worktreeOnDelete) return keep("no rules apply");
         const elsewhere = yield* threadsElsewhereInFolder(liveKeys);

@@ -29,12 +29,15 @@ export const isInsideStaveSpace = Effect.fn("isInsideStaveSpace")(function* (fol
   }
 });
 
+/** Why cleanup keeps a folder when nobody can tell whether a Stave space holds it. */
+export const STAVE_SPACE_UNCHECKED = "could not check for a Stave space";
+
 /**
- * Whether a Stave space holds `folder`, for a cleanup that nobody watches. Looks from `folder` up
- * to the outermost of `limits` around it, and no further. Only a manifest that is surely missing
- * says no: one that cannot be read, or a look that fails, counts as a space.
+ * Why a cleanup that nobody watches keeps `folder` for a Stave space, or null. Looks from `folder`
+ * up to the outermost of `limits` around it, and no further. Any manifest counts, also one that
+ * cannot be read, and a look that fails is a reason too.
  */
-export const isHeldByStaveSpace = Effect.fn("isHeldByStaveSpace")(
+export const staveSpaceKeepReason = Effect.fn("staveSpaceKeepReason")(
   function* (folder: string, limits: ReadonlyArray<string>) {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -52,15 +55,15 @@ export const isHeldByStaveSpace = Effect.fn("isHeldByStaveSpace")(
       folders.push(candidate);
       candidate = path.dirname(candidate);
     }
-    if (limit === -1) return true;
+    if (limit === -1) return STAVE_SPACE_UNCHECKED;
     for (const held of folders.slice(0, limit + 1)) {
       const missing = yield* fileSystem.lstat(path.join(held, STAVE_MANIFEST_FILE_NAME)).pipe(
         Effect.as(false),
         Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(true)),
       );
-      if (!missing) return true;
+      if (!missing) return "belongs to a Stave space";
     }
-    return false;
+    return null;
   },
-  Effect.orElseSucceed(() => true),
+  Effect.orElseSucceed(() => STAVE_SPACE_UNCHECKED),
 );
