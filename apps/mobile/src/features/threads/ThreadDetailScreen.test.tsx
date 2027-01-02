@@ -5,6 +5,7 @@ import * as React from "react";
 import * as ReactCompilerRuntime from "react/compiler-runtime";
 import * as ReactJsxRuntime from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
+import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -177,11 +178,17 @@ function renderDetailScreen(input: {
   readonly fields?: Record<string, unknown>;
 }) {
   const approvals = input.approvals ?? [];
-  const onRespondToApproval = vi.fn(async () => AsyncResult.success(undefined));
+  const onRespondToApproval = vi.fn(async (): Promise<AsyncResult.AsyncResult<undefined, Error>> =>
+    AsyncResult.success(undefined),
+  );
+  const outcomes: unknown[] = [];
   // What the composer state does with a redirect: it runs the decline, then dispatches.
   const onSendMessage = vi.fn(
-    async (_followUp: unknown, beforeDispatch?: () => Promise<boolean>) => {
-      await beforeDispatch?.();
+    async (
+      _followUp: unknown,
+      beforeDispatch?: (text: string, hasContext: boolean) => Promise<boolean | "responded">,
+    ) => {
+      outcomes.push(await beforeDispatch?.("Use staging.", false));
       return null;
     },
   );
@@ -204,7 +211,7 @@ function renderDetailScreen(input: {
     onSendMessage,
     ...input.fields,
   });
-  return { composer: rendered.composer!, onRespondToApproval, onSendMessage };
+  return { composer: rendered.composer!, onRespondToApproval, onSendMessage, outcomes };
 }
 
 describe("backdrop", () => {
@@ -285,6 +292,31 @@ describe("sending with approvals pending", () => {
       expect.any(Function),
     );
     expect(onRespondToApproval).toHaveBeenCalledWith(providerApproval.requestId, "decline");
+  });
+
+  it("reports refused feedback as unsent, and declines and sends once the card takes none", async () => {
+    const feedback = renderDetailScreen({
+      approvals: [{ ...providerApproval, supportsFeedback: true }],
+    });
+    expect(feedback.composer.placeholder).toBe("Send feedback to decline this request");
+    feedback.onRespondToApproval.mockResolvedValueOnce(
+      AsyncResult.failure(Cause.fail(new Error("Feedback requires a live approval."))),
+    );
+    await feedback.composer.onSendMessage();
+    expect(feedback.onRespondToApproval.mock.calls).toEqual([
+      [providerApproval.requestId, "decline", "Use staging."],
+    ]);
+    expect(feedback.outcomes).toEqual([false]);
+
+    // The turn ended, so the server stored the request without feedback.
+    const ended = renderDetailScreen({
+      approvals: [providerApproval],
+      fields: { selectedThreadDetailRef: null },
+    });
+    expect(ended.composer.placeholder).toBe("Send a message to decline and redirect the agent");
+    await ended.composer.onSendMessage();
+    expect(ended.onRespondToApproval.mock.calls).toEqual([[providerApproval.requestId, "decline"]]);
+    expect(ended.outcomes).toEqual([true]);
   });
 
   it.each([

@@ -705,7 +705,7 @@ it.effect.each(
     yield* recovery.reconcile("startup");
 
     const effect = yield* outbox.get(`effect:restart-continuation:${runId}`);
-    assert.equal(Option.isSome(effect), asked === "after its turn");
+    assert.equal(Option.isSome(effect), asked === "after its turn" || asked === "during its turn");
     if (Option.isNone(effect)) return;
 
     const texts: string[] = [];

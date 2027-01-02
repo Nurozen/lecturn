@@ -11748,6 +11748,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     ["shutdown", "no open question"],
     ["startup", "an older turn's open question"],
     ["shutdown", "an older turn's open question"],
+    ["startup", "a question open since before an older turn's end"],
+    ["shutdown", "a question open since before an older turn's end"],
   ] as const)(
     "sends a delegated task's prompt again after a %s cut it before the provider accepted it, beside %s",
     ([trigger, beside]) =>
@@ -11755,8 +11757,9 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
         const outbox = yield* EffectOutbox.EffectOutboxV2;
-        const asks = beside === "an older turn's open question";
-        const parentThreadId = ThreadId.make(`delegate-resend-${trigger}-${asks}`);
+        const asks = beside !== "no open question";
+        const during = beside === "a question open since before an older turn's end";
+        const parentThreadId = ThreadId.make(`delegate-resend-${trigger}-${asks}-${during}`);
         yield* orchestrator.dispatch({
           type: "thread.create",
           createdBy: "user",
@@ -11840,7 +11843,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           const requestId = RuntimeRequestId.make(`${threadId}:old-request`);
           const nodeId = NodeId.make(`${threadId}:old-question`);
           const providerTurnId = ProviderTurnId.make(`${threadId}:old-turn`);
-          const askedAt = DateTime.subtract(startedAt, { minutes: 1 });
+          const askedAt = DateTime.subtract(startedAt, { minutes: during ? 3 : 1 });
           const event = { threadId, nodeId, occurredAt: startedAt };
           const question = {
             threadId,
@@ -11892,7 +11895,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
                 payload: {
                   id: requestId,
                   nodeId,
-                  providerTurnId: null,
+                  providerTurnId: during ? providerTurnId : null,
                   nativeRequestRef: null,
                   kind: "command",
                   status: "pending",
