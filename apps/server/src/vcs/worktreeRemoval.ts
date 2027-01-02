@@ -177,7 +177,10 @@ export const dropMissingWorktree = Effect.fn("WorktreeRemoval.dropMissingWorktre
       : platform === "darwin"
         ? value.normalize("NFC")
         : value;
+  const thereAgain = refuse(`'${input.worktreePath}' is there again, so nothing was removed`);
   const place = yield* missingPlace(input.worktreePath);
+  // A folder that is there would match the entry of a worktree in use.
+  if (place.missing === "") return yield* thereAgain;
   const unreadable = (cause: unknown) => refuse(`cannot read '${entries.value}'`, cause);
   for (const name of yield* fileSystem
     .readDirectory(entries.value)
@@ -198,8 +201,7 @@ export const dropMissingWorktree = Effect.fn("WorktreeRemoval.dropMissingWorktre
     yield* refuseLocked(input, adminDir);
     // A disk can be connected, or a link turned, since the folder was looked for. A link that leads
     // nowhere, as one left where the worktree was moved from, is no folder.
-    if (!(yield* isMissing(fileSystem.stat(input.worktreePath))))
-      return yield* refuse(`'${input.worktreePath}' is there again, so nothing was removed`);
+    if (!(yield* isMissing(fileSystem.stat(input.worktreePath)))) return yield* thereAgain;
     return yield* fileSystem
       .remove(adminDir, { recursive: true })
       .pipe(Effect.mapError((cause) => refuse(`failed to delete '${adminDir}'`, cause)));

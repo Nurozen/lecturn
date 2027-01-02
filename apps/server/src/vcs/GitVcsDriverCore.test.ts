@@ -9702,6 +9702,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           resolving?: Effect.Effect<unknown, PlatformError.PlatformError, Scope.Scope>;
           resolved?: Effect.Effect<unknown, never, Scope.Scope>;
           missed?: Effect.Effect<unknown, never, Scope.Scope>;
+          looked?: Effect.Effect<unknown, never, Scope.Scope>;
           listing?: Effect.Effect<unknown, never, Scope.Scope>;
           deleting?: Effect.Effect<unknown, never, Scope.Scope>;
           emptied?: Effect.Effect<unknown, never, Scope.Scope>;
@@ -9725,6 +9726,10 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
               ),
             lstat: (target) =>
               fileSystem.lstat(target).pipe(Effect.tapError(() => change("missed"))),
+            stat: (target) =>
+              (target === worktreePath ? change("looked") : Effect.void).pipe(
+                Effect.andThen(fileSystem.stat(target)),
+              ),
             readDirectory: (target, options) =>
               (target === worktreePath ? change("listing") : Effect.void).pipe(
                 Effect.andThen(fileSystem.readDirectory(target, options)),
@@ -9790,6 +9795,25 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           );
 
           assert.include(error.detail, "is there again");
+          assert.deepEqual([readFolderState(worktreePath), gitEntry()], before);
+        }),
+      );
+
+      it.effect("nothing goes when its folder is there only while Git's entry is looked for", () =>
+        Effect.gen(function* () {
+          const { cwd, worktreePath, driver, during, gitEntry } = yield* makeChangingRemoval();
+          const off = `${worktreePath}-off`;
+          const before = [readFolderState(worktreePath), gitEntry()];
+          NodeFS.renameSync(worktreePath, off);
+          during.missed = Effect.sync(() => NodeFS.renameSync(off, worktreePath));
+          during.looked = Effect.sync(() => NodeFS.renameSync(worktreePath, off));
+
+          const error = yield* Effect.flip(
+            driver.removeWorktree({ cwd, path: worktreePath, force: true }),
+          );
+
+          assert.include(error.detail, "is there again");
+          if (NodeFS.existsSync(off)) NodeFS.renameSync(off, worktreePath);
           assert.deepEqual([readFolderState(worktreePath), gitEntry()], before);
         }),
       );
