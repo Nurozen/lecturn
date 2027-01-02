@@ -137,6 +137,42 @@ describe("holdsServerFiles for this server", () => {
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
+  it.effect("keeps a folder that is there although its path cannot be followed", () =>
+    Effect.gen(function* () {
+      const { top, home, makeDirectory, fileSystem, path } = yield* makeHome;
+      const find = yield* makeFindServerFolder.pipe(
+        Effect.provide(ServerConfig.layerTest(top, home)),
+      );
+      const other = yield* makeDirectory("way", "other");
+      const { lstat } = yield* Effect.promise(() =>
+        vi.importActual<typeof NodeFSP>("node:fs/promises"),
+      );
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          vi
+            .mocked(NodeFSP.lstat)
+            .mockImplementation(((target: string, options: never) =>
+              target.endsWith("way")
+                ? Promise.reject(Object.assign(new Error("missing"), { code: "ENOENT" }))
+                : lstat(target, options)) as never),
+        ),
+        () => Effect.sync(() => vi.mocked(NodeFSP.lstat).mockImplementation(lstat)),
+      );
+      const reason =
+        "cannot be checked because Lecturn cannot follow this path to it (use the folder's usual path)";
+      const names = [other];
+      // macOS opens a folder by its numbers, but the folders above that name do not exist.
+      const { dev, ino } = yield* Effect.promise(() => lstat(home));
+      const byNumber = `/.vol/${dev}/${ino}`;
+      if (yield* fileSystem.exists(byNumber)) names.push(byNumber);
+      for (const force of FORCES) {
+        for (const name of names)
+          expect(yield* find([name], { force })).toEqual({ path: name, reason });
+        expect(yield* find([path.join(top, "way", "missing")], { force })).toBeNull();
+      }
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
   it.effect("keeps a folder whose path cannot be read", () =>
     Effect.gen(function* () {
       const { holds, makeDirectory } = yield* makeHome;

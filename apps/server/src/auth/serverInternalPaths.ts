@@ -268,6 +268,8 @@ const holdsOtherServer = async (folder: string, force: boolean) => {
 /** Why a clean-up kept a folder. */
 export const HOLDS_SERVER_FILES = "holds Lecturn's own files";
 const DATA_FOLDER_MISSING = "cannot be checked because Lecturn cannot find its own data folder";
+const PATH_NOT_FOLLOWED =
+  "cannot be checked because Lecturn cannot follow this path to it (use the folder's usual path)";
 export const HOLDS_SERVER_FILES_PARTLY_REMOVED = `${HOLDS_SERVER_FILES}, and part of it was already removed`;
 
 export const SERVER_FILES_KEPT = `This folder ${HOLDS_SERVER_FILES}, so it was not removed.`;
@@ -303,8 +305,9 @@ export const makeFindServerFolder = Effect.gen(function* () {
   const { stateDir } = yield* ServerConfig.ServerConfig;
   const holds = async (stateWalk: Promise<WalkedPath>, folder: string, force: boolean) => {
     const [state, walked] = await Promise.all([stateWalk, walkPath(folder)]);
-    // Already gone, so there is nothing to keep.
-    if (walked.entry === null) return null;
+    // Already gone, so there is nothing to keep. The system can find one that the walk does not.
+    if (walked.entry === null)
+      return (await orMissing(NodeFSP.lstat(folder))) === null ? null : PATH_NOT_FOLLOWED;
     // A running server has its state folder, so one that is not found was moved, perhaps in here.
     if (state.target === null) return DATA_FOLDER_MISSING;
     if (
