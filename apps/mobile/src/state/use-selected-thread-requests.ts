@@ -218,7 +218,9 @@ export function useSelectedThreadRequests() {
   const [respondingUserInputId, setRespondingUserInputId] = useState<RuntimeRequestId | null>(null);
 
   const activePendingApprovals = pendingRequests?.approvals ?? EMPTY_PENDING_REQUESTS.approvals;
-  const activePendingApproval = activePendingApprovals[0] ?? null;
+  // The one that holds its turn and takes the typed text; a pinned approval does neither.
+  const activePendingApproval =
+    activePendingApprovals.find((approval) => approval.background === undefined) ?? null;
   const activePendingUserInputs = pendingRequests?.userInputs ?? EMPTY_PENDING_REQUESTS.userInputs;
   const activePendingUserInput = activePendingUserInputs[0] ?? null;
   const questionServerConfigs = useServerConfigs();

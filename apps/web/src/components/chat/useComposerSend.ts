@@ -1430,7 +1430,9 @@ export function useComposerSend(input: ComposerSendInput) {
       // An approval that arrived during the decline would block the redirect; keep the draft so
       // the next send declines it too.
       const approvalArrived = pendingApprovalsRef.current.some(
-        (approval) => !pendingIdsBeforeDecline.includes(approval.requestId),
+        (approval) =>
+          approval.background === undefined &&
+          !pendingIdsBeforeDecline.includes(approval.requestId),
       );
       if (
         !declined ||

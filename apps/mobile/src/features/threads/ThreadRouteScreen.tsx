@@ -499,6 +499,9 @@ function ThreadRouteContent(
         : null,
     approvalRequestId: requests.activePendingApproval?.requestId ?? null,
     userInputRequestId: requests.activePendingUserInput?.requestId ?? null,
+    pinnedRequestIds: requests.activePendingApprovals.flatMap((approval) =>
+      approval.background === undefined ? [] : [approval.requestId],
+    ),
     shellRequestId: selectedThread?.source.pendingRuntimeRequest?.id ?? null,
     shellPendingUserInput: selectedThread?.hasPendingUserInput === true,
     working: !unseenSquireRun && (composer.activeWorkStartedAt !== null || composer.isCompacting),

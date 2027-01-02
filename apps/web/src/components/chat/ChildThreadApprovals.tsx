@@ -1,7 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@lecturn/contracts";
 import type { ChildThreadApproval } from "@lecturn/client-runtime/state/thread-requests";
-import { fullAccessOverrideExplanation } from "@lecturn/client-runtime/state/thread-requests";
+import {
+  askingAgentText,
+  fullAccessOverrideExplanation,
+} from "@lecturn/client-runtime/state/thread-requests";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -38,6 +41,11 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
       {approval.responseCapability !== "live" ? (
         <p className="mt-2 text-warning">
           <T>Provider process is gone. Interrupt or restart the child thread to respond.</T>
+        </p>
+      ) : null}
+      {approval.background ? (
+        <p className="mt-2 text-muted-foreground">
+          {askingAgentText(approval.background, messages)}
         </p>
       ) : null}
       {approval.reason ? <p className="mt-2 text-muted-foreground">{approval.reason}</p> : null}

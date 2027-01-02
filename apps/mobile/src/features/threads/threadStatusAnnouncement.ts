@@ -4,6 +4,7 @@ import type { RunId, OrchestrationV2RunStatus } from "@lecturn/contracts";
 export interface ThreadActivityInput {
   readonly approvalRequestId: string | null;
   readonly userInputRequestId: string | null;
+  readonly pinnedRequestIds: ReadonlyArray<string>;
   /** The thread shell's pending request, which secret and link cards have only there. */
   readonly shellRequestId: string | null;
   readonly shellPendingUserInput: boolean;
@@ -44,6 +45,7 @@ export function nextThreadActivitySnapshot(
               ? "working"
               : "idle",
       requestId,
+      pinnedRequestIds: input.pinnedRequestIds,
       runId: input.run?.runId ?? null,
       runStatus: input.run?.status ?? null,
     },

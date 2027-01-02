@@ -26,10 +26,12 @@ function ScrollArea({
   scrollFadePadding = true,
   scrollbarGutter = false,
   hideScrollbars = false,
+  keepScrollbarVisible = false,
   chainVerticalScroll = false,
   observeContent = false,
   radius = "inherit",
   viewportTabIndex,
+  viewportLabel,
   ...props
 }: ScrollAreaPrimitive.Root.Props & {
   /** Fades the scrolled edges. `data-scroll-fade="off"` on the viewport turns the fade off. */
@@ -37,10 +39,14 @@ function ScrollArea({
   scrollFadePadding?: boolean;
   scrollbarGutter?: boolean;
   hideScrollbars?: boolean;
+  /** Shows that there is more without a hover, also where the system hides scrollbars. */
+  keepScrollbarVisible?: boolean;
   chainVerticalScroll?: boolean;
   observeContent?: boolean;
   radius?: "inherit" | "none";
   viewportTabIndex?: number;
+  /** Names the scrolled part, which takes the keyboard focus. */
+  viewportLabel?: string;
 }) {
   return (
     <ScrollAreaPrimitive.Root
@@ -53,6 +59,7 @@ function ScrollArea({
     >
       <ScrollAreaPrimitive.Viewport
         {...(viewportTabIndex === undefined ? {} : { tabIndex: viewportTabIndex })}
+        {...(viewportLabel === undefined ? {} : { role: "group", "aria-label": viewportLabel })}
         className={cn(
           "h-full max-h-[inherit] overflow-auto overscroll-contain rounded-[inherit] outline-none transition-shadow focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background data-has-overflow-x:overscroll-x-contain",
           chainVerticalScroll && "overscroll-y-auto",
@@ -77,7 +84,10 @@ function ScrollArea({
       </ScrollAreaPrimitive.Viewport>
       {!hideScrollbars && (
         <>
-          <ScrollBar orientation="vertical" />
+          <ScrollBar
+            orientation="vertical"
+            className={keepScrollbarVisible ? "opacity-100" : undefined}
+          />
           <ScrollBar orientation="horizontal" />
           <ScrollAreaPrimitive.Corner data-slot="scroll-area-corner" />
         </>

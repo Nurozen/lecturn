@@ -329,6 +329,8 @@ interface MessagesTimelineProps {
   awaitingUser?: "approval" | "input" | null;
   /** Which request is waiting, so a second one of the same kind is announced too. */
   awaitingRequestId?: string | null;
+  /** Approvals pinned at the message box, which the thread does not wait for. */
+  pinnedRequestIds?: ReadonlyArray<string> | undefined;
   footer?: ReactNode;
 
   listRef: React.RefObject<LegendListRef | null>;
@@ -492,6 +494,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   isCompacting = false,
   awaitingUser = null,
   awaitingRequestId = null,
+  pinnedRequestIds,
   listRef,
   timelineEntries,
   findOpen = false,
@@ -1574,6 +1577,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       threadKey={announceTurnStatus ? listIdentityKey : null}
       status={awaitingUser ?? (isWorking ? "working" : "idle")}
       requestId={awaitingRequestId}
+      pinnedRequestIds={pinnedRequestIds}
       runId={announcedRun?.runId ?? null}
       runStatus={announcedRun?.status ?? null}
       detailBehind={detailBehindShell}

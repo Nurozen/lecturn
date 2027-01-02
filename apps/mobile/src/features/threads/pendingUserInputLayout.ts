@@ -21,6 +21,19 @@ export function questionBottomLayout(input: {
     : { padding: 0, heightBelowCard: Math.max(input.bottomInset, input.settledStripHeight) };
 }
 
+/**
+ * What the line of a folded request takes above an open question. The keyboard takes the line's
+ * place, so the room goes as the keyboard comes, and is back before the line is.
+ */
+export function questionLineRoom(input: {
+  /** With the gap below it; null while no line belongs above the question. */
+  readonly lineHeight: number | null;
+  readonly keyboardProgress: number;
+}): number {
+  "worklet";
+  return (input.lineHeight ?? 0) * (1 - input.keyboardProgress);
+}
+
 export function derivePendingUserInputMaxHeight(input: {
   readonly windowHeight: number;
   readonly keyboardHeight: number;

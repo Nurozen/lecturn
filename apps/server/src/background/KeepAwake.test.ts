@@ -154,6 +154,7 @@ const makeHarness = Effect.fn("KeepAwake.test.makeHarness")(function* (options?:
       readonly threadId?: string;
       readonly runId?: string | null;
       readonly capability?: "live" | "message";
+      readonly background?: true;
     }) =>
       Effect.gen(function* () {
         const threadId = input.threadId ?? "thread";
@@ -169,7 +170,9 @@ const makeHarness = Effect.fn("KeepAwake.test.makeHarness")(function* (options?:
             (runtime_request_id, thread_id, node_id, kind, status, created_at, payload_json)
           VALUES ('request', ${threadId}, 'request-node', 'command', ${input.status},
             '2026-10-01T00:00:00.000Z',
-            ${`{"responseCapability":{"type":"${input.capability ?? "live"}"}}`})
+            ${`{"responseCapability":{"type":"${input.capability ?? "live"}"}${
+              input.background === undefined ? "" : ',"background":{}'
+            }}`})
           ON CONFLICT (runtime_request_id) DO UPDATE SET status = excluded.status
         `;
         yield* Queue.offer(events, "runtime-request.updated");
@@ -303,6 +306,16 @@ describe("KeepAwake.layer", () => {
       const h = yield* makeHarness();
       yield* h.setRun("running");
       yield* h.setRequest({ status: "pending", capability: "message" });
+      yield* h.past;
+      expect(h.state.held).toBe(1);
+    }).pipe(Effect.scoped, Effect.provide(layerDependencies)),
+  );
+
+  it.effect("keeps holding while a background agent waits for an approval", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      yield* h.setRun("running");
+      yield* h.setRequest({ status: "pending", background: true });
       yield* h.past;
       expect(h.state.held).toBe(1);
     }).pipe(Effect.scoped, Effect.provide(layerDependencies)),

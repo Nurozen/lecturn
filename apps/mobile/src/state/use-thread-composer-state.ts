@@ -240,7 +240,7 @@ export function useThreadComposerState(input: {
   const locale = useLocale();
   const selectedThreadProjection = useSelectedThreadProjection();
   const selectedThreadVisibleTurnItems = useSelectedThreadVisibleTurnItems();
-  const selectedThreadPendingApprovals = useSelectedThreadPendingRequests()?.approvals;
+  const selectedThreadPendingRequests = useSelectedThreadPendingRequests();
   const acknowledgedMessages = useAtomValue(acknowledgedThreadMessagesAtom);
   const queuedMessagesByThreadKey = useThreadOutboxMessages();
   const dispatchingQueuedMessageIds = useAtomValue(dispatchingQueuedMessageIdsAtom);
@@ -318,7 +318,7 @@ export function useThreadComposerState(input: {
       anchoredMessages: pendingCreation,
       attempts: selectedThreadAttempts,
       nodes: selectedThreadNodes,
-      cardApprovals: selectedThreadPendingApprovals ?? [],
+      cardApprovals: selectedThreadPendingRequests?.approvals ?? [],
       cache: feedCache,
       resolve,
       locale,

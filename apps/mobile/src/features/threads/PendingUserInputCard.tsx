@@ -38,6 +38,7 @@ import {
   type PendingUserInputDraftAnswer,
 } from "@lecturn/client-runtime/state/pending-user-input";
 import type { PendingUserInput } from "../../lib/threadActivity";
+import { useNewRequestGuard } from "./useNewRequestGuard";
 
 export interface PendingUserInputCardProps {
   readonly environmentId: EnvironmentId;
@@ -46,6 +47,8 @@ export interface PendingUserInputCardProps {
   readonly canOperateThread: boolean;
   readonly pendingUserInput: PendingUserInput;
   readonly maxHeight: DerivedValue<number>;
+  /** The line above the open card, which stands outside this view's own height on iOS. */
+  readonly lineRoom: DerivedValue<number>;
   readonly collapsed: boolean;
   readonly onToggleCollapsed: () => void;
   readonly onStopThread?: () => void;
@@ -130,8 +133,9 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
   const { onDismiss } = props;
   const isResponding = props.respondingUserInputId === props.pendingUserInput.requestId;
   const responseDisabled = !canRespond || isResponding;
+  const press = useNewRequestGuard(props.collapsed);
 
-  const { cardCoverage, cardProgress, maxHeight } = props;
+  const { cardCoverage, cardProgress, lineRoom, maxHeight } = props;
   const barHeightRef = useRef(0);
   const cardHeightRef = useRef(0);
   const cardHeight = useSharedValue(0);
@@ -165,7 +169,9 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
   const androidBoundsStyle = useAnimatedStyle(() => ({
     paddingTop: cardCoverage.value * cardProgress.value,
   }));
-  const overlayHeightStyle = useAnimatedStyle(() => ({ height: maxHeight.value }));
+  // iOS hit-tests what stands outside a view only within the bounds laid out there, so the overlay
+  // reaches over the line that the screen lifts above the card.
+  const overlayHeightStyle = useAnimatedStyle(() => ({ height: maxHeight.value + lineRoom.value }));
 
   const stopButton = props.onStopThread ? (
     <ControlPill
@@ -296,8 +302,8 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
           questions={props.pendingUserInput.questions}
           drafts={props.drafts}
           disabled={responseDisabled}
-          onSelectOption={(question, optionValue) =>
-            props.onSelectOption(props.pendingUserInput.requestId, question, optionValue)
+          onSelectOption={(question, value) =>
+            press(() => props.onSelectOption(props.pendingUserInput.requestId, question, value))
           }
           renderCustomAnswer={(question, draft) => (
             <QuestionAttachments
@@ -320,14 +326,14 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
         fullWidth
         tone={props.answers ? "primary" : "secondary"}
         disabled={!props.canOperateThread || responseDisabled || props.answers === null}
-        onPress={() => void props.onSubmit()}
+        onPress={() => press(props.onSubmit)}
       />
       {props.pendingUserInput.dismissible && onDismiss !== null ? (
         <Button
           label={gt("Dismiss without answering")}
           tone="text"
           disabled={isResponding || !props.canOperateThread}
-          onPress={() => void onDismiss()}
+          onPress={() => press(onDismiss)}
         />
       ) : null}
       {!props.canOperateThread ? (
