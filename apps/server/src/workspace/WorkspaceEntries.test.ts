@@ -838,6 +838,8 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
           `${base}/second-link`,
           `${base}/one/`,
           `/System/Volumes/Data${base}/one`,
+          // The path by which Windows shares its own disks, as a mapped drive resolves to.
+          `${base.replace(/^([a-z]):/iu, "\\\\localhost\\$1$")}/one`,
           `${base}/Caf\u00e9`,
           `${base}/Cafe\u0301`,
           `${base}/CAFE\u0301`,
