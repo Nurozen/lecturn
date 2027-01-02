@@ -279,7 +279,8 @@ it.effect("continues whole-word searches after a filtered grep page", () =>
       } as unknown as FileFinder;
       vi.spyOn(FileFinder, "create").mockReturnValueOnce({ ok: true, value: finder });
 
-      const searchIndex = yield* WorkspaceSearchIndex.make("/workspace/project", "content");
+      const cwd = yield* makeRealTempFolder("lecturn-search-pages-");
+      const searchIndex = yield* WorkspaceSearchIndex.make(cwd, "content");
       const result = yield* searchIndex.searchContents({
         query: "needle",
         limit: 1,

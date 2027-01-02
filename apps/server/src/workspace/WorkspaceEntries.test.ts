@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { FileFinder } from "@ff-labs/fff-node";
 import { it, afterEach, describe, expect } from "@effect/vitest";
@@ -773,7 +774,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
       vi.spyOn(FileFinder, "create").mockImplementation((options) => {
         const created = create(options);
         if (!created.ok) return created;
-        const name = options.basePath.slice(options.basePath.lastIndexOf("/") + 1);
+        const name = NodePath.basename(options.basePath);
         log.created.push(name);
         const scan = created.value.scanFilesAsync.bind(created.value);
         created.value.scanFilesAsync = () => {
@@ -1329,6 +1330,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
 });
 
 const WORD = "MADEUPWORD";
+const toPosix = (file: string) => file.replaceAll(NodePath.sep, "/");
 
 describe("the server's own files", () => {
   afterEach(() => {
@@ -1518,8 +1520,8 @@ describe("the server's own files", () => {
         expect(Object.values(outside).flat()).not.toContain("folder-link");
 
         // Here the links lead to folders of the workspace itself.
-        yield* fileSystem.symlink(base, `${base}/../around-${base.split("/").at(-1)}`);
-        const linked = `${base}/../around-${base.split("/").at(-1)}`;
+        const linked = `${base}/../around-${NodePath.basename(base)}`;
+        yield* fileSystem.symlink(base, linked);
         yield* Effect.addFinalizer(() => fileSystem.remove(linked).pipe(Effect.ignore));
         const ignoresCase = yield* fileSystem.exists(`${base}/HOME`);
         for (const workspace of [base, linked, ...(ignoresCase ? [base.toUpperCase()] : [])]) {
@@ -1608,7 +1610,7 @@ describe("the server's own files", () => {
   /** A workspace link to `src`, which leads to the server's own files between two calls. */
   const makeTurningLink = Effect.fn(function* (base: string) {
     const { secretsDir } = yield* ServerConfig.ServerConfig;
-    const cwd = `${base}/workspace`;
+    const cwd = NodePath.join(base, "workspace");
     const pointTo = (folder: string) => {
       NodeFS.rmSync(cwd, { force: true });
       NodeFS.symlinkSync(folder, cwd);
@@ -1621,7 +1623,7 @@ describe("the server's own files", () => {
   /** The folder `src`, which is a link to the server's own files between two calls. */
   const makeReplacedFolder = Effect.fn(function* (base: string) {
     const { secretsDir } = yield* ServerConfig.ServerConfig;
-    const cwd = `${base}/src`;
+    const cwd = NodePath.join(base, "src");
     let isAway = false;
     const turnAway = () => {
       NodeFS.renameSync(cwd, `${base}/moved`);
@@ -1895,7 +1897,7 @@ describe("the server's own files", () => {
         const warnings: Array<string> = [];
         const logger = Logger.make(({ message }) => warnings.push(String(message)));
         return Effect.gen(function* () {
-          const cwd = `${base}/src`;
+          const cwd = NodePath.join(base, "src");
           const realpath = NodeFSP.realpath;
           let answers = 0;
           vi.spyOn(NodeFSP, "realpath").mockImplementation((async (file: string) =>
@@ -2001,7 +2003,7 @@ describe("the server's own files", () => {
           const lookedUp: Array<string> = [];
           vi.spyOn(NodeFSP, "realpath").mockImplementation(((file: string) => {
             now += 10;
-            lookedUp.push(file);
+            lookedUp.push(toPosix(file));
             return realpath(file);
           }) as typeof NodeFSP.realpath);
           if (source === "Git") {
@@ -2041,6 +2043,7 @@ describe("the server's own files", () => {
           expect(many.truncated).toBe(true);
           const count = (folder: string) => lookedUp.filter((file) => file.includes(folder)).length;
           expect(count("/secrets/")).toBe(0);
+          expect(count("/many/")).toBeGreaterThan(0);
           expect(count("/many/")).toBeLessThanOrEqual(3);
         }),
       ),
@@ -2178,7 +2181,7 @@ describe("the server's own files", () => {
       useRegex: false,
     });
     expect(matches.length).toBeGreaterThan(40);
-    return realpath.mock.calls.filter(([file]) => String(file).includes("/many/")).length;
+    return realpath.mock.calls.filter(([file]) => toPosix(String(file)).includes("/many/")).length;
   });
 
   /** Keeps the content index from being ready, as Git answers until then. */
